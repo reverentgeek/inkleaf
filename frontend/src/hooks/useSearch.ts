@@ -1,57 +1,50 @@
-import { useState, useCallback } from "react";
-import { api } from "../api/client";
-import type { SearchResult, AutocompleteResult } from "../api/client";
+import { useEffect, useState } from "react";
+import { api, type SearchResult, type AutocompleteResult } from "../api/client";
 
-// One result set. The backend decides how the query is answered — hybrid
-// ($rankFusion over Atlas Search + Vector Search), text-only Atlas Search, or
-// local FTS5 when offline — and all three share this shape.
-export function useSearch() {
+// Each query owns both requests. Cleanup also invalidates completions that
+// arrived while the next query was still waiting for its debounce timer.
+export function useSearch(query: string) {
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  const [autocompleteResults, setAutocompleteResults] = useState<AutocompleteResult[]>([]);
+  const [autocompleteResults, setAutocompleteResults] = useState<
+    AutocompleteResult[]
+  >([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [failed, setFailed] = useState(false);
 
-  const search = useCallback(async (query: string, tags?: string) => {
-    if (!query.trim()) {
-      setSearchResults([]);
-      return;
-    }
-    setIsSearching(true);
-    try {
-      const results = await api.search.query(query, tags);
-      setSearchResults(Array.isArray(results) ? results : []);
-    } catch (err) {
-      console.error("Search failed:", err);
-      setSearchResults([]);
-    } finally {
-      setIsSearching(false);
-    }
-  }, []);
-
-  const autocomplete = useCallback(async (query: string) => {
-    if (!query.trim()) {
-      setAutocompleteResults([]);
-      return;
-    }
-    try {
-      const results = await api.search.autocomplete(query);
-      setAutocompleteResults(Array.isArray(results) ? results : []);
-    } catch (err) {
-      console.error("Autocomplete failed:", err);
-      setAutocompleteResults([]);
-    }
-  }, []);
-
-  const clearResults = useCallback(() => {
+  useEffect(() => {
     setSearchResults([]);
     setAutocompleteResults([]);
-  }, []);
+    setFailed(false);
+    setIsSearching(!!query.trim());
+    if (!query.trim()) return;
 
-  return {
-    searchResults,
-    autocompleteResults,
-    isSearching,
-    search,
-    autocomplete,
-    clearResults,
-  };
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => {
+      api.search
+        .query(query, undefined, signal)
+        .then((results) => {
+          if (!signal.aborted) setSearchResults(results);
+        })
+        .catch(() => {
+          if (!signal.aborted) setFailed(true);
+        })
+        .finally(() => {
+          if (!signal.aborted) setIsSearching(false);
+        });
+      api.search
+        .autocomplete(query, signal)
+        .then((results) => {
+          if (!signal.aborted) setAutocompleteResults(results);
+        })
+        .catch(() => {}); // Suggestions are optional.
+    }, 200);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
+
+  return { searchResults, autocompleteResults, isSearching, failed };
 }

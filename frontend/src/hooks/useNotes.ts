@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { api } from "../api/client";
 import { useAppStore } from "../stores/appStore";
-import type { Note } from "../api/client";
+import { editNote, flushNote } from "../lib/saveNote";
 
 export function useNotes() {
   const {
-    notes,
+    notes: savedNotes,
     setNotes,
     trashNotes,
     setTrashNotes,
@@ -13,16 +13,43 @@ export function useNotes() {
     setActiveNoteId,
     activeTag,
     showToast,
+    drafts,
+    addNote,
   } = useAppStore();
+
+  // Keep the last SQLite snapshot separate. A recovered draft can outlive
+  // its original note and must still be available to save as a copy.
+  const notes = useMemo(
+    () => [
+      ...Object.values(drafts).map((draft) => draft.note),
+      ...savedNotes.filter((note) => !drafts[note._id]),
+    ],
+    [savedNotes, drafts],
+  );
 
   // Bumps when a background sync pulls remote changes into the local store
   // (e.g. edits from another device, or the initial pull on a fresh machine).
-  const syncRevision = useAppStore((s) => s.syncStatus?.revision);
+  const syncRevision = useAppStore((s) =>
+    s.syncStatus?.lastError === "Backend unreachable"
+      ? null
+      : s.syncStatus?.revision,
+  );
+  const requestNumber = useRef(0);
 
   const fetchNotes = useCallback(async () => {
     try {
-      const data = await api.notes.list();
-      setNotes(data);
+      const request = ++requestNumber.current;
+      // Retry a list read that raced a local write. Dropping it outright can
+      // hide other devices' updates until an unrelated revision arrives.
+      while (request === requestNumber.current) {
+        const before = useAppStore.getState().notes;
+        const data = await api.notes.list();
+        if (request !== requestNumber.current) return;
+        if (before === useAppStore.getState().notes) {
+          setNotes(data);
+          return;
+        }
+      }
     } catch (err) {
       console.error("Failed to fetch notes:", err);
     }
@@ -38,6 +65,7 @@ export function useNotes() {
   }, [setTrashNotes]);
 
   useEffect(() => {
+    if (syncRevision === null) return;
     fetchNotes();
     fetchTrash();
   }, [fetchNotes, fetchTrash, syncRevision]);
@@ -57,34 +85,34 @@ export function useNotes() {
         tags: activeTag ? [activeTag] : [],
         notebookId: "default",
       });
-      setNotes([note, ...notes]);
-      setActiveNoteId(note._id);
+      addNote(note);
       return note;
     } catch (err) {
-      console.error("Failed to create note:", err);
+      showToast({ message: "Couldn’t create a note. Check the local server." });
     }
-  }, [notes, activeTag, setNotes, setActiveNoteId]);
+  }, [activeTag, addNote, showToast]);
 
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-
-  const updateNote = useCallback(
-    (id: string, data: Partial<Note>) => {
-      // Optimistic local update: merge changes and move to top
-      const updated = notes.find((n) => n._id === id);
-      if (!updated) return;
-      setNotes([{ ...updated, ...data }, ...notes.filter((n) => n._id !== id)]);
-
-      // Debounce the API call
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(async () => {
-        try {
-          await api.notes.update(id, data);
-        } catch (err) {
-          console.error("Failed to update note:", err);
-        }
-      }, 400);
+  const saveDraftAsCopy = useCallback(
+    async (id: string) => {
+      const draft = useAppStore.getState().drafts[id];
+      if (!draft) return;
+      try {
+        const { title, markdown, tags, notebookId } = draft.note;
+        const copy = await api.notes.create({
+          title: `${title} (Recovered)`,
+          markdown,
+          tags,
+          notebookId,
+        });
+        addNote(copy, draft);
+        await fetchNotes();
+      } catch {
+        showToast({
+          message: "Couldn't save the copy. Your draft is still here.",
+        });
+      }
     },
-    [notes, setNotes],
+    [addNote, fetchNotes, showToast],
   );
 
   // Restore a trashed note back to the active list.
@@ -104,10 +132,18 @@ export function useNotes() {
     async (id: string) => {
       const note = notes.find((n) => n._id === id);
       try {
+        if (!(await flushNote(id))) {
+          showToast({
+            message:
+              "Resolve the unsaved draft before moving this note to Trash.",
+          });
+          return;
+        }
         // Soft delete — the note moves to the trash and can be restored.
         await api.notes.delete(id);
-        setNotes(notes.filter((n) => n._id !== id));
-        if (activeNoteId === id) {
+        const current = useAppStore.getState();
+        setNotes(current.notes.filter((n) => n._id !== id));
+        if (current.activeNoteId === id) {
           setActiveNoteId(null);
         }
         fetchTrash();
@@ -120,15 +156,7 @@ export function useNotes() {
         console.error("Failed to delete note:", err);
       }
     },
-    [
-      notes,
-      activeNoteId,
-      setNotes,
-      setActiveNoteId,
-      fetchTrash,
-      showToast,
-      restoreNote,
-    ],
+    [notes, setNotes, setActiveNoteId, fetchTrash, showToast, restoreNote],
   );
 
   // Permanently remove a trashed note (not recoverable).
@@ -144,7 +172,6 @@ export function useNotes() {
     [trashNotes, setTrashNotes],
   );
 
-  // Resolve the selection from either list so a trashed note can be previewed.
   // Permanently remove every trashed note.
   const emptyTrash = useCallback(async () => {
     try {
@@ -155,6 +182,7 @@ export function useNotes() {
     }
   }, [setTrashNotes]);
 
+  // Resolve the selection from either list so a trashed note can be previewed.
   const activeNote =
     notes.find((n) => n._id === activeNoteId) ||
     trashNotes.find((n) => n._id === activeNoteId) ||
@@ -170,7 +198,9 @@ export function useNotes() {
     fetchNotes,
     fetchTrash,
     createNote,
-    updateNote,
+    updateNote: editNote,
+    saveDraftAsCopy,
+    drafts,
     deleteNote,
     restoreNote,
     permanentDeleteNote,

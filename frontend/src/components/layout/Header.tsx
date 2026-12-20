@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { Search, PanelLeftClose, PanelLeft, Sun, Moon, HelpCircle, FileInput, FileOutput } from "lucide-react";
+import { isTauri } from "@tauri-apps/api/core";
 import KeyboardShortcutsDialog from "../KeyboardShortcutsDialog";
 import SyncStatusIndicator from "../SyncStatusIndicator";
 import { useAppStore } from "../../stores/appStore";
@@ -40,17 +41,12 @@ export default function Header({
 
   // Listen for Tauri menu event
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    import("@tauri-apps/api/event").then(({ listen }) => {
-      listen("show-keyboard-shortcuts", () => {
-        setShortcutsOpen((prev) => !prev);
-      }).then((fn) => {
-        unlisten = fn;
-      });
-    }).catch(() => {
-      // Not running in Tauri (browser dev mode)
-    });
-    return () => unlisten?.();
+    if (!isTauri()) return;
+    const subscription = import("@tauri-apps/api/event").then(({ listen }) =>
+      listen("show-keyboard-shortcuts", () => setShortcutsOpen((prev) => !prev)),
+    );
+    void subscription.catch((err) => console.error("Menu subscription failed", err));
+    return () => { void subscription.then((unlisten) => unlisten(), () => {}); };
   }, []);
 
   return (

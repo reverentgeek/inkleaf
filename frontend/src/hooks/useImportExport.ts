@@ -1,4 +1,5 @@
 import { useCallback, useEffect } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/client";
 import { useAppStore } from "../stores/appStore";
 import { pickMarkdownFile, saveMarkdownFile } from "../lib/fileIO";
@@ -18,49 +19,65 @@ export function useImportExport() {
   const activeNoteId = useAppStore((s) => s.activeNoteId);
 
   const importFile = useCallback(async () => {
-    const file = await pickMarkdownFile();
-    if (!file) return;
-
-    const parsed = parseMarkdownFile(file.content, file.name);
     try {
+      const file = await pickMarkdownFile();
+      if (!file) return;
+      const parsed = parseMarkdownFile(file.content, file.name);
       const note = await api.notes.create({
         title: parsed.title,
         markdown: parsed.markdown,
         tags: parsed.tags,
         notebookId: "default",
       });
-      const { notes, setNotes, setActiveNoteId } = useAppStore.getState();
-      setNotes([note, ...notes]);
-      setActiveNoteId(note._id);
+      useAppStore.getState().addNote(note);
     } catch (err) {
-      console.error("Failed to import note:", err);
+      useAppStore
+        .getState()
+        .showToast({
+          message: "Couldn’t import this file. Check its size and permissions.",
+        });
     }
   }, []);
 
   const exportActiveNote = useCallback(async () => {
-    const { notes, activeNoteId } = useAppStore.getState();
-    const note = notes.find((n) => n._id === activeNoteId);
+    const { notes, drafts, activeNoteId } = useAppStore.getState();
+    if (!activeNoteId) return;
+    const note =
+      drafts[activeNoteId]?.note ?? notes.find((n) => n._id === activeNoteId);
     if (!note) return;
 
     try {
-      await saveMarkdownFile(noteToFileName(note), serializeNoteToMarkdown(note));
+      await saveMarkdownFile(
+        noteToFileName(note),
+        serializeNoteToMarkdown(note),
+      );
     } catch (err) {
-      console.error("Failed to export note:", err);
+      useAppStore
+        .getState()
+        .showToast({
+          message: "Couldn’t export this note. Check the destination.",
+        });
     }
   }, []);
 
   // Native File menu items (desktop) emit these events.
   useEffect(() => {
-    const unlisten: Array<() => void> = [];
-    import("@tauri-apps/api/event")
-      .then(async ({ listen }) => {
-        unlisten.push(await listen("menu-import", () => importFile()));
-        unlisten.push(await listen("menu-export", () => exportActiveNote()));
-      })
-      .catch(() => {
-        // Not running in Tauri (browser dev mode) — header buttons handle it.
-      });
-    return () => unlisten.forEach((fn) => fn());
+    if (!isTauri()) return;
+    const subscriptions = import("@tauri-apps/api/event").then(({ listen }) =>
+      Promise.all([
+        listen("menu-import", () => importFile()),
+        listen("menu-export", () => exportActiveNote()),
+      ]),
+    );
+    void subscriptions.catch((err) =>
+      console.error("File menu subscription failed", err),
+    );
+    return () => {
+      void subscriptions.then(
+        (items) => items.forEach((unlisten) => unlisten()),
+        () => {},
+      );
+    };
   }, [importFile, exportActiveNote]);
 
   return { importFile, exportActiveNote, canExport: activeNoteId !== null };

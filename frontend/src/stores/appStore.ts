@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { readDrafts, changeDraft, type Drafts, type NoteDraft } from "../lib/drafts";
 import type { Note, SyncStatus } from "../api/client";
 
 type Theme = "light" | "dark";
@@ -14,6 +15,10 @@ interface AppState {
   // Notes
   notes: Note[];
   setNotes: (notes: Note[]) => void;
+  drafts: Drafts;
+  setDraft: (id: string, draft: NoteDraft | null) => void;
+  acknowledgeSave: (saved: Note, submitted: NoteDraft) => void;
+  addNote: (note: Note, recovered?: NoteDraft) => void;
   trashNotes: Note[];
   setTrashNotes: (notes: Note[]) => void;
   activeNoteId: string | null;
@@ -54,6 +59,33 @@ interface AppState {
 export const useAppStore = create<AppState>((set) => ({
   notes: [],
   setNotes: (notes) => set({ notes }),
+  drafts: readDrafts(),
+  setDraft: (id, draft) => set((s) => changeDraft(s.drafts, id, draft)),
+  acknowledgeSave: (saved, submitted) => set((s) => {
+    const id = saved._id;
+    const current = s.drafts[id];
+    // More typing while the PUT was in flight must use its returned revision.
+    const next = current && current !== submitted
+      ? { ...current, note: { ...current.note, updatedAt: saved.updatedAt } }
+      : null;
+    const latest = s.notes.find((n) => n._id === id);
+    const note = latest && latest.updatedAt > saved.updatedAt ? latest : saved;
+    return {
+      ...changeDraft(s.drafts, id, next),
+      notes: [note, ...s.notes.filter((n) => n._id !== id)],
+    };
+  }),
+  addNote: (note, recovered) => set((s) => {
+    const id = recovered?.note._id;
+    const unchanged = recovered && id && s.drafts[id] === recovered;
+    const select = !recovered || (unchanged && s.activeNoteId === id);
+    if (select) localStorage.setItem("inkleaf-active-note", note._id);
+    return {
+      ...(unchanged ? changeDraft(s.drafts, id, null) : {}),
+      notes: [note, ...s.notes.filter((n) => n._id !== note._id)],
+      ...(select ? { activeNoteId: note._id, sidebarView: "notes" as const } : {}),
+    };
+  }),
   trashNotes: [],
   setTrashNotes: (trashNotes) => set({ trashNotes }),
 

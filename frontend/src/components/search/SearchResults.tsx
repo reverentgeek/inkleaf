@@ -1,4 +1,5 @@
 import React from "react";
+import { Command } from "cmdk";
 import { FileText, Search, Sparkles } from "lucide-react";
 import type { SearchResult } from "../../api/client";
 
@@ -68,9 +69,10 @@ export default function SearchResults({
   return (
     <div className="flex flex-col gap-0.5">
       {results.map((r) => (
-        <button
+        <Command.Item
           key={r._id}
-          onClick={() => onSelect(r._id)}
+          value={r._id}
+          onSelect={() => onSelect(r._id)}
           className="w-full text-left px-3 py-2 rounded-lg hover:bg-ink-bg-secondary/60 transition-colors"
         >
           <div className="flex items-center justify-between gap-2">
@@ -88,7 +90,7 @@ export default function SearchResults({
             </div>
           </div>
           {renderHighlights(r.highlights)}
-        </button>
+        </Command.Item>
       ))}
     </div>
   );

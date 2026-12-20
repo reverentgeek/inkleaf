@@ -7,7 +7,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || "Request failed");
+    throw Object.assign(new Error(err.error || "Request failed"), { status: res.status });
   }
   return res.json();
 }
@@ -79,10 +79,10 @@ export const api = {
         method: "POST",
         body: JSON.stringify(data),
       }),
-    update: (id: string, data: Partial<Note>) =>
+    update: (id: string, data: Partial<Note>, expectedUpdatedAt?: string) =>
       request<Note>(`/notes/${id}`, {
         method: "PUT",
-        body: JSON.stringify(data),
+        body: JSON.stringify({ ...data, expectedUpdatedAt }),
       }),
     delete: (id: string) =>
       request<{ success: boolean }>(`/notes/${id}`, { method: "DELETE" }),
@@ -100,13 +100,15 @@ export const api = {
   },
 
   search: {
-    query: (q: string, tags?: string) =>
+    query: (q: string, tags?: string, signal?: AbortSignal) =>
       request<SearchResult[]>(
         `/search?q=${encodeURIComponent(q)}${tags ? `&tags=${encodeURIComponent(tags)}` : ""}`,
+        { signal },
       ),
-    autocomplete: (q: string) =>
+    autocomplete: (q: string, signal?: AbortSignal) =>
       request<AutocompleteResult[]>(
         `/search/autocomplete?q=${encodeURIComponent(q)}`,
+        { signal },
       ),
   },
 

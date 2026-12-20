@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Command } from "cmdk";
 import { Search, FileText, CloudOff } from "lucide-react";
 import { useSearch } from "../../hooks/useSearch";
@@ -17,16 +17,9 @@ export default function CommandPalette({
   onSelectNote,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
-  const isOnline = useAppStore((s) => s.syncStatus?.online ?? true);
-  const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const {
-    searchResults,
-    autocompleteResults,
-    isSearching,
-    search,
-    autocomplete,
-    clearResults,
-  } = useSearch();
+  const status = useAppStore((s) => s.syncStatus);
+  const { searchResults, autocompleteResults, isSearching, failed } =
+    useSearch(open ? query : "");
 
   const handleSelect = useCallback(
     (id: string) => {
@@ -37,31 +30,8 @@ export default function CommandPalette({
   );
 
   useEffect(() => {
-    if (!open) {
-      setQuery("");
-      clearResults();
-    }
-  }, [open, clearResults]);
-
-  useEffect(() => {
-    if (!query.trim()) {
-      clearResults();
-      return;
-    }
-
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-
-    // One request either way — the backend fuses keyword and semantic results
-    // when it can and degrades to text-only or local FTS5 when it can't.
-    debounceRef.current = setTimeout(() => {
-      search(query);
-      autocomplete(query);
-    }, 200);
-
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [query, search, autocomplete, clearResults]);
+    if (!open) setQuery("");
+  }, [open]);
 
   if (!open) return null;
 
@@ -88,10 +58,12 @@ export default function CommandPalette({
         </div>
 
         {/* Offline hint — no vector half without a connection, keyword only */}
-        {!isOnline && (
+        {status && !status.online && (
           <div className="flex items-center gap-1.5 px-4 py-1.5 border-b border-ink-border text-xs text-amber-500">
             <CloudOff size={12} />
-            Offline — searching locally, keyword matches only
+            {status.lastError === "Backend unreachable"
+              ? "Local server unavailable. Search may fail."
+              : "Offline — searching locally, keyword matches only"}
           </div>
         )}
 
@@ -115,9 +87,9 @@ export default function CommandPalette({
 
         {/* Results */}
         <Command.List className="max-h-80 overflow-y-auto p-2">
-          {query && !isSearching && searchResults.length === 0 && (
+          {query.trim() && !isSearching && searchResults.length === 0 && (
             <Command.Empty className="p-4 text-sm text-ink-text-faint text-center">
-              No results found
+              {failed ? "Search unavailable. Try again." : "No results found"}
             </Command.Empty>
           )}
           <SearchResults results={searchResults} onSelect={handleSelect} />

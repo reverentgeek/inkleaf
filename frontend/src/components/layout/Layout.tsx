@@ -8,6 +8,7 @@ import TagInput from "../tags/TagInput";
 import RelatedNotes from "../notes/RelatedNotes";
 import CommandPalette from "../search/CommandPalette";
 import Toast from "../Toast";
+import { retrySave } from "../../lib/saveNote";
 import { useNotes } from "../../hooks/useNotes";
 import { useSyncStatus } from "../../hooks/useSyncStatus";
 import { useAppStore } from "../../stores/appStore";
@@ -42,6 +43,8 @@ export default function Layout() {
     activeNote,
     createNote,
     updateNote,
+    saveDraftAsCopy,
+    drafts,
     deleteNote,
     restoreNote,
     permanentDeleteNote,
@@ -104,6 +107,7 @@ export default function Layout() {
   }, [activeNoteId]);
 
   const currentNote = activeNote;
+  const draft = currentNote ? drafts[currentNote._id] : undefined;
 
   const handleTitleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -268,6 +272,7 @@ export default function Layout() {
               {/* Tags */}
               <div className="px-6 pb-3">
                 <TagInput
+                  key={currentNote._id}
                   tags={currentNote.tags || []}
                   onChange={handleTagsChange}
                 />
@@ -308,6 +313,23 @@ export default function Layout() {
                       <WrapText size={12} />
                       Format
                     </button>
+                  </>
+                )}
+                <span role="status" title={draft?.error}
+                  className={`ml-auto text-xs ${draft && draft.state !== "saving" ? "text-ink-danger-light" : "text-ink-text-muted"}`}>
+                  {!draft ? "Saved locally" : {
+                    saving: "Saving…", conflict: "Note changed elsewhere",
+                    error: "Save failed", recovered: "Recovered draft",
+                  }[draft.state]}
+                </span>
+                {draft && draft.state !== "saving" && (
+                  <>
+                    {draft.state !== "conflict" && (
+                      <button className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
+                        onClick={() => void retrySave(currentNote._id)}>Retry</button>
+                    )}
+                    <button className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
+                      onClick={() => void saveDraftAsCopy(currentNote._id)}>Save as copy</button>
                   </>
                 )}
               </div>

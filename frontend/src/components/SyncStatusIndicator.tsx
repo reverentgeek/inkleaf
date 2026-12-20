@@ -19,19 +19,28 @@ export default function SyncStatusIndicator() {
   if (!status) return null;
 
   const pending = status.pendingPush;
+  if (status.lastError === "Backend unreachable") {
+    return (
+      <span role="alert" className="text-xs text-ink-danger-light">
+        Local server unavailable
+      </span>
+    );
+  }
   const title = status.syncing
     ? "Syncing with MongoDB Atlas..."
-    : status.online
-      ? `Synced with Atlas${
-          status.lastSyncAt
-            ? ` — last sync ${new Date(status.lastSyncAt).toLocaleTimeString()}`
-            : ""
-        }`
-      : `Offline — ${
-          pending === 0
-            ? "changes will sync when reconnected"
-            : `${pending} change${pending === 1 ? "" : "s"} pending`
-        }`;
+    : status.online && pending
+      ? `${pending} change${pending === 1 ? "" : "s"} waiting for Atlas`
+      : status.online
+        ? `Synced with Atlas${
+            status.lastSyncAt
+              ? ` — last sync ${new Date(status.lastSyncAt).toLocaleTimeString()}`
+              : ""
+          }`
+        : `Offline — ${
+            pending === 0
+              ? "changes will sync when reconnected"
+              : `${pending} change${pending === 1 ? "" : "s"} pending`
+          }`;
 
   return (
     <button

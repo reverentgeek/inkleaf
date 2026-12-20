@@ -1,4 +1,4 @@
-import { useCallback, useRef, useEffect, useState, useImperativeHandle, forwardRef } from "react";
+import { useCallback, useRef, useImperativeHandle, forwardRef } from "react";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
@@ -86,13 +86,6 @@ const editorBasicSetup = {
 const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   function MarkdownEditor({ value, onChange }, ref) {
     const storeTheme = useAppStore((s) => s.theme);
-    // Capture value at mount only. The component remounts via key={noteId}
-    // when switching notes, so this always starts with the correct content.
-    // Within a note session, the editor is the source of truth — parent
-    // re-renders with stale saved values won't reset the editor.
-    const [initialValue] = useState(value);
-
-    const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const editorRef = useRef<ReactCodeMirrorRef>(null);
     const isFormatting = useRef(false);
 
@@ -170,7 +163,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       });
       isFormatting.current = false;
 
-      // Sync formatted content to parent so it persists to MongoDB
+      // Sync formatted content to parent so it persists to SQLite
       onChange(formatted);
     }, [onChange]);
 
@@ -180,25 +173,17 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       (val: string) => {
         if (isFormatting.current) return;
 
-        // Save debounce (500ms)
-        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = setTimeout(() => {
-          onChange(val);
-        }, 500);
+        // Keep the parent draft current before the editor can unmount (preview,
+        // note switch, or formatting). Network persistence is debounced upstream.
+        onChange(val);
       },
       [onChange],
     );
 
-    useEffect(() => {
-      return () => {
-        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      };
-    }, []);
-
     return (
       <CodeMirror
         ref={editorRef}
-        value={initialValue}
+        value={value}
         onChange={handleChange}
         extensions={editorExtensions}
         theme={storeTheme === "dark" ? oneDark : "light"}
