@@ -5,7 +5,11 @@
 > that was the easiest way to think it through, but none of it is implemented.
 > Inkleaf today is a single-user desktop app whose backend runs locally and
 > talks to Atlas directly. See the [README](../README.md) for what actually
-> exists. Kept around because the reasoning may be useful to someone.
+> exists.
+>
+> This sketch predates the 1.6.3 sync changes. Its global checkpoint and
+> delete-on-tombstone examples are obsolete. Any future implementation must
+> preserve [per-note version checks and recoverable trash](../AGENTS.md#trash-and-sync).
 
 Split the monolithic `backend/` into a **hosted API server** (Atlas + OpenAI +
 auth) and a **local offline agent** (SQLite + sync driver), so MongoDB code runs
@@ -102,7 +106,7 @@ Rewrite `local-agent/services/sync.service.ts`, **keeping its public surface**
 ## Phase 8: Config, infra, docs
 - [ ] `.env.example`: split vars between agent (`SQLITE_PATH`, `PORT`, `HOSTED_API_URL`, `SYNC_INTERVAL_MS`) vs server (`MONGODB_URI`, `MONGODB_DB`, `OPENAI_API_KEY`, `JWT_SECRET`, `AUTH_USERNAME`, `AUTH_PASSWORD_HASH`).
 - [ ] Azure App Service: Node 22 LTS, "Always On", B1 tier (warm Mongo pool); secrets in App Settings / Key Vault; Atlas Network Access allowlists App Service egress IP (or Private Endpoint).
-- [ ] Update `CLAUDE.md` (architecture, structure, env tables, sync notes) and `README.md` for the three tiers.
+- [ ] Update `AGENTS.md` (architecture, structure, env tables, sync notes) and `README.md` for the three tiers.
 
 ---
 

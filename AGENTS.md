@@ -1,0 +1,87 @@
+# Inkleaf
+
+Inkleaf is a single-user Markdown notebook built with React, Tauri v2, Express and SQLite. It demonstrates MongoDB Atlas Search, Vector Search and hybrid retrieval with `$rankFusion`.
+
+## Running and verifying changes
+
+Use Node.js 22.13 or newer (CI uses 24) and the pnpm version pinned in the root `package.json`. Run commands from the repository root unless indicated.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --filter frontend exec playwright install chromium --only-shell  # once per browser version
+pnpm dev          # Express and Vite in browser development
+pnpm dev:tauri    # Express and the Tauri development app, including Vite
+pnpm build        # compile backend, check scripts and tests, build frontend
+pnpm test         # backend tests and Chromium regression tests
+(cd frontend/src-tauri && cargo check --locked)
+```
+
+The browser suite builds the frontend and runs an isolated Express server with in-memory SQLite. Tests use simulated remote services. No Atlas credentials, seeding or re-embedding are needed. See [the release plan](docs/release-plan.md) for separate native and live Atlas checks before publishing.
+
+Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md) when configuring the environment, changing embeddings or sync, or touching shortcuts.
+
+## Runtime and storage
+
+- The root dev scripts use `concurrently`. Vite serves the UI at `http://localhost:5173` in development. The packaged webview loads `frontend/dist`. Both need a **separate Express process**. Keep the unauthenticated API bound to loopback (`127.0.0.1:3001` by default).
+- Initialize SQLite (`node:sqlite`, default `backend/data/inkleaf.db`) and start listening before Atlas connects. Preserve the 5-second MongoDB server selection timeout. Let sync retry connection failures. Local saves and keyword search work without Atlas but require Express.
+- In `backend/src/db/sqlite.ts`, migrate existing stores with additive, guarded changes. Inspect `PRAGMA table_info` before `ALTER TABLE ... ADD COLUMN`. Creating a table if absent leaves existing schemas unchanged.
+
+## Editing and recovery
+
+- Keep acknowledged SQLite notes separate from drafts in Zustand. Update dependent fields in one `set()` call, as in `acknowledgeSave`. Capture title, Markdown and tags together on each edit. Persist a recovery copy per note in `localStorage` via `frontend/src/lib/drafts.ts`. If storage fills up, warn and continue saving to SQLite.
+- In `frontend/src/lib/saveNote.ts`, debounce writes for 400 ms and serialize them per note ID. Read the latest draft after the previous write settles. Send the base revision as `expectedUpdatedAt`. Compare it inside the SQL update and advance `updatedAt` monotonically. An acknowledgement must preserve newer edits made during the request.
+- **Saved locally** means SQLite acknowledged the write. Show Atlas status separately. Offer **Retry** for recovered or failed drafts. Preserve stale (409) and missing-note (404) drafts for **Save as copy**. Never replay a recovered draft over newer content automatically.
+- Use the active draft for preview and export. Flush pending edits before trashing and stop if a draft remains. Keep CodeMirror mounted across saves to preserve cursor, history and search state. See [the save walkthrough](docs/save-note.md).
+
+## Trash and sync
+
+- `DELETE /api/notes/:id` moves a note to Trash (`deleted=1`, `deleted_at` in SQLite and `deletedAt` in Atlas). Keep the content recoverable. The sidebar shows `GET /api/notes/trash`. Undo and `POST /api/notes/:id/restore` clear the deletion markers. `DELETE /api/notes/:id/permanent` and `DELETE /api/notes/trash` queue permanent removal.
+- `backend/src/services/sync.service.ts` pushes dirty rows, pulls changes, then processes embeddings. `useSyncStatus` polls `GET /api/sync` for the header and remote revision changes. `POST /api/sync/now` requests an immediate cycle.
+- Before reconciliation, compare the credential-redacted URI and database name with `sync_state.remote_identity`. A missing or changed identity marks existing rows dirty for a full push. This prevents an empty new remote from erasing the local library.
+- Resolve competing edits by `updatedAt`. A newer remote version wins even over a stale deletion. Guard remote writes with the observed version and local acknowledgements with the pushed version. Use `updateOne` with `$set` to preserve Atlas-only embeddings. Include all recoverable fields even when a note's first push is to Trash. Only `purge_pending` rows may trigger `deleteOne`.
+- Pull remote IDs and timestamps, then fetch missing or newer bodies. A global time cutoff misses late offline edits. Reconcile absent remote IDs as permanent deletions of **clean** local rows, including trash. Guard SQL writes against concurrent edits. Preserve local content when repairing legacy deletion markers.
+- Process `embedding_pending` only for clean, active notes. Check the version and deletion state before writing the vector and before clearing pending work. Keep failed work queued.
+
+## Search
+
+- `GET /api/search` returns one ranked `SearchResult` shape. `search.service.ts` falls back from hybrid retrieval to Atlas text search to SQLite FTS5. Keep engine selection server-side. `GET /api/search/autocomplete` suggests titles. `GET /api/semantic/related/:noteId` provides online-only note similarity and returns 503 with code `OFFLINE` when disconnected.
+- Exclude trash everywhere. Apply `activeNoteFilter(tags)` to text, vector and highlight pipelines. Match literal hierarchical tags consistently with SQLite. Filter FTS by `deleted=0` and quote each escaped token before `MATCH` to handle punctuation.
+- Hybrid retrieval requires MongoDB 8.0+. Keep 40 candidates per retriever for overlap and 20 final results. Inkleaf has no pagination. Fusion inputs select and order documents, including a text `$limit`. Keep `$project` outside the fusion inputs.
+- Read the fused score from `$meta: "score"`. Reciprocal rank fusion sums `weight / (rank + 60)`. Map positive ranks in `scoreDetails` to `matchedBy` badges. A missing vector index can produce text-only hits without throwing.
+- Fusion loses `searchHighlights`. Run a second highlighted `$search` in parallel and join on `_id`. For vector-only hits, use `buildHighlight` or `buildExcerpt` in `snippet.ts`. Escape user input in regexes. See [hybrid search](docs/hybrid-search.md).
+- `useSearch(query)` returns results, suggestions and request state. Debounce for 200 ms, abort both requests on query change or close, and ignore stale completions. Keep palette results as cmdk `Command.Item` entries for arrow keys and Enter. Stabilize any new callback exposed by the hook with `useCallback`.
+
+## Atlas maintenance
+
+Verify the target `MONGODB_URI` and `MONGODB_DB` (default `inkleaf`) before running maintenance scripts. Use a disposable database for tests.
+
+- **Destructive** — `pnpm seed` clears the target `notes` collection and inserts 17 sample notes. It refuses a populated collection unless `--force` or `SEED_FORCE=1` is set. It generates embeddings when the configured provider's key is present.
+- `pnpm create-indexes` creates the collection if needed and ensures the text and vector indexes. Share definitions in `backend/src/db/search-indexes.ts`.
+- `backend/src/services/embeddings.ts` uses Voyage by default (`voyage-4-lite`, 1024 dimensions) or the OpenAI SDK (`text-embedding-3-small`, 1536 dimensions). Voyage uses a bearer key at `https://ai.mongodb.com/v1/embeddings`. Pass `"query"` for search queries and `"document"` for note content. OpenAI ignores the input type.
+
+### Switching providers
+
+Stop the backend before changing the provider, model or dimensions. Verify the database and SQLite path, then run `pnpm reembed`. Different models can produce incompatible vectors even at the same dimensions.
+
+1. Generate and validate all replacement vectors before dropping an incompatible index. `--keep-index` skips vector index changes and rejects a known dimension mismatch.
+2. Write each vector only if the Atlas note version still matches. Create `notes_vector_index` if absent or dropped, then ensure `notes_search_index` exists because a vector index drop can also remove the text index.
+3. Clear pending flags only for matching, clean, active SQLite rows after successful writes. If interrupted after a drop, keep the backend stopped, fix the failure and rerun. Provider charges may repeat. Confirm indexes are ready before testing search.
+
+## Implementation conventions
+
+- **TypeScript** — Use `.js` extensions on relative backend imports (NodeNext). Annotate Express routers (`const router: IRouter = Router()`) to avoid TS2742 with pnpm. Narrow Express v5 route parameters (`string | string[]`) for single IDs. React 19 uses `React.ReactElement` and an explicit initial value for `useRef`.
+- **Styling** — Tailwind v4 uses `@tailwindcss/vite` and `@import "tailwindcss"` in `globals.css`. Register `--ink-*` tokens in `@theme` and define light and dark values under `:root` and `.dark`. Preserve the early theme script in `index.html`, the dark default and the `inkleaf-theme` storage key.
+- **Keyboard** — On macOS, Cmd with Shift can still produce lowercase letters. Compare `e.key.toLowerCase()` and inspect `e.shiftKey`. Update the reference skill and shortcut help together.
+- **Tauri** — In `frontend/src-tauri/tauri.conf.json`, keep `beforeDevCommand` set to `pnpm dev`, titles on individual windows and the API origin in CSP `connect-src`. Keep build icons in `src-tauri/icons/`. In `src-tauri/src/lib.rs`, add native items to a `SubmenuBuilder` and emit events in `on_menu_event`. Webview listeners use `@tauri-apps/api/event` for `show-keyboard-shortcuts`, `menu-import` and `menu-export`.
+- **Markdown files** — Import and export stay in the frontend. `lib/markdownFile.ts` uses `js-yaml`. Resolve title from frontmatter, first H1, then filename stem. Import via `api.notes.create()` with fresh timestamps. Export title, tags, createdAt and updatedAt in frontmatter. `lib/fileIO.ts` uses a file input and Blob in browsers, and Tauri dialog and fs plugins on desktop. Desktop file access is scoped to `$HOME/**` in `capabilities/default.json`.
+
+## Versioning
+
+For a release, bump all six versions together.
+
+- `package.json`
+- `frontend/package.json`
+- `backend/package.json`
+- `frontend/src-tauri/tauri.conf.json` (reported desktop version)
+- `frontend/src-tauri/Cargo.toml`
+- `frontend/src-tauri/Cargo.lock` (regenerate with `cargo update -p inkleaf` in `frontend/src-tauri/`, never hand-edit)
