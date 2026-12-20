@@ -8,7 +8,7 @@ import {
 } from "../src/db/search-indexes.js";
 
 const uri = config.mongodbUri;
-const dbName = "inkleaf";
+const dbName = config.dbName;
 
 async function main() {
   if (!uri) {
@@ -21,6 +21,7 @@ async function main() {
   try {
     await client.connect();
     const db = client.db(dbName);
+    console.log(`Creating search indexes in MongoDB namespace '${dbName}.notes'...`);
 
     // Ensure the collection exists (required before creating search indexes)
     const collections = await db.listCollections({ name: "notes" }).toArray();
@@ -81,4 +82,7 @@ async function main() {
   }
 }
 
-main().catch(console.error);
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

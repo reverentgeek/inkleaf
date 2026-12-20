@@ -6,6 +6,21 @@ import { config } from "../config.js";
 export const SEARCH_INDEX = "notes_search_index";
 export const VECTOR_INDEX = "notes_vector_index";
 
+export function validateEmbeddingDimensions(
+  embedding: number[],
+  expectedDimensions: number,
+  context = "embedding",
+): void {
+  if (!Array.isArray(embedding) || !embedding.every(Number.isFinite)) {
+    throw new Error(`${context} must be an array of finite numbers.`);
+  }
+  if (embedding.length !== expectedDimensions) {
+    throw new Error(
+      `${context} has ${embedding.length} dimensions; expected ${expectedDimensions}.`,
+    );
+  }
+}
+
 // Full-text Atlas Search index over title / markdown / tags.
 export const searchIndexDefinition = {
   mappings: {
@@ -46,8 +61,8 @@ export function vectorIndexDefinition() {
   };
 }
 
-export async function hasSearchIndex(
-  collection: Collection<Document>,
+export async function hasSearchIndex<T extends Document>(
+  collection: Collection<T>,
   name: string,
 ): Promise<boolean> {
   const indexes = await collection.listSearchIndexes().toArray();
@@ -56,8 +71,8 @@ export async function hasSearchIndex(
 
 // Create the full-text Search index if it's missing. Idempotent — a no-op when
 // it already exists, so it's safe to call after other index operations.
-export async function ensureSearchIndex(
-  collection: Collection<Document>,
+export async function ensureSearchIndex<T extends Document>(
+  collection: Collection<T>,
 ): Promise<void> {
   if (await hasSearchIndex(collection, SEARCH_INDEX)) {
     console.log(`Atlas Search index '${SEARCH_INDEX}' already present.`);

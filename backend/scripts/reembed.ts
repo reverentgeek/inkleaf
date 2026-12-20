@@ -19,8 +19,14 @@ import {
   VECTOR_INDEX,
   vectorIndexDefinition,
   ensureSearchIndex,
+  validateEmbeddingDimensions,
 } from "../src/db/search-indexes.js";
 import type { Note } from "../src/types/index.js";
+import {
+  clearPreparedPendingFlags,
+  runReembedPlan,
+  type EmbeddedNoteVersion,
+} from "./reembed-helpers.js";
 
 const keepIndex = process.argv.includes("--keep-index");
 
@@ -38,12 +44,13 @@ function sleep(ms: number): Promise<void> {
 async function existingIndexDimensions(
   collection: Collection<Note>,
 ): Promise<number | null> {
-  const indexes = await collection.listSearchIndexes().toArray();
+  const indexes = (await collection.listSearchIndexes().toArray()) as {
+    name?: string;
+    latestDefinition?: { fields?: { path?: string; numDimensions?: number }[] };
+  }[];
   const idx = indexes.find((i) => i.name === VECTOR_INDEX);
   if (!idx) return null;
-  const fields = idx.latestDefinition?.fields as
-    | { path?: string; numDimensions?: number }[]
-    | undefined;
+  const fields = idx.latestDefinition?.fields;
   const vec = fields?.find((f) => f.path === "embedding");
   return vec?.numDimensions ?? null;
 }
@@ -78,21 +85,33 @@ async function createVectorIndex(collection: Collection<Note>): Promise<void> {
   console.log("  index creation started (builds in the background).");
 }
 
-async function reembedAll(collection: Collection<Note>): Promise<void> {
+type PreparedEmbedding = { note: Note; embedding: number[] };
+
+async function prepareEmbeddings(
+  collection: Collection<Note>,
+): Promise<PreparedEmbedding[]> {
   const notes = await collection
-    .find({}, { projection: { title: 1, markdown: 1, tags: 1 } })
+    .find({}, { projection: { title: 1, markdown: 1, tags: 1, updatedAt: 1 } })
     .toArray();
 
   if (notes.length === 0) {
     console.log("No notes to embed.");
-    return;
+    return [];
   }
 
   console.log(
     `Re-embedding ${notes.length} notes via ${config.embeddingProvider} (${config.embeddingModel})...`,
   );
-  let ok = 0;
+  const prepared: PreparedEmbedding[] = [];
   for (const note of notes) {
+    if (
+      !(note.updatedAt instanceof Date) ||
+      !Number.isFinite(note.updatedAt.getTime())
+    ) {
+      throw new Error(
+        `Missing version for note ${note._id}. Repair it before re-embedding.`,
+      );
+    }
     const text = prepareTextForEmbedding(
       note.title ?? "",
       note.markdown ?? "",
@@ -100,31 +119,57 @@ async function reembedAll(collection: Collection<Note>): Promise<void> {
     );
     try {
       const embedding = await generateEmbedding(text, "document");
-      if (!embedding) {
-        console.error(`  ✗ No embedding returned: ${note.title}`);
-        continue;
-      }
-      await collection.updateOne({ _id: note._id }, { $set: { embedding } });
-      ok++;
-      process.stdout.write(`  ✓ ${note.title}\n`);
+      if (!embedding)
+        throw new Error(`No embedding returned for '${note.title}'.`);
+      validateEmbeddingDimensions(
+        embedding,
+        config.embeddingDimensions,
+        `Embedding for '${note.title}'`,
+      );
+      prepared.push({ note, embedding });
     } catch (err) {
-      console.error(`  ✗ Failed to embed: ${note.title}`, err);
+      throw new Error(`Could not prepare embedding for '${note.title}'.`, {
+        cause: err,
+      });
     }
   }
-  console.log(`Re-embedded ${ok}/${notes.length} notes.`);
+  return prepared;
+}
+
+async function writeEmbeddings(
+  collection: Collection<Note>,
+  prepared: PreparedEmbedding[],
+): Promise<EmbeddedNoteVersion[]> {
+  const updated: EmbeddedNoteVersion[] = [];
+  for (const { note, embedding } of prepared) {
+    const updatedAt = note.updatedAt;
+    const result = await collection.updateOne(
+      { _id: note._id, updatedAt },
+      { $set: { embedding } },
+    );
+    if (result.matchedCount !== 1) {
+      throw new Error(
+        `Remote note '${note._id}' changed during re-embedding; no pending flags were cleared.`,
+      );
+    }
+    updated.push({ id: String(note._id), updatedAt: updatedAt.getTime() });
+    process.stdout.write(`  ✓ ${note.title}\n`);
+  }
+  console.log(`Re-embedded ${prepared.length} notes.`);
+  return updated;
 }
 
 // The local store never holds embeddings, but edits/switches may have left
 // rows flagged embedding_pending. Clear them so the sync engine doesn't
 // immediately re-embed everything again with a duplicate round of API calls.
-function clearLocalPendingFlags(): void {
+function clearLocalPendingFlags(versions: EmbeddedNoteVersion[]): void {
   try {
     const sqlite = getSqlite();
-    const res = sqlite
-      .prepare("UPDATE notes SET embedding_pending = 0 WHERE embedding_pending = 1")
-      .run();
-    if (Number(res.changes) > 0) {
-      console.log(`Cleared embedding_pending on ${res.changes} local rows.`);
+    const cleared = clearPreparedPendingFlags(sqlite, versions);
+    if (cleared > 0) {
+      console.log(
+        `Cleared embedding_pending on ${cleared} unchanged local row(s).`,
+      );
     }
   } catch (err) {
     // The local DB may not exist yet (e.g. running against a fresh checkout);
@@ -142,7 +187,9 @@ async function main() {
   }
   if (!keyConfigured) {
     const keyName =
-      config.embeddingProvider === "voyage" ? "VOYAGE_API_KEY" : "OPENAI_API_KEY";
+      config.embeddingProvider === "voyage"
+        ? "VOYAGE_API_KEY"
+        : "OPENAI_API_KEY";
     console.error(
       `${keyName} is required for provider '${config.embeddingProvider}'`,
     );
@@ -156,37 +203,52 @@ async function main() {
 
     const currentDims = await existingIndexDimensions(collection);
     const targetDims = config.embeddingDimensions;
+    let dropped = false;
+    let writtenVersions: EmbeddedNoteVersion[];
+    try {
+      if (keepIndex)
+        console.log("Skipping vector index changes (--keep-index).");
+      else if (currentDims !== targetDims) {
+        console.log(
+          `Vector dimensions changing ${currentDims ?? "absent"} -> ${targetDims}; rebuilding index.`,
+        );
+      } else
+        console.log(
+          `Vector index already at ${targetDims} dims; re-embedding in place.`,
+        );
 
-    if (keepIndex) {
-      console.log("Skipping vector index changes (--keep-index).");
-      await reembedAll(collection);
-    } else if (currentDims === null) {
-      // No index yet — embed first so the index has vectors to ingest, then create.
-      await reembedAll(collection);
-      await createVectorIndex(collection);
-    } else if (currentDims !== targetDims) {
-      // Dimension change: drop the old index, re-embed at the new size, recreate.
-      console.log(
-        `Vector dimensions changing ${currentDims} -> ${targetDims}; rebuilding index.`,
-      );
-      await dropVectorIndex(collection);
-      await reembedAll(collection);
-      await createVectorIndex(collection);
-    } else {
-      // Same dimensions (e.g. same-size model swap) — index can stay; just refresh vectors.
-      console.log(
-        `Vector index already at ${targetDims} dims; re-embedding in place.`,
-      );
-      await reembedAll(collection);
+      writtenVersions = await runReembedPlan({
+        keepIndex,
+        currentDimensions: currentDims,
+        targetDimensions: targetDims,
+        prepare: () => prepareEmbeddings(collection),
+        drop: async () => {
+          dropped = true;
+          await dropVectorIndex(collection);
+        },
+        write: (prepared) => writeEmbeddings(collection, prepared),
+        create: () => createVectorIndex(collection),
+      });
+    } catch (err) {
+      if (dropped) {
+        try {
+          await ensureSearchIndex(collection);
+        } catch (indexErr) {
+          console.error(
+            "Could not restore the full-text Search index after vector rebuild failure:",
+            indexErr,
+          );
+        }
+      }
+      throw err;
     }
 
-    // Rebuilding the vector index can take the co-located full-text Search
-    // index down with it on some Atlas tiers — make sure it still exists so
-    // text search keeps working after a provider switch.
+    // Keep full-text search available after Atlas tiers that remove it with vector index drops.
     await ensureSearchIndex(collection);
-
-    clearLocalPendingFlags();
-    console.log("\nDone. If an index was rebuilt, allow 1-5 min for it to finish building.");
+    clearLocalPendingFlags(writtenVersions);
+    console.log(
+      "\nDone. If an index was rebuilt, allow 1-5 min for it to finish building.",
+    );
   } finally {
     await client.close();
   }

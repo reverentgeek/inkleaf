@@ -3,7 +3,7 @@ import { resolve } from "path";
 
 dotenv.config({ path: resolve(import.meta.dirname, "../../.env") });
 
-// Embedding provider selection. "openai" (default) or "voyage" (MongoDB's Voyage AI).
+// Embedding provider selection. "openai" or "voyage" (MongoDB's Voyage AI, default).
 const embeddingProvider = (
   process.env.EMBEDDING_PROVIDER || "voyage"
 ).toLowerCase() as "openai" | "voyage";

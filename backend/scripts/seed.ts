@@ -6,7 +6,7 @@ import {
 } from "../src/services/embeddings.js";
 
 const uri = config.mongodbUri;
-const dbName = "inkleaf";
+const dbName = config.dbName;
 
 // True when the configured embedding provider has an API key available.
 const embeddingKeyConfigured =
@@ -954,6 +954,7 @@ async function main() {
   try {
     await client.connect();
     const db = client.db(dbName);
+    console.log(`Seeding MongoDB namespace '${dbName}.notes'...`);
 
     // Guard: seeding is destructive — it deletes every note in the target
     // database before inserting the samples. Refuse to clobber an existing
@@ -1035,4 +1036,7 @@ async function main() {
   }
 }
 
-main().catch(console.error);
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
