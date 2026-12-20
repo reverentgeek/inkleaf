@@ -16,7 +16,7 @@ There used to be two searches here: `Cmd+K` for keyword, `Cmd+Shift+K` for seman
  CommandPalette.tsx                           searchService.searchNotes(q)
    |  200ms debounce on query                   |  picks a strategy, degrades
    v                                            v
- useSearch.search(query)                     hybridSearch(q)
+ useSearch(query)                     hybridSearch(q)
    |  (hooks/useSearch.ts)                      |  (services/hybrid-search.service.ts)
    v                                            v
  api.search.query(query)                     generateEmbedding(q, "query")
@@ -79,45 +79,15 @@ No tabs. One input, one placeholder that hedges toward both halves of the search
 />
 ```
 
-As the user types, a **200ms debounce** prevents excessive API calls. Worth noting: every keystroke past the debounce now costs an embedding API call, which is the real price of hybrid search.
-
-```ts
-debounceRef.current = setTimeout(() => {
-  search(query);
-  autocomplete(query);
-}, 200);
-```
-
-Autocomplete still runs alongside, and it's still `$search`-only. Prefix-matching note titles is a keyword problem, and a vector has nothing useful to say about a half-typed word.
+The palette passes the current query to [useSearch](../frontend/src/hooks/useSearch.ts). Arrow keys move between ranked results and Enter opens the selected note.
 
 ---
 
 ## Step 3: useSearch Hook
 
-The hook is down to one result set, because the backend no longer distinguishes:
+The hook waits 200 ms after the latest change, then starts search and title autocomplete together. A single AbortController covers both requests. Editing the query or closing the palette cancels the previous timer and requests. Late responses cannot overwrite newer results or clear their loading indicator. Any embedding call already started on the server may still incur a charge.
 
-**`frontend/src/hooks/useSearch.ts`**
-
-```ts
-const search = useCallback(async (query: string, tags?: string) => {
-  if (!query.trim()) {
-    setSearchResults([]);
-    return;
-  }
-  setIsSearching(true);
-  try {
-    const results = await api.search.query(query, tags);
-    setSearchResults(Array.isArray(results) ? results : []);
-  } catch (err) {
-    console.error("Search failed:", err);
-    setSearchResults([]);
-  } finally {
-    setIsSearching(false);
-  }
-}, []);
-```
-
-While `isSearching` is `true`, the palette shows a spinner next to the input.
+The palette shows a spinner during the search and distinguishes a failed request from an empty result. Autocomplete can fail independently. Tag filters on the search endpoint match literal names and descendants in each retriever before fusion.
 
 ---
 
@@ -189,8 +159,8 @@ Returning `null` rather than `[]` is deliberate. It's the signal that says "no e
     input: {
       pipelines: {
         text: [
-          buildSearchStage(query, tags, false),
-          { $match: { deletedAt: null } },
+          buildSearchStage(query, false),
+          { $match: activeNoteFilter(tags) },
           { $limit: CANDIDATES },
         ],
         vector: [
@@ -203,7 +173,7 @@ Returning `null` rather than `[]` is deliberate. It's the signal that says "no e
               limit: CANDIDATES,
             },
           },
-          { $match: { deletedAt: null } },
+          { $match: activeNoteFilter(tags) },
         ],
       },
     },
@@ -232,10 +202,10 @@ A few things the constants are doing:
 | `CANDIDATES = 40`           | Wider than the final 20 on purpose. With no overlap between the two lists, RRF just interleaves them   |
 | `numCandidates: 200`        | ANN search space for the vector half, 5× its own limit                                                 |
 | `weights: 0.4 / 0.6`        | Vector leads slightly, because the text retriever already dominates on exact keyword matches. Tunable via `HYBRID_TEXT_WEIGHT` / `HYBRID_VECTOR_WEIGHT` |
-| `$match: { deletedAt: null }` | Trashed notes are still in Atlas. This has to be in **both** sub-pipelines                            |
+| `$match: activeNoteFilter(tags)` | Trashed notes are still in Atlas. This has to be in **both** sub-pipelines                            |
 | `scoreDetails: true`        | Per-pipeline ranks, which become the UI badges                                                         |
 
-Requirements: **MongoDB 8.0 or later**, and both indexes present on the collection. `$rankFusion` also doesn't support pagination, so `$limit` is the only knob for result count.
+Use **MongoDB 8.0 or later** with both indexes for hybrid search. Inkleaf returns the top 20 fused results without exposing pagination. MongoDB permits `$limit` and `$skip` within input pipelines, as described in the [`$rankFusion` reference](https://www.mongodb.com/docs/manual/reference/operator/aggregation/rankfusion/).
 
 ---
 
@@ -243,14 +213,14 @@ Requirements: **MongoDB 8.0 or later**, and both indexes present on the collecti
 
 Here's the part that isn't in the docs' happy path.
 
-`$rankFusion` sub-pipelines may only contain `$search`, `$vectorSearch`, `$match`, `$sort`, and `$geoNear`. No `$project`. And by the time the fusion stage emits documents, `$meta: "searchHighlights"` is gone. So the obvious approach, asking `$search` for highlights inside the sub-pipeline and projecting them after, doesn't work.
+Fusion inputs must preserve the selected documents, which rules out `$project`. By the time the fusion stage emits documents, `$meta: "searchHighlights"` is gone. So the obvious approach, asking `$search` for highlights inside the sub-pipeline and projecting them after, doesn't work.
 
 The workaround is to run the text retriever a second time, on its own, purely to harvest highlights, and join them onto the fused ranking by `_id`:
 
 ```ts
 const highlightPipeline = [
-  buildSearchStage(query, tags, true),  // withHighlight
-  { $match: { deletedAt: null } },
+  buildSearchStage(query, true),  // withHighlight
+  { $match: activeNoteFilter(tags) },
   { $project: { highlights: { $meta: "searchHighlights" } } },
   { $limit: CANDIDATES },
 ];
@@ -328,8 +298,8 @@ Clicking a result sets `activeNoteId` in the Zustand store and closes the palett
 | Layer          | File                                        | What happens                                                        |
 | -------------- | ------------------------------------------- | ------------------------------------------------------------------- |
 | Shortcut       | `App.tsx`                                   | `Cmd+K` → `setCommandPaletteOpen(true)`                             |
-| Palette        | `components/search/CommandPalette.tsx`      | 200ms debounce, calls `search(query)` + `autocomplete(query)`        |
-| Hook           | `hooks/useSearch.ts`                        | `api.search.query(query)`, one result set                           |
+| Palette        | `components/search/CommandPalette.tsx`      | Passes the query to `useSearch` and handles selection        |
+| Hook           | `hooks/useSearch.ts`                        | Debounces and cancels search and autocomplete together                           |
 | API Client     | `api/client.ts`                             | `GET /api/search?q=...`                                             |
 | Route          | `routes/search.ts`                          | Validates `q`, delegates to the service                             |
 | Strategy       | `services/search.service.ts`                | hybrid → text-only → local FTS5, same shape from each               |

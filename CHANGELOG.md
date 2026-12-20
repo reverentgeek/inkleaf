@@ -1,0 +1,23 @@
+# Inkleaf release notes
+
+## 1.6.3 · Reliability release candidate
+
+### Editing and recovery
+
+- Title, tags and body changes save together. Switching notes or opening Preview immediately keeps your latest text. Markdown export includes edits still waiting to save.
+- **Saved locally** means SQLite has acknowledged the note. The cloud icon tracks Atlas separately. If the local server stops, the header identifies it.
+- After an interruption, reopen the same browser or desktop profile and select the draft. Choose **Retry** to save against the original version. If another edit won, choose **Save as copy** to keep both versions. Draft recovery uses local webview storage and depends on available space. Clearing site data removes pending drafts.
+
+### Sync and search
+
+- Trash keeps note contents even if the first sync happens after deletion. A remote purge removes clean copies from Trash on other devices. Edits uploaded late can reach devices that have already synced more recent notes.
+- Sync checks note versions before replacing content or attaching embeddings. Search discards superseded requests, supports arrow keys and Enter, and matches literal tag paths including descendants.
+- Invalid note fields are rejected. Legacy malformed tags no longer prevent the note list from opening.
+
+### Setup and maintenance
+
+- Use Node.js 22.13 or newer. Run `pnpm install` after updating. A normal upgrade needs no reseeding or provider switch.
+- Seed and index creation now use `MONGODB_DB`. Check the target before a forced seed, which still deletes the target collection's contents.
+- Stop the backend before switching providers. Re-embedding prepares vectors before rebuilding the index and keeps unsynced work pending. If a write fails after an index drop, keep the backend stopped and rerun the command after resolving the error. Large libraries need enough memory for the prepared vectors.
+
+See the [implementation plan and release checks](docs/release-plan.md).

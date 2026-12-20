@@ -38,6 +38,7 @@ Inside `src/`:
 
 | Path | What lives there |
 | --- | --- |
+| `app.ts` and `index.ts` | Express routes and process startup, separated for isolated tests |
 | `db/sqlite.ts` | Local store, schema, and additive migrations |
 | `db/connection.ts` | Atlas client, with a fast-fail 5s server selection timeout |
 | `db/search-indexes.ts` | Shared Atlas Search and Vector Search index definitions |
@@ -56,7 +57,7 @@ Inside `src/`:
 
 ## Frontend (`frontend/`)
 
-A React 19, Vite 7, and Tailwind CSS 4 app. This is the whole UI, and it runs
+A React 19, Vite 8, and Tailwind CSS 4 app. This is the whole UI, and it runs
 identically in a browser tab or inside the Tauri window.
 
 - **Three-column layout**: the sidebar (tag tree and note list), the main pane,

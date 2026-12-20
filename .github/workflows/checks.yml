@@ -1,0 +1,20 @@
+name: Inkleaf checks
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  reliability:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter frontend exec playwright install chromium --only-shell
+      - run: pnpm test
+      - run: cargo check --locked
+        working-directory: frontend/src-tauri

@@ -13,9 +13,9 @@ first. See CONTRIBUTING.md.
 
 ## How was it verified?
 
-There is no automated test suite yet, so please say what you exercised by hand.
+List automated checks and any behavior you verified manually.
 
-- [ ] `pnpm build` passes
+- [ ] `pnpm build` and `pnpm test` pass
 - [ ] Ran the app and confirmed the affected area works
 - [ ] If sync or delete changed: checked offline editing, reconnecting, soft
       delete, undo/restore, and permanent delete

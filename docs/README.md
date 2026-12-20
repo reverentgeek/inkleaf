@@ -1,6 +1,6 @@
 # Inkleaf Docs
 
-Two very different kinds of document live in here, so mind the labels. The first group describes reality. The second group is daydreaming.
+The [release notes](../CHANGELOG.md) cover changes and upgrade guidance. The [release plan](release-plan.md) separates current implementation from later proposals.
 
 ## How the app works today
 

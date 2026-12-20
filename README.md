@@ -73,7 +73,7 @@ Want the full story? [Saving a note](docs/save-note.md) and [hybrid search](docs
 
 ## What you'll need
 
-- [Node.js](https://nodejs.org/) v22.5 or newer, since the offline store uses the built-in `node:sqlite` module. This is enforced through `engines`, so `pnpm install` will stop you early on an older version. Node 24+ is the happy path, because before that `node:sqlite` was experimental and grumbles a warning on every startup.
+- [Node.js](https://nodejs.org/) 22.13 or newer for built-in SQLite and the frontend build tools. CI uses Node 24.
 - [pnpm](https://pnpm.io/)
 - A [MongoDB Atlas](https://www.mongodb.com/atlas) cluster running **MongoDB 8.0 or newer**, which is what `$rankFusion` needs. The free M0 tier is plenty for following along. On an older cluster, hybrid search degrades to plain full-text search instead of breaking.
 - [Rust](https://www.rust-lang.org/tools/install), but only for the desktop window. See below.
@@ -182,6 +182,10 @@ pnpm dev
 
 Then open [http://localhost:5173](http://localhost:5173) and start typing. `Cmd+N` makes a new note.
 
+## Saving and recovering edits
+
+**Saved locally** means the local server has written the note to SQLite. Cloud sync runs separately. After an interrupted save, open the same browser or desktop profile to recover your draft. Choose **Retry** to finish saving or **Save as copy** to keep a separate version if the original changed elsewhere. [How note saving works](docs/save-note.md) explains the recovery limits.
+
 ## How offline mode works
 
 Your notes live in a local SQLite database (`backend/data/inkleaf.db`) and the app always reads from there. Atlas gets updated in the background, which means the UI never waits on the network:
@@ -214,7 +218,7 @@ Your notes live in a local SQLite database (`backend/data/inkleaf.db`) and the a
 | Layer | Technology |
 | ------- | ------------ |
 | Desktop | Tauri v2 |
-| Frontend | React 19, Vite 7, Tailwind CSS 4 |
+| Frontend | React 19, Vite 8, Tailwind CSS 4 |
 | Editor | CodeMirror (`@uiw/react-codemirror`) |
 | Preview | react-markdown, remark-gfm, rehype-highlight |
 | Command Palette | cmdk |
@@ -226,6 +230,8 @@ Your notes live in a local SQLite database (`backend/data/inkleaf.db`) and the a
 | Embeddings | Voyage AI `voyage-4-lite` or OpenAI `text-embedding-3-small` |
 
 ## Docs
+
+See the [release notes](CHANGELOG.md) for upgrade guidance and the [release plan](docs/release-plan.md) for implementation steps and verification criteria.
 
 The [`docs/`](docs/) folder has walkthroughs of how the app actually works today ([saving a note](docs/save-note.md), [hybrid search](docs/hybrid-search.md)), plus a few exploratory sketches of directions Inkleaf *could* go. Those sketches are labeled **possible future ideas**, and none of it is planned, scheduled, or built.
 

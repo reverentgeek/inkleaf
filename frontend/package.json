@@ -1,11 +1,12 @@
 {
 	"name": "frontend",
-	"version": "1.6.2",
+	"version": "1.6.3",
 	"private": true,
 	"type": "module",
 	"scripts": {
 		"dev": "vite",
 		"build": "tsc && vite build",
+		"test": "pnpm --filter backend build && pnpm build && node --test tests/*.test.mjs",
 		"build:desktop": "tauri build",
 		"preview": "vite preview",
 		"tauri": "tauri dev"
@@ -32,7 +33,7 @@
 		"zustand": "^5.1.0"
 	},
 	"engines": {
-		"node": ">=22.5.0"
+		"node": ">=22.13.0"
 	},
 	"devDependencies": {
 		"@tailwindcss/postcss": "^4.3.5",
@@ -42,6 +43,7 @@
 		"@types/react": "^19.3.4",
 		"@types/react-dom": "^19.3.0",
 		"@vitejs/plugin-react": "^6.3.1",
+		"playwright": "^1.66.1",
 		"postcss": "^8.5.35",
 		"tailwindcss": "^4.3.5",
 		"typescript": "^7.0.2",

@@ -27,7 +27,7 @@ This isn't gatekeeping. It's so you don't spend a weekend on something that turn
 The [README](README.md) has the full walkthrough. The short version:
 
 ```bash
-pnpm install         # needs Node 22.5+ (enforced), Node 24+ preferred
+pnpm install         # needs Node 22.13+ (enforced), Node 24+ preferred
 cp .env.example .env # add your MONGODB_URI
 pnpm create-indexes
 pnpm seed
@@ -39,14 +39,23 @@ You'll need your own MongoDB Atlas cluster, and the free M0 tier is plenty. Vect
 
 ## Before you open a pull request
 
-There's **no automated test suite yet**, so verification is manual. Please tell me what you actually exercised:
+Install Chromium once for the browser tests, then run the checks from the repository root.
+
+```bash
+pnpm --filter frontend exec playwright install chromium --only-shell
+pnpm build
+pnpm test
+(cd frontend/src-tauri && cargo check --locked)
+```
+
+The backend tests use in-memory SQLite and simulated remote services. The browser tests build the frontend and run in an isolated Chromium profile. No Atlas account or embedding keys are needed for these checks. Describe any additional manual checks in the pull request.
 
 - [ ] `pnpm build` passes (this type-checks both backend and frontend)
 - [ ] The app runs and the part you touched still behaves
 - [ ] Touched sync or delete? Check offline editing, reconnecting, soft delete, undo/restore, and permanent delete.
 - [ ] Touched search? Check both the online Atlas path and the offline SQLite FTS5 fallback. Turning off your network is the easy way to exercise the fallback.
 
-Adding tests alongside a fix is very welcome. Honestly, setting up the first test harness or a CI workflow would be one of the most useful contributions this repo could get.
+Include a regression test with each bug fix when practical. The checks run in GitHub Actions on pushes and pull requests.
 
 ## Conventions
 

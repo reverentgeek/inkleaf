@@ -1,11 +1,12 @@
 {
 	"name": "inkleaf",
-	"version": "1.6.2",
+	"version": "1.6.3",
 	"private": true,
 	"scripts": {
 		"dev": "concurrently -n backend,frontend -c blue,green \"pnpm --filter backend dev\" \"pnpm --filter frontend dev\"",
 		"dev:tauri": "concurrently --kill-others -n backend,tauri -c blue,green \"pnpm --filter backend dev\" \"pnpm --filter frontend tauri\"",
 		"build": "pnpm --filter backend build && pnpm --filter frontend build",
+		"test": "pnpm --filter backend test && pnpm --filter frontend test",
 		"build:app": "pnpm dlx @tauri-apps/cli build --bundles app",
 		"build:dmg": "pnpm dlx @tauri-apps/cli build --bundles dmg",
 		"seed": "pnpm --filter backend seed",
@@ -17,7 +18,7 @@
 		"concurrently": "^10.1.0"
 	},
 	"engines": {
-		"node": ">=22.5.0"
+		"node": ">=22.13.0"
 	},
 	"packageManager": "pnpm@12.30.1+sha512.d097715d3b7b03933428fe0674dbcebd8feba73d08a05d9e0280138846b4aefecf56d8bf809fca0cd7e7362f28e16cb5fdd5fcd9effd5b44269da9895d4ac7a9"
 }
