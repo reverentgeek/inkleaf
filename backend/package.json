@@ -7,7 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc && tsc --noEmit -p tsconfig.scripts.json",
     "test": "tsx --test tests/*.test.ts",
-    "test:atlas": "tsx --test --test-concurrency=1 tests/live/*.test.ts",
+    "test:atlas": "tsx --env-file-if-exists=../.env --test --test-concurrency=1 tests/live/*.test.ts",
     "seed": "tsx scripts/seed.ts",
     "create-indexes": "tsx scripts/create-indexes.ts",
     "reembed": "tsx scripts/reembed.ts"

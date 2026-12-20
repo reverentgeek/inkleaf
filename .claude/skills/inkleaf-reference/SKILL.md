@@ -12,7 +12,7 @@ The backend reads `.env` at the repository root. Vite reads the frontend environ
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `MONGODB_URI` | For Atlas and maintenance scripts | Atlas connection string. Local SQLite editing and keyword search work without it |
-| `INKLEAF_TEST_MONGODB_URI` | For `pnpm test:atlas` | Supply in the shell or GitHub Actions secrets. The local `pnpm test:release` command can also use the root `.env` cluster. Tests generate separate database names |
+| `INKLEAF_TEST_MONGODB_URI` | For `pnpm test:atlas` | Supply in the shell or root `.env`. Shell values take precedence. GitHub Actions sets a loopback URI for its disposable Atlas Local instance. The local `pnpm test:release` command can also use the root `.env` cluster. Tests generate separate database names |
 | `EMBEDDING_PROVIDER` | No (default `voyage`) | Embedding backend: `voyage` (MongoDB's Voyage AI) or `openai` |
 | `VOYAGE_API_KEY` | For Vector Search (voyage provider) | Voyage AI key; used against `https://ai.mongodb.com/v1/embeddings` |
 | `OPENAI_API_KEY` | For Vector Search (openai provider) | OpenAI API key with access to the configured embedding model |

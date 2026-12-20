@@ -23,7 +23,7 @@ Only 1.6.3 is in this implementation. Later versions describe the proposed order
 
 ### Verification before publishing
 
-Run `pnpm test:release` on macOS for the complete rehearsal. It creates temporary Atlas databases on the configured cluster. See [test setup and isolation](../CONTRIBUTING.md#live-atlas-checks). Push and PR checks cover the offline and native suites. The live Atlas workflow runs separately.
+Run `pnpm test:release` on macOS for the complete rehearsal. It creates temporary Atlas databases on the configured cluster. See [test setup and isolation](../CONTRIBUTING.md#atlas-integration-tests). Push and PR checks cover the offline and native suites plus a disposable Atlas Local instance. Run the hosted Atlas checks locally on an approved network before publishing.
 
 - [x] Install from the frozen lockfile, build both workspaces and check the locked Rust build. Verify all six version fields, backend behavior and browser regressions.
 - [x] Launch Tauri, switch notes before autosave, stop Express and verify draft preview and export. Force the app to quit, reopen the same profile and retry the recovered draft. Verify SQLite content. The test supplies the file destination and exercises the native write.

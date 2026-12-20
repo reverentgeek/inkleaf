@@ -1,5 +1,7 @@
-name: Live Atlas checks
+name: Atlas Local integration
 on:
+  push:
+  pull_request:
   workflow_dispatch:
   schedule:
     - cron: "18 10 * * 1"
@@ -8,38 +10,24 @@ permissions:
   contents: read
 
 jobs:
-  configuration:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    outputs:
-      configured: ${{ steps.config.outputs.configured }}
-    steps:
-      - name: Check for a dedicated Atlas test connection
-        id: config
-        env:
-          TEST_URI: ${{ secrets.INKLEAF_TEST_MONGODB_URI }}
-        run: |
-          if [ -n "$TEST_URI" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "::error::Set INKLEAF_TEST_MONGODB_URI before running the live checks."
-            exit 1
-          else
-            echo "::notice::Live Atlas tests skipped. No test URI configured."
-            echo "Skipped live Atlas tests. No test URI configured." >> "$GITHUB_STEP_SUMMARY"
-          fi
   atlas:
-    needs: configuration
-    if: needs.configuration.outputs.configured == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      # Atlas Local includes mongod, mongot and a readiness health check.
+      # GitHub removes the service when this job ends.
+      mongodb:
+        image: mongodb/mongodb-atlas-local:8.2.11@sha256:bb4d49b8828884bc523cab1f4e39ed6fa3615e56d30439410ba1446677c12ffa
+        ports:
+          - "127.0.0.1:27017:27017"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test:atlas
+      - name: Test sync, hybrid search and index migration against Atlas Local
+        run: pnpm test:atlas
         env:
-          INKLEAF_TEST_MONGODB_URI: ${{ secrets.INKLEAF_TEST_MONGODB_URI }}
+          INKLEAF_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?directConnection=true
