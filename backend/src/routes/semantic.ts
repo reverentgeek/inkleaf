@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import type { Router as IRouter } from "express";
 import * as semanticService from "../services/semantic.service.js";
+import { ObjectId } from "mongodb";
 import { isOnline } from "../services/sync.service.js";
 
 const router: IRouter = Router();
@@ -25,7 +26,12 @@ router.use((_req: Request, res: Response, next: NextFunction) => {
 });
 
 router.get("/related/:noteId", async (req: Request, res: Response) => {
-  const results = await semanticService.findRelatedNotes(req.params.noteId as string);
+  const noteId = req.params.noteId as string;
+  if (!ObjectId.isValid(noteId)) {
+    res.status(400).json({ error: "Invalid note ID" });
+    return;
+  }
+  const results = await semanticService.findRelatedNotes(noteId);
   res.json(results);
 });
 

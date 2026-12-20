@@ -1,11 +1,26 @@
 import { Router, Request, Response } from "express";
 import type { Router as IRouter } from "express";
+import { z } from "zod";
 import * as notesService from "../services/notes.service.js";
 
 const router: IRouter = Router();
 
+const fields = z.object({
+  title: z.string().optional(),
+  markdown: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+  notebookId: z.string().optional(),
+});
+const updateFields = fields.extend({
+  expectedUpdatedAt: z.iso.datetime().optional(),
+});
+
 router.get("/", async (req: Request, res: Response) => {
-  const notebookId = req.query.notebookId as string | undefined;
+  const { notebookId } = req.query;
+  if (notebookId !== undefined && typeof notebookId !== "string") {
+    res.status(400).json({ error: "Invalid notebook ID" });
+    return;
+  }
   const notes = await notesService.listNotes(notebookId);
   res.json(notes);
 });
@@ -30,12 +45,46 @@ router.get("/:id", async (req: Request, res: Response) => {
 });
 
 router.post("/", async (req: Request, res: Response) => {
-  const note = await notesService.createNote(req.body);
+  const input = fields.safeParse(req.body);
+  if (!input.success) {
+    res.status(400).json({ error: "Invalid note fields" });
+    return;
+  }
+  const {
+    title = "",
+    markdown = "",
+    tags = [],
+    notebookId = "default",
+  } = input.data;
+  const note = await notesService.createNote({
+    title,
+    markdown,
+    tags,
+    notebookId,
+  });
   res.status(201).json(note);
 });
 
 router.put("/:id", async (req: Request, res: Response) => {
-  const note = await notesService.updateNote(req.params.id as string, req.body);
+  const input = updateFields.safeParse(req.body);
+  if (!input.success) {
+    res.status(400).json({ error: "Invalid note update" });
+    return;
+  }
+  const { expectedUpdatedAt, ...patch } = input.data;
+  if (!Object.keys(patch).length) {
+    res.status(400).json({ error: "No note fields to update" });
+    return;
+  }
+  const note = await notesService.updateNote(
+    req.params.id as string,
+    patch,
+    expectedUpdatedAt,
+  );
+  if (note === "conflict") {
+    res.status(409).json({ error: "The note changed since you opened it." });
+    return;
+  }
   if (!note) {
     res.status(404).json({ error: "Note not found" });
     return;

@@ -13,7 +13,7 @@ export async function findRelatedNotes(
 
   const note = await db
     .collection<Note>("notes")
-    .findOne({ _id: new ObjectId(noteId) });
+    .findOne({ _id: new ObjectId(noteId), deletedAt: null });
 
   if (!note) return [];
 

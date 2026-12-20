@@ -60,7 +60,8 @@ export async function createNote(
 export async function updateNote(
   id: string,
   data: Partial<Pick<NoteDTO, "title" | "markdown" | "tags" | "notebookId">>,
-): Promise<NoteDTO | null> {
+  expectedUpdatedAt?: string,
+): Promise<NoteDTO | "conflict" | null> {
   const db = getSqlite();
   const existing = db
     .prepare("SELECT * FROM notes WHERE id = ? AND deleted = 0")
@@ -72,12 +73,12 @@ export async function updateNote(
     data.markdown !== undefined ||
     data.tags !== undefined;
 
-  db.prepare(
+  const result = db.prepare(
     `UPDATE notes SET
        title = ?, markdown = ?, tags = ?, notebook_id = ?,
-       updated_at = ?, dirty = 1,
+       updated_at = max(updated_at + 1, ?), dirty = 1,
        embedding_pending = CASE WHEN ? THEN 1 ELSE embedding_pending END
-     WHERE id = ?`,
+     WHERE id = ? AND deleted = 0 AND updated_at = ?`,
   ).run(
     data.title ?? existing.title,
     data.markdown ?? existing.markdown,
@@ -86,7 +87,9 @@ export async function updateNote(
     Date.now(),
     contentChanged ? 1 : 0,
     id,
+    expectedUpdatedAt ? Date.parse(expectedUpdatedAt) : existing.updated_at,
   );
+  if (!result.changes) return "conflict";
 
   requestSync();
   return getNoteById(id);
@@ -99,7 +102,7 @@ export async function deleteNote(id: string): Promise<boolean> {
   const now = Date.now();
   const result = getSqlite()
     .prepare(
-      "UPDATE notes SET deleted = 1, deleted_at = ?, dirty = 1, updated_at = ? WHERE id = ? AND deleted = 0",
+      "UPDATE notes SET deleted = 1, deleted_at = ?, dirty = 1, updated_at = max(updated_at + 1, ?) WHERE id = ? AND deleted = 0",
     )
     .run(now, now, id);
 
@@ -120,7 +123,7 @@ export async function listTrash(): Promise<NoteDTO[]> {
 export async function restoreNote(id: string): Promise<NoteDTO | null> {
   const result = getSqlite()
     .prepare(
-      "UPDATE notes SET deleted = 0, deleted_at = NULL, dirty = 1, updated_at = ? WHERE id = ? AND deleted = 1 AND purge_pending = 0",
+      "UPDATE notes SET deleted = 0, deleted_at = NULL, dirty = 1, updated_at = max(updated_at + 1, ?) WHERE id = ? AND deleted = 1 AND purge_pending = 0",
     )
     .run(Date.now(), id);
 
@@ -134,7 +137,7 @@ export async function emptyTrash(): Promise<number> {
   // Atlas docs and hard-deletes the local rows on the next tick.
   const result = getSqlite()
     .prepare(
-      "UPDATE notes SET purge_pending = 1, dirty = 1, updated_at = ? WHERE deleted = 1 AND purge_pending = 0",
+      "UPDATE notes SET purge_pending = 1, dirty = 1, updated_at = max(updated_at + 1, ?) WHERE deleted = 1 AND purge_pending = 0",
     )
     .run(Date.now());
 
@@ -147,7 +150,7 @@ export async function purgeNote(id: string): Promise<boolean> {
   // doc and then hard-delete the local row. Only trashed notes can be purged.
   const result = getSqlite()
     .prepare(
-      "UPDATE notes SET purge_pending = 1, dirty = 1, updated_at = ? WHERE id = ? AND deleted = 1",
+      "UPDATE notes SET purge_pending = 1, dirty = 1, updated_at = max(updated_at + 1, ?) WHERE id = ? AND deleted = 1",
     )
     .run(Date.now(), id);
 

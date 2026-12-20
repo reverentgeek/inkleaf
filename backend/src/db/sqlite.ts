@@ -41,7 +41,10 @@ CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN
   INSERT INTO notes_fts(notes_fts, rowid, title, markdown, tags)
   VALUES ('delete', old.rowid, old.title, old.markdown, old.tags);
 END;
-CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE ON notes BEGIN
+-- Replace the legacy trigger once. Flag-only sync writes don't affect FTS.
+DROP TRIGGER IF EXISTS notes_au;
+CREATE TRIGGER IF NOT EXISTS notes_fts_update AFTER UPDATE OF title, markdown, tags ON notes
+WHEN old.title != new.title OR old.markdown != new.markdown OR old.tags != new.tags BEGIN
   INSERT INTO notes_fts(notes_fts, rowid, title, markdown, tags)
   VALUES ('delete', old.rowid, old.title, old.markdown, old.tags);
   INSERT INTO notes_fts(rowid, title, markdown, tags)
@@ -107,6 +110,16 @@ export interface NoteRow {
   embedding_pending: number;
 }
 
+// Older clients allowed arbitrary JSON in tags. Keep valid entries readable.
+export function parseTags(value: string): string[] {
+  try {
+    const tags: unknown = JSON.parse(value);
+    return Array.isArray(tags) ? tags.filter((tag) => typeof tag === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 // Maps a SQLite row to the wire shape the frontend already consumes
 // (string _id, ISO date strings — identical to JSON-serialized Mongo docs).
 export function rowToNote(row: NoteRow): NoteDTO {
@@ -114,7 +127,7 @@ export function rowToNote(row: NoteRow): NoteDTO {
     _id: row.id,
     title: row.title,
     markdown: row.markdown,
-    tags: JSON.parse(row.tags) as string[],
+    tags: parseTags(row.tags),
     notebookId: row.notebook_id,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),

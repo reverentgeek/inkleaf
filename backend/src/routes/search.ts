@@ -5,21 +5,26 @@ import * as searchService from "../services/search.service.js";
 const router: IRouter = Router();
 
 router.get("/", async (req: Request, res: Response) => {
-  const q = req.query.q as string;
-  if (!q) {
+  const { q, tags: tagParam } = req.query;
+  if (typeof q !== "string" || !q.trim()) {
     res.status(400).json({ error: "Query parameter 'q' is required" });
     return;
   }
-  const tags = req.query.tags
-    ? (req.query.tags as string).split(",").map((t) => t.trim())
-    : undefined;
+  if (tagParam !== undefined && typeof tagParam !== "string") {
+    res.status(400).json({ error: "Expected a comma-separated tag list" });
+    return;
+  }
+  const tags = tagParam
+    ?.split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
   const results = await searchService.searchNotes(q, tags);
   res.json(results);
 });
 
 router.get("/autocomplete", async (req: Request, res: Response) => {
-  const q = req.query.q as string;
-  if (!q) {
+  const q = req.query.q;
+  if (typeof q !== "string" || !q.trim()) {
     res.json([]);
     return;
   }

@@ -9,6 +9,7 @@ import { connectToDatabase } from "../db/connection.js";
 import {
   getSqlite,
   getSyncState,
+  parseTags,
   setSyncState,
   type NoteRow,
 } from "../db/sqlite.js";
@@ -68,7 +69,7 @@ export function startSyncLoop(): void {
 // keystroke-driven updates coalesces into one sync).
 export function requestSync(): void {
   clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => void tick(true), 2000);
+  debounceTimer = setTimeout(() => void tick(true), 2000).unref();
 }
 
 // Run a sync cycle immediately (used by POST /api/sync/now).
@@ -92,9 +93,9 @@ async function tick(force = false): Promise<void> {
 
     const collection = db.collection<Note>("notes");
     await pushDirtyNotes(collection);
-    await pushPendingEmbeddings(collection);
     const applied = await pullRemoteChanges(collection);
     if (applied > 0) revision++;
+    await pushPendingEmbeddings(collection);
 
     lastSyncAt = new Date();
     setSyncState("last_sync_at", String(lastSyncAt.getTime()));
@@ -102,7 +103,10 @@ async function tick(force = false): Promise<void> {
   } catch (err) {
     online = false;
     lastError = err instanceof Error ? err.message : String(err);
-    backoffMs = Math.min(backoffMs ? backoffMs * 2 : config.syncIntervalMs, 60_000);
+    backoffMs = Math.min(
+      backoffMs ? backoffMs * 2 : config.syncIntervalMs,
+      60_000,
+    );
     nextAttemptAt = Date.now() + backoffMs;
   } finally {
     syncing = false;
@@ -113,8 +117,8 @@ async function tick(force = false): Promise<void> {
 // redacted). If the connection string or db name changes, the pull-phase
 // reconciliation would otherwise read an empty/new remote as "everything was
 // deleted remotely" and wipe the local store. Instead, detect the change and
-// re-seed: mark every row dirty (full re-push) and reset the pull checkpoint
-// so the new remote's contents merge in via last-write-wins.
+// re-seed: mark every row dirty (full re-push) so the new remote's contents
+// merge in via last-write-wins.
 function remoteIdentity(): string {
   return `${config.mongodbUri.replace(/\/\/[^@/]*@/, "//")}#${config.dbName}`;
 }
@@ -125,9 +129,9 @@ function ensureRemoteIdentity(): void {
   if (stored === current) return;
 
   const sqlite = getSqlite();
-  const { c } = sqlite
-    .prepare("SELECT COUNT(*) AS c FROM notes")
-    .get() as { c: number };
+  const { c } = sqlite.prepare("SELECT COUNT(*) AS c FROM notes").get() as {
+    c: number;
+  };
 
   // Treat a missing identity (first run with existing data) the same as a
   // changed one — a one-time full re-push is harmless and always safe.
@@ -138,12 +142,13 @@ function ensureRemoteIdentity(): void {
     sqlite.exec(
       "UPDATE notes SET dirty = 1, embedding_pending = (deleted = 0)",
     );
-    setSyncState("last_pull_at", "0");
   }
   setSyncState("remote_identity", current);
 }
 
-async function pushDirtyNotes(collection: Collection<Note>): Promise<void> {
+export async function pushDirtyNotes(
+  collection: Collection<Note>,
+): Promise<void> {
   const sqlite = getSqlite();
   const rows = sqlite
     .prepare("SELECT * FROM notes WHERE dirty = 1")
@@ -152,69 +157,58 @@ async function pushDirtyNotes(collection: Collection<Note>): Promise<void> {
   for (const row of rows) {
     const _id = new ObjectId(row.id);
     try {
-      if (row.purge_pending) {
-        // Permanent delete: remove remotely, then hard-delete the local row
-        // (the FTS trigger cleans up the search index).
-        await collection.deleteOne({ _id });
-        sqlite
-          .prepare("DELETE FROM notes WHERE id = ? AND purge_pending = 1")
-          .run(row.id);
-        continue;
-      }
-
-      if (row.deleted) {
-        // Soft delete: keep the Atlas doc but stamp deletedAt so search
-        // excludes it and other devices see the trash state. $set (never
-        // replace) preserves the embedding field.
-        await collection.updateOne(
-          { _id },
-          {
-            $set: {
-              deletedAt: row.deleted_at ? new Date(row.deleted_at) : new Date(),
-              updatedAt: new Date(row.updated_at),
-            },
-          },
-          { upsert: true },
-        );
-        sqlite
-          .prepare("UPDATE notes SET dirty = 0 WHERE id = ? AND updated_at = ?")
-          .run(row.id, row.updated_at);
-        continue;
-      }
-
       const remote = await collection.findOne(
         { _id },
         { projection: { updatedAt: 1 } },
       );
       if (remote && remote.updatedAt.getTime() > row.updated_at) {
-        // Remote is newer — last-write-wins: drop the local change and let
-        // the pull phase overwrite this row.
+        // A newer remote edit or restore also wins over a stale delete.
         sqlite
           .prepare(
-            "UPDATE notes SET dirty = 0, embedding_pending = 0 WHERE id = ? AND updated_at = ?",
+            "UPDATE notes SET dirty = 0, embedding_pending = 0, purge_pending = 0 WHERE id = ? AND updated_at = ?",
           )
           .run(row.id, row.updated_at);
         continue;
       }
 
-      // $set (never replace) — the local store doesn't hold the embedding
-      // field, and a replace would silently destroy vector search data.
-      await collection.updateOne(
-        { _id },
+      // Compare against the version we read. If another device changed the
+      // document in the meantime, retry next cycle instead of overwriting it.
+      const version = remote
+        ? { _id, updatedAt: remote.updatedAt }
+        : { _id, updatedAt: { $exists: false } };
+      if (row.purge_pending) {
+        if (remote) {
+          const result = await collection.deleteOne(version);
+          if (!result.deletedCount) continue;
+        }
+        sqlite
+          .prepare(
+            "DELETE FROM notes WHERE id = ? AND purge_pending = 1 AND updated_at = ?",
+          )
+          .run(row.id, row.updated_at);
+        continue;
+      }
+
+      // Trash can be the first push of a note. Keep all recoverable fields
+      // on every write and leave Atlas-only fields such as embedding intact.
+      const result = await collection.updateOne(
+        version,
         {
           $set: {
             title: row.title,
             markdown: row.markdown,
-            tags: JSON.parse(row.tags) as string[],
+            tags: parseTags(row.tags),
             notebookId: row.notebook_id,
             createdAt: new Date(row.created_at),
             updatedAt: new Date(row.updated_at),
-            // Clear any prior trash marker (covers restore from trash).
-            deletedAt: null,
+            deletedAt: row.deleted
+              ? new Date(row.deleted_at ?? row.updated_at)
+              : null,
           },
         },
-        { upsert: true },
+        { upsert: !remote },
       );
+      if (!result.matchedCount && !result.upsertedCount) continue;
 
       // The updated_at guard avoids clearing dirty if a newer local edit
       // landed while this push was in flight.
@@ -228,8 +222,9 @@ async function pushDirtyNotes(collection: Collection<Note>): Promise<void> {
   }
 }
 
-async function pushPendingEmbeddings(
+export async function pushPendingEmbeddings(
   collection: Collection<Note>,
+  embed: typeof generateEmbedding = generateEmbedding,
 ): Promise<void> {
   const sqlite = getSqlite();
   // Only embed notes whose content has already been pushed (dirty = 0).
@@ -244,20 +239,45 @@ async function pushPendingEmbeddings(
       const text = prepareTextForEmbedding(
         row.title,
         row.markdown,
-        JSON.parse(row.tags) as string[],
+        parseTags(row.tags),
       );
-      const embedding = await generateEmbedding(text);
+      const embedding = await embed(text);
       if (embedding) {
-        await collection.updateOne(
-          { _id: new ObjectId(row.id) },
+        const current = sqlite
+          .prepare(
+            "SELECT updated_at, dirty, deleted, embedding_pending FROM notes WHERE id = ?",
+          )
+          .get(row.id) as
+          | Pick<
+              NoteRow,
+              "updated_at" | "dirty" | "deleted" | "embedding_pending"
+            >
+          | undefined;
+        if (
+          !current ||
+          current.updated_at !== row.updated_at ||
+          current.dirty ||
+          current.deleted ||
+          !current.embedding_pending
+        )
+          continue;
+        const result = await collection.updateOne(
+          {
+            _id: new ObjectId(row.id),
+            updatedAt: new Date(row.updated_at),
+            deletedAt: null,
+          },
           { $set: { embedding } },
         );
+        if (result.matchedCount === 0) continue;
       }
-      // Clear the flag even when embedding is null (no OpenAI key) so we
+      // Clear the flag even when embedding is null (no provider key) so we
       // don't retry forever; on thrown errors it stays set and retries.
       sqlite
-        .prepare("UPDATE notes SET embedding_pending = 0 WHERE id = ?")
-        .run(row.id);
+        .prepare(
+          "UPDATE notes SET embedding_pending = 0 WHERE id = ? AND updated_at = ? AND dirty = 0 AND deleted = 0",
+        )
+        .run(row.id, row.updated_at);
     } catch (err) {
       console.error(`Sync: embedding failed for note ${row.id}:`, err);
     }
@@ -265,49 +285,34 @@ async function pushPendingEmbeddings(
 }
 
 // Returns the number of local rows actually changed (upserts + deletes).
-async function pullRemoteChanges(collection: Collection<Note>): Promise<number> {
+export async function pullRemoteChanges(
+  collection: Collection<Note>,
+): Promise<number> {
   const sqlite = getSqlite();
-  const checkpoint = Number(getSyncState("last_pull_at") ?? 0);
 
-  // Docs changed since the last pull checkpoint.
-  const pulled = await collection
-    .find(
-      { updatedAt: { $gt: new Date(checkpoint) } },
-      { projection: { embedding: 0 } },
-    )
+  // Scan IDs and versions so delayed writes from offline devices and
+  // backdated reseeds are detected without downloading unchanged note bodies.
+  const remoteHeads = await collection
+    .find({}, { projection: { _id: 1, updatedAt: 1 } })
     .toArray();
-
-  // ID reconciliation — catches remote deletions AND reseeds (seed.ts
-  // backdates updatedAt below the checkpoint, so the $gt query alone
-  // would miss reseeded notes). Cheap at this app's scale.
-  const remoteIds = new Set(
-    (await collection.find({}, { projection: { _id: 1 } }).toArray()).map(
-      (d) => d._id.toHexString(),
-    ),
-  );
+  const remoteIds = new Set(remoteHeads.map((d) => d._id.toHexString()));
 
   const localRows = sqlite
-    .prepare("SELECT id, updated_at, deleted, dirty FROM notes")
-    .all() as unknown as Pick<
-    NoteRow,
-    "id" | "updated_at" | "deleted" | "dirty"
-  >[];
+    .prepare("SELECT id, updated_at, dirty FROM notes")
+    .all() as unknown as Pick<NoteRow, "id" | "updated_at" | "dirty">[];
   const localById = new Map(localRows.map((r) => [r.id, r]));
-
-  // Remote docs we don't have locally and that the checkpoint query missed.
-  const pulledIds = new Set(pulled.map((d) => d._id.toHexString()));
-  const missingIds = [...remoteIds].filter(
-    (id) => !localById.has(id) && !pulledIds.has(id),
-  );
-  if (missingIds.length > 0) {
-    const extra = await collection
-      .find(
-        { _id: { $in: missingIds.map((id) => new ObjectId(id)) } },
-        { projection: { embedding: 0 } },
-      )
-      .toArray();
-    pulled.push(...extra);
-  }
+  const candidates = remoteHeads.filter((head) => {
+    const local = localById.get(head._id.toHexString());
+    return !local || new Date(head.updatedAt).getTime() > local.updated_at;
+  });
+  const pulled = candidates.length
+    ? await collection
+        .find(
+          { _id: { $in: candidates.map((d) => d._id) } },
+          { projection: { embedding: 0 } },
+        )
+        .toArray()
+    : [];
 
   // Local rows that vanished remotely were *permanently* deleted on the server
   // (soft-deleted notes still exist in Atlas, carrying a deletedAt marker), so
@@ -318,7 +323,7 @@ async function pullRemoteChanges(collection: Collection<Note>): Promise<number> 
     "DELETE FROM notes WHERE id = ? AND dirty = 0",
   );
   for (const row of localRows) {
-    if (!row.dirty && !row.deleted && !remoteIds.has(row.id)) {
+    if (!row.dirty && !remoteIds.has(row.id)) {
       applied += Number(deleteStmt.run(row.id).changes);
     }
   }
@@ -335,44 +340,60 @@ async function pullRemoteChanges(collection: Collection<Note>): Promise<number> 
        updated_at = excluded.updated_at,
        deleted = excluded.deleted,
        deleted_at = excluded.deleted_at,
-       dirty = 0, purge_pending = 0, embedding_pending = 0`,
+       dirty = 0, purge_pending = 0, embedding_pending = 0
+     WHERE notes.dirty = 0 AND excluded.updated_at > notes.updated_at`,
   );
 
-  let maxUpdated = checkpoint;
+  // The network read above may have overlapped a local edit. Check the
+  // actual row again at write time, including legacy marker-only trash.
+  const currentRow = sqlite.prepare("SELECT * FROM notes WHERE id = ?");
   for (const doc of pulled) {
     const id = doc._id.toHexString();
     const remoteUpdated = new Date(doc.updatedAt).getTime();
-    maxUpdated = Math.max(maxUpdated, remoteUpdated);
-
-    const local = localById.get(id);
-    if (local && local.dirty && local.updated_at >= remoteUpdated) {
-      continue; // local change is newer — it wins and pushes next tick
-    }
-    if (local && !local.dirty && local.updated_at === remoteUpdated) {
-      continue; // already in sync (typically our own just-pushed doc)
-    }
-
-    applied++;
     const deletedAtMs = doc.deletedAt
       ? new Date(doc.deletedAt).getTime()
       : null;
-    upsertStmt.run(
-      id,
-      doc.title ?? "",
-      doc.markdown ?? "",
-      JSON.stringify(doc.tags ?? []),
-      doc.notebookId ?? "default",
-      new Date(doc.createdAt).getTime(),
-      remoteUpdated,
-      deletedAtMs ? 1 : 0,
-      deletedAtMs,
-    );
-  }
+    if (
+      !Number.isFinite(remoteUpdated) ||
+      (deletedAtMs !== null && !Number.isFinite(deletedAtMs))
+    )
+      continue;
 
-  // Checkpoint = max remote updatedAt seen (not "now") to avoid gaps from
-  // local/Atlas clock skew.
-  if (maxUpdated > checkpoint) {
-    setSyncState("last_pull_at", String(maxUpdated));
+    const createdAt = new Date(doc.createdAt).getTime();
+    const incomplete =
+      typeof doc.title !== "string" ||
+      typeof doc.markdown !== "string" ||
+      !Number.isFinite(createdAt) ||
+      !Array.isArray(doc.tags);
+    if (incomplete) {
+      // Older clients wrote markers without note bodies. Never overwrite a
+      // recoverable local copy with blanks or invent content on a new device.
+      if (deletedAtMs === null) continue;
+      const local = currentRow.get(id) as unknown as NoteRow | undefined;
+      if (!local || local.dirty || local.updated_at >= remoteUpdated) continue;
+      applied += Number(
+        sqlite
+          .prepare(
+            "UPDATE notes SET deleted = 1, deleted_at = ?, updated_at = ?, dirty = 1 WHERE id = ?",
+          )
+          .run(deletedAtMs, remoteUpdated, id).changes,
+      );
+      continue;
+    }
+
+    applied += Number(
+      upsertStmt.run(
+        id,
+        doc.title,
+        doc.markdown,
+        JSON.stringify(doc.tags.filter((tag) => typeof tag === "string")),
+        typeof doc.notebookId === "string" ? doc.notebookId : "default",
+        createdAt,
+        remoteUpdated,
+        deletedAtMs === null ? 0 : 1,
+        deletedAtMs,
+      ).changes,
+    );
   }
 
   return applied;

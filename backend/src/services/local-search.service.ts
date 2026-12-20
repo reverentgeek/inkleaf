@@ -1,7 +1,7 @@
 // Offline search over the local SQLite store using FTS5. Results are mapped
 // into the same wire shapes as Atlas Search (score + highlights), so the
 // frontend renders them without knowing which engine answered.
-import { getSqlite } from "../db/sqlite.js";
+import { getSqlite, parseTags } from "../db/sqlite.js";
 import type {
   SearchResult,
   SearchHighlight,
@@ -62,9 +62,9 @@ export function localSearch(query: string, tags?: string[]): SearchResult[] {
     // Same hierarchical-tag semantics as the sidebar filter: a note matches
     // if any of its tags equals the filter tag or sits underneath it.
     const conditions = tags
-      .map(() => "je.value = ? OR je.value LIKE ? || '/%'")
+      .map(() => "je.value = ? OR instr(je.value, ? || '/') = 1")
       .join(" OR ");
-    tagClause = `AND EXISTS (SELECT 1 FROM json_each(n.tags) je WHERE ${conditions})`;
+    tagClause = `AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(n.tags) THEN n.tags ELSE '[]' END) je WHERE ${conditions})`;
     for (const tag of tags) params.push(tag, tag);
   }
 
@@ -94,7 +94,7 @@ export function localSearch(query: string, tags?: string[]): SearchResult[] {
       _id: row.id,
       title: row.title,
       markdown: row.markdown,
-      tags: JSON.parse(row.tags) as string[],
+      tags: parseTags(row.tags),
       score: row.score,
       highlights,
     };

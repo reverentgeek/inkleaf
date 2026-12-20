@@ -1,3 +1,4 @@
+import { activeNoteFilter } from "./search-filter.js";
 import { getDb } from "../db/connection.js";
 import { isOnline } from "./sync.service.js";
 import { localSearch, localAutocomplete } from "./local-search.service.js";
@@ -60,24 +61,11 @@ async function atlasSearch(
     },
   ];
 
-  const filter: Record<string, unknown>[] = [];
-  if (tags && tags.length > 0) {
-    filter.push({
-      text: {
-        query: tags,
-        path: "tags",
-      },
-    });
-  }
-
   const pipeline = [
     {
       $search: {
         index: "notes_search_index",
-        compound: {
-          must,
-          ...(filter.length > 0 ? { filter } : {}),
-        },
+        compound: { must },
         highlight: {
           path: ["title", "markdown"],
         },
@@ -85,7 +73,7 @@ async function atlasSearch(
     },
     // Exclude trashed notes (soft-deleted docs remain in Atlas with deletedAt
     // set; `null` also matches docs that never had the field).
-    { $match: { deletedAt: null } },
+    { $match: activeNoteFilter(tags) },
     {
       $project: {
         title: 1,

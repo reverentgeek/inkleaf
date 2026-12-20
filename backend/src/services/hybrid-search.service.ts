@@ -11,6 +11,7 @@
 // text retriever runs a second time on its own purely to harvest highlights,
 // which are joined back onto the fused ranking by _id. Documents only the vector
 // retriever found get a synthesized snippet (services/snippet.ts).
+import { activeNoteFilter } from "./search-filter.js";
 import { getDb } from "../db/connection.js";
 import { config } from "../config.js";
 import { generateEmbedding } from "./embeddings.js";
@@ -37,14 +38,8 @@ interface FusedDoc extends Omit<SearchResult, "highlights"> {
 // `highlight` is only valid on the standalone run.
 function buildSearchStage(
   query: string,
-  tags: string[] | undefined,
   withHighlight: boolean,
 ): Record<string, unknown> {
-  const filter: Record<string, unknown>[] = [];
-  if (tags && tags.length > 0) {
-    filter.push({ text: { query: tags, path: "tags" } });
-  }
-
   return {
     $search: {
       index: "notes_search_index",
@@ -58,7 +53,6 @@ function buildSearchStage(
             },
           },
         ],
-        ...(filter.length > 0 ? { filter } : {}),
       },
       ...(withHighlight ? { highlight: { path: ["title", "markdown"] } } : {}),
     },
@@ -102,10 +96,10 @@ export async function hybridSearch(
         input: {
           pipelines: {
             text: [
-              buildSearchStage(query, tags, false),
+              buildSearchStage(query, false),
               // Trashed notes stay in Atlas with deletedAt set; `null` also
               // matches docs that never had the field.
-              { $match: { deletedAt: null } },
+              { $match: activeNoteFilter(tags) },
               { $limit: CANDIDATES },
             ],
             vector: [
@@ -118,7 +112,7 @@ export async function hybridSearch(
                   limit: CANDIDATES,
                 },
               },
-              { $match: { deletedAt: null } },
+              { $match: activeNoteFilter(tags) },
             ],
           },
         },
@@ -144,8 +138,8 @@ export async function hybridSearch(
   ];
 
   const highlightPipeline = [
-    buildSearchStage(query, tags, true),
-    { $match: { deletedAt: null } },
+    buildSearchStage(query, true),
+    { $match: activeNoteFilter(tags) },
     {
       $project: {
         highlights: { $meta: "searchHighlights" },
