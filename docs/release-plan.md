@@ -23,12 +23,12 @@ Only 1.6.3 is in this implementation. Later versions describe the proposed order
 
 ### Verification before publishing
 
-Local checks ran on macOS using Node 26.15.1. All 20 backend tests and seven Chromium scenarios passed. Remote services were simulated. The browser tests used the production frontend and an isolated Express server with SQLite in memory.
+Run `pnpm test:release` on macOS for the complete rehearsal. It creates temporary Atlas databases on the configured cluster. See [test setup and isolation](../CONTRIBUTING.md#live-atlas-checks). Push and PR checks cover the offline and native suites. The live Atlas workflow runs separately.
 
-- [x] Install from the frozen lockfile, run `pnpm build` and `pnpm test`, then run `cargo check --locked` in `frontend/src-tauri`. Confirm all six version fields agree.
-- [ ] In the native app, type and immediately preview, export, switch notes, or quit. Reopen the same profile. Confirm a saved note or a recoverable draft. Check Retry with Express stopped and restarted.
-- [ ] Use two disposable SQLite stores against a disposable Atlas database. Test late offline edits, competing edits, offline creation followed by trash, undo, permanent deletion and reconnect. Check that a fresh third store can pull the results.
-- [ ] Exercise Atlas text-only and hybrid retrieval with the same parent tag. Check vector-only hits, trash exclusion, highlights and fallback after disconnecting. Test an interrupted provider switch on sample data only.
+- [x] Install from the frozen lockfile, build both workspaces and check the locked Rust build. Verify all six version fields, backend behavior and browser regressions.
+- [x] Launch Tauri, switch notes before autosave, stop Express and verify draft preview and export. Force the app to quit, reopen the same profile and retry the recovered draft. Verify SQLite content. The test supplies the file destination and exercises the native write.
+- [x] Sync two temporary SQLite stores with a fresh Atlas database. Verify late and competing edits, offline creation followed by trash, restore, purge and reconciliation from a fresh third store.
+- [x] Verify live Atlas text and hybrid results for a literal parent tag, vector-only hits, highlights, trash exclusion and SQLite fallback. Simulate an embedding provider interruption, verify the original vectors and index survive, then retry the dimension change with synthetic vectors.
 - [ ] Review the candidate diff and release notes, then tag and publish only after the native and live checks pass.
 
 **Upgrade and rollback.** Stop the backend and back up the SQLite store, including any WAL files, before switching builds. This patch replaces the FTS update trigger without changing note columns. No seed or re-embedding is needed for a routine upgrade. Resolve or export recovered drafts before a downgrade because older builds ignore them. Keep Atlas sync stopped during any restore until the remote identity and pending local rows have been checked. A rollback cannot undo a remote purge.

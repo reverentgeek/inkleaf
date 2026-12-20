@@ -12,11 +12,14 @@ pnpm --filter frontend exec playwright install chromium --only-shell  # once per
 pnpm dev          # Express and Vite in browser development
 pnpm dev:tauri    # Express and the Tauri development app, including Vite
 pnpm build        # compile backend, check scripts and tests, build frontend
-pnpm test         # backend tests and Chromium regression tests
+pnpm test         # version, backend, multi-store sync and Chromium tests
+pnpm test:desktop # real Tauri recovery test on macOS
 (cd frontend/src-tauri && cargo check --locked)
 ```
 
-The browser suite builds the frontend and runs an isolated Express server with in-memory SQLite. Tests use simulated remote services. No Atlas credentials, seeding or re-embedding are needed. See [the release plan](docs/release-plan.md) for separate native and live Atlas checks before publishing.
+Push and PR checks run both suites without Atlas or provider keys. The desktop runner compiles a separate locked Rust build, launches it twice and uses temporary files. The browser suite uses isolated Express and in-memory SQLite.
+
+**Live tests write to Atlas.** `pnpm test:atlas` requires an explicit `INKLEAF_TEST_MONGODB_URI`. On macOS, `pnpm test:release` runs all suites and uses the root `.env` cluster if the test URI is unset. Preserve random database names, exclusive creation and cleanup of owned collections only. See [test setup](CONTRIBUTING.md#live-atlas-checks) and [release checks](docs/release-plan.md).
 
 Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md) when configuring the environment, changing embeddings or sync, or touching shortcuts.
 

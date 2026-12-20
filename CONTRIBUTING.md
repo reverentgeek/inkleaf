@@ -48,14 +48,24 @@ pnpm test
 (cd frontend/src-tauri && cargo check --locked)
 ```
 
-The backend tests use in-memory SQLite and simulated remote services. The browser tests build the frontend and run in an isolated Chromium profile. No Atlas account or embedding keys are needed for these checks. Describe any additional manual checks in the pull request.
+The **Inkleaf checks** workflow runs on pushes and pull requests. It runs `pnpm test` and `pnpm test:desktop` on macOS. These commands require no Atlas credentials or embedding keys.
 
-- [ ] `pnpm build` passes (this type-checks both backend and frontend)
-- [ ] The app runs and the part you touched still behaves
-- [ ] Touched sync or delete? Check offline editing, reconnecting, soft delete, undo/restore, and permanent delete.
-- [ ] Touched search? Check both the online Atlas path and the offline SQLite FTS5 fallback. Turning off your network is the easy way to exercise the fallback.
+| Command | Coverage |
+| --- | --- |
+| `pnpm test` | Version consistency, API, maintenance scripts, three temporary SQLite stores syncing against a simulated remote, and Chromium using the built frontend |
+| `pnpm test:desktop` | Two launches of the macOS Tauri app, switching notes before autosave, preview and export during an Express outage, crash recovery, Retry and SQLite readback |
+| `pnpm test:atlas` | Live multi-device sync, text and hybrid search, SQLite fallback, and interrupted re-embedding. Requires `INKLEAF_TEST_MONGODB_URI` in the shell |
+| `pnpm test:release` | All three suites on macOS. **Uses the cluster in the root `.env`** when `INKLEAF_TEST_MONGODB_URI` is unset |
 
-Include a regression test with each bug fix when practical. The checks run in GitHub Actions on pushes and pull requests.
+The desktop test needs a macOS graphical session and the Tauri build tools. It builds a separate debug binary with locked Rust dependencies and a temporary frontend bundle. A test picker supplies the export path. The webview, native file write, Express and SQLite are real. The runner stops only the processes it started. It removes its temporary files on exit.
+
+### Live Atlas checks
+
+Use a cluster that supports Atlas Search, Vector Search and `$rankFusion`. Allow the test runner to connect and use an account that can create and drop collections and manage search indexes in disposable databases. Each test creates its own `inkleaf_test_<random hex>.notes` collection, ignores `MONGODB_DB`, and drops only the collection it created. Synthetic vectors replace paid provider requests. Atlas resources are still used. A forced termination can interrupt cleanup. Check the exact disposable namespace printed by the run before removing leftover data.
+
+The **Live Atlas checks** workflow runs on `main` by manual dispatch or Mondays at 10:18 UTC. Configure the GitHub Actions repository secret `INKLEAF_TEST_MONGODB_URI` with a dedicated test connection and allow network access from the runner. Scheduled runs skip the Atlas job without that secret. Manual dispatch reports missing configuration as an error. Pull requests never run this workflow.
+
+Include regression tests with bug fixes where practical. Describe any additional manual checks in the pull request, especially for changes to native dialogs or provider APIs.
 
 ## Conventions
 

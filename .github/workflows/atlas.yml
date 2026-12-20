@@ -1,0 +1,45 @@
+name: Live Atlas checks
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "18 10 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  configuration:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.config.outputs.configured }}
+    steps:
+      - name: Check for a dedicated Atlas test connection
+        id: config
+        env:
+          TEST_URI: ${{ secrets.INKLEAF_TEST_MONGODB_URI }}
+        run: |
+          if [ -n "$TEST_URI" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "::error::Set INKLEAF_TEST_MONGODB_URI before running the live checks."
+            exit 1
+          else
+            echo "::notice::Live Atlas tests skipped. No test URI configured."
+            echo "Skipped live Atlas tests. No test URI configured." >> "$GITHUB_STEP_SUMMARY"
+          fi
+  atlas:
+    needs: configuration
+    if: needs.configuration.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:atlas
+        env:
+          INKLEAF_TEST_MONGODB_URI: ${{ secrets.INKLEAF_TEST_MONGODB_URI }}

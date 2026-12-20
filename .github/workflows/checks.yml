@@ -1,5 +1,5 @@
 name: Inkleaf checks
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
@@ -7,6 +7,7 @@ permissions:
 jobs:
   reliability:
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,5 +17,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter frontend exec playwright install chromium --only-shell
       - run: pnpm test
-      - run: cargo check --locked
-        working-directory: frontend/src-tauri
+      - name: Verify draft recovery in the macOS Tauri webview
+        run: pnpm test:desktop
