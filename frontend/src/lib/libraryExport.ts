@@ -4,11 +4,14 @@ import {
   LIBRARY_ARCHIVE_LIMITS,
   LIBRARY_ARCHIVE_VERSION,
   MANIFEST_PATH,
+  bodyDigest,
   describeManifestIssue,
   manifestEntry,
   pathKey,
+  sameOversizedNotes,
   serializeManifest,
   validateLibraryManifest,
+  type ImportSizeReport,
   type LibraryExportJob,
   type LibraryManifest,
   type LibraryManifestNote,
@@ -37,6 +40,7 @@ export type LibraryExportErrorKind =
   | "permission"
   | "space"
   | "write"
+  | "changed"
   | "server";
 
 export class LibraryExportError extends Error {
@@ -113,6 +117,21 @@ async function readPage(id: string, cursor: string, signal: AbortSignal) {
 }
 
 /**
+ * Read-only check of which selected notes are too large to import again, so
+ * the dialog can warn before the save dialog. Creates no snapshot.
+ */
+export async function checkImportSizes(
+  includeTrash: boolean,
+  signal: AbortSignal,
+): Promise<ImportSizeReport> {
+  try {
+    return (await api.library.preflight(includeTrash, signal)).tooLargeToImport;
+  } catch (error) {
+    throw fromServer(error);
+  }
+}
+
+/**
  * Snapshot the saved library on Express and stream it as format v1:
  * compressed UTF-8 bodies under `notes/`, then `manifest.json`. Bodies are
  * the exact saved bytes. The sink opens only after the snapshot passes its
@@ -122,6 +141,11 @@ async function readPage(id: string, cursor: string, signal: AbortSignal) {
  */
 export async function exportLibraryArchive(options: {
   includeTrash: boolean;
+  /**
+   * The preflight report the user accepted. The export stops if the
+   * snapshot's oversized notes differ from it.
+   */
+  acceptedTooLarge?: ImportSizeReport;
   openSink: (job: LibraryExportJob) => Promise<ArchiveSink>;
   signal: AbortSignal;
   onSnapshot?: (job: LibraryExportJob) => void;
@@ -160,10 +184,25 @@ export async function exportLibraryArchive(options: {
   };
 
   let job: LibraryExportJob | null = null;
+  // Closing or reloading the window runs no finally block, so release the
+  // snapshot as the page goes away.
+  const releaseOnExit = () => {
+    if (job) api.library.releaseExportOnExit(job.id);
+  };
+  window.addEventListener("pagehide", releaseOnExit);
   try {
     job = await api.library.createExport(options.includeTrash, signal);
     checkCancelled();
+    if (
+      options.acceptedTooLarge &&
+      !sameOversizedNotes(options.acceptedTooLarge, job.tooLargeToImport)
+    )
+      throw new LibraryExportError(
+        "changed",
+        "Notes changed after the size check, so the list of notes too large to import is out of date. Nothing was saved. Export again to review the list.",
+      );
     sink = await options.openSink(job);
+    checkCancelled();
     options.onSnapshot?.(job);
     const notes: LibraryManifestNote[] = [];
     const paths = new Set<string>();
@@ -175,7 +214,9 @@ export async function exportLibraryArchive(options: {
       const page = await readPage(job.id, cursor, signal);
       for (const record of page.notes) {
         checkCancelled();
-        const entry = manifestEntry(record);
+        const bytes = encoder.encode(record.markdown);
+        // Hash the exact bytes written to the archive.
+        const entry = manifestEntry(record, await bodyDigest(bytes));
         const key = pathKey(entry.path);
         if (paths.has(key))
           throw new LibraryExportError(
@@ -183,7 +224,6 @@ export async function exportLibraryArchive(options: {
             "Two notes would share a file name in the archive. Nothing was saved.",
           );
         paths.add(key);
-        const bytes = encoder.encode(record.markdown);
         bodyBytes += bytes.length;
         if (
           notes.length >= LIBRARY_ARCHIVE_LIMITS.maxNotes ||
@@ -236,6 +276,7 @@ export async function exportLibraryArchive(options: {
     await sink?.abort();
     throw fromServer(error);
   } finally {
+    window.removeEventListener("pagehide", releaseOnExit);
     // The server keeps a finished snapshot for retries until it's released.
     if (job) await api.library.cancelExport(job.id).catch(() => {});
   }

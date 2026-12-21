@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createHash, randomBytes } from "node:crypto";
 import {
   LIBRARY_ARCHIVE_LIMITS,
   MAX_ISO_TIME,
   MIN_ISO_TIME,
+  IMPORT_BATCH_ENVELOPE_BYTES,
+  IMPORT_ENVELOPE_RESERVE_BYTES,
+  IMPORT_RESERVE_MARGIN_BYTES,
+  type LibraryImportBatch,
+  IMPORT_REQUEST_LIMIT_BYTES,
+  bodyDigest,
   describeManifestIssue,
+  fitsImportRequest,
+  importRequestBytes,
   isIsoTimestamp,
+  sha256Hex,
+  sha256HexFallback,
+  verifyNoteBody,
   manifestEntry,
   noteFileStem,
   notePath,
@@ -18,6 +30,8 @@ import {
 import { libraryRoundTripFixtures } from "../src/fixtures.js";
 
 const ID = "507f1f77bcf86cd799439011";
+const BODY = Buffer.from("# 果樹園\n");
+const BODY_SHA = createHash("sha256").update(BODY).digest("hex");
 const OTHER = "507f1f77bcf86cd799439012";
 
 test("filename stems preserve Unicode and remove unsafe characters", () => {
@@ -77,6 +91,8 @@ function manifest(overrides: Partial<LibraryManifest> = {}): LibraryManifest {
       {
         id: ID,
         path: notePath("果樹園", ID),
+        bytes: BODY.length,
+        sha256: BODY_SHA,
         title: "果樹園",
         tags: ["garden/spring"],
         notebookId: "default",
@@ -96,7 +112,10 @@ test("the planned example manifest validates and round-trips through JSON", () =
   assert.ok(serializeManifest(value).endsWith("}\n"));
 });
 
-test("every round-trip fixture produces a valid manifest entry", () => {
+test("every round-trip fixture produces a valid manifest entry", async () => {
+  const digests = await Promise.all(
+    libraryRoundTripFixtures.map((f) => bodyDigest(Buffer.from(f.markdown))),
+  );
   const notes = libraryRoundTripFixtures.map((fixture, index) =>
     manifestEntry({
       id: index.toString(16).padStart(24, "0"),
@@ -107,9 +126,16 @@ test("every round-trip fixture produces a valid manifest entry", () => {
       createdAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
       deletedAt: null,
-    }),
+    }, digests[index]),
   );
   assert.equal(validateLibraryManifest(manifest({ notes })).ok, true);
+  for (const [index, fixture] of libraryRoundTripFixtures.entries()) {
+    assert.equal(notes[index].bytes, Buffer.byteLength(fixture.markdown));
+    assert.equal(
+      notes[index].sha256,
+      createHash("sha256").update(fixture.markdown).digest("hex"),
+    );
+  }
 });
 
 function issues(value: unknown) {
@@ -275,4 +301,189 @@ test("the canonical timestamp range matches toISOString", () => {
   assert.equal(new Date(MAX_ISO_TIME).toISOString(), "9999-12-31T23:59:59.999Z");
   assert.equal(isIsoTimestamp(new Date(MIN_ISO_TIME - 1).toISOString()), false);
   assert.equal(isIsoTimestamp(new Date(MAX_ISO_TIME + 1).toISOString()), false);
+});
+
+test("bytes and sha256 are required and well formed", () => {
+  const note = manifest().notes[0];
+  const { bytes: _b, sha256: _s, ...missing } = note;
+  assert.deepEqual(issues(manifest({ notes: [missing as never] })), [
+    "notes[0].bytes: must be a non-negative integer",
+    "notes[0].sha256: must be 64 lowercase hex digits",
+  ]);
+  for (const [bytes, sha256] of [
+    [-1, BODY_SHA.toUpperCase()],
+    [1.5, BODY_SHA.slice(1)],
+    ["9", "g".repeat(64)],
+    [2 ** 53, null],
+  ])
+    assert.deepEqual(
+      issues(manifest({ notes: [{ ...note, bytes, sha256 } as never] })),
+      [
+        "notes[0].bytes: must be a non-negative integer",
+        "notes[0].sha256: must be 64 lowercase hex digits",
+      ],
+      JSON.stringify([bytes, sha256]),
+    );
+});
+
+test("SHA-256 matches node:crypto with and without WebCrypto", async () => {
+  for (const length of [0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 4099, 70_001]) {
+    const data = randomBytes(length);
+    const expected = createHash("sha256").update(data).digest("hex");
+    assert.equal(sha256HexFallback(data), expected, `fallback ${length}`);
+    assert.equal(await sha256Hex(data), expected, `WebCrypto ${length}`);
+  }
+  assert.equal(
+    sha256HexFallback(new Uint8Array()),
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  );
+});
+
+test("verifyNoteBody checks length, then digest, and names the note", async () => {
+  const entry = manifest().notes[0];
+  assert.equal(await verifyNoteBody(entry, BODY), null);
+  assert.deepEqual(await verifyNoteBody(entry, BODY.subarray(1)), {
+    at: entry.path,
+    message: `has ${BODY.length - 1} bytes, but the manifest lists ${BODY.length}`,
+    noteId: ID,
+    noteTitle: "果樹園",
+  });
+  const changed = Buffer.from(BODY);
+  changed[0] ^= 1;
+  assert.equal(
+    (await verifyNoteBody(entry, changed))?.message,
+    "doesn’t match the manifest’s SHA-256",
+  );
+});
+
+test("the import rule counts JSON escaping against the Express limit", () => {
+  const record = {
+    id: ID,
+    title: "Big",
+    markdown: "",
+    tags: ["a"],
+    notebookId: "default",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    deletedAt: null,
+  };
+  const overhead = importRequestBytes(record);
+  assert.equal(
+    overhead,
+    Buffer.byteLength(JSON.stringify(record)) + IMPORT_ENVELOPE_RESERVE_BYTES,
+  );
+  const room = IMPORT_REQUEST_LIMIT_BYTES - overhead;
+  assert.equal(fitsImportRequest({ ...record, markdown: "x".repeat(room) }), true);
+  assert.equal(fitsImportRequest({ ...record, markdown: "x".repeat(room + 1) }), false);
+  // A line break costs two bytes in JSON, and a control character six.
+  assert.equal(fitsImportRequest({ ...record, markdown: "\n".repeat(room / 2) }), room % 2 === 0);
+  assert.equal(fitsImportRequest({ ...record, markdown: "\n".repeat(Math.floor(room / 2) + 1) }), false);
+  assert.equal(fitsImportRequest({ ...record, markdown: "\u0001".repeat(Math.floor(room / 6) + 1) }), false);
+  // Multibyte text counts as UTF-8.
+  assert.equal(fitsImportRequest({ ...record, markdown: "果".repeat(Math.floor(room / 3) + 1) }), false);
+});
+
+test("verifyNoteBody reports malformed input instead of throwing", async () => {
+  const entry = manifest().notes[0];
+  const named = { noteId: ID, noteTitle: "果樹園" };
+  for (const body of [undefined, null])
+    assert.deepEqual(await verifyNoteBody(entry, body), {
+      at: entry.path,
+      message: "is missing from the archive",
+      ...named,
+    });
+  for (const body of ["# 果樹園\n", [...BODY], BODY.buffer, new Uint16Array(6), {}])
+    assert.deepEqual(await verifyNoteBody(entry, body), {
+      at: entry.path,
+      message: "must be read as bytes",
+      ...named,
+    });
+  for (const bytes of [1.5, 2 ** 53, -1, "12", null, undefined, Number.NaN])
+    assert.deepEqual(
+      await verifyNoteBody({ ...entry, bytes } as never, BODY),
+      { at: `${entry.path}#bytes`, message: "must be a non-negative integer", ...named },
+      String(bytes),
+    );
+  for (const sha256 of [entry.sha256.toUpperCase(), "", undefined])
+    assert.equal(
+      (await verifyNoteBody({ ...entry, sha256 } as never, BODY))?.message,
+      "must be 64 lowercase hex digits",
+    );
+  // A garbage entry still yields an issue, without a note name.
+  assert.deepEqual(await verifyNoteBody({} as never, BODY), {
+    at: "#bytes",
+    message: "must be a non-negative integer",
+  });
+  // Plain Uint8Array and Buffer views both verify.
+  assert.equal(await verifyNoteBody(entry, new Uint8Array(BODY)), null);
+  assert.equal(
+    await verifyNoteBody(entry, Buffer.concat([Buffer.from("xx"), BODY]).subarray(2)),
+    null,
+  );
+});
+
+test("the validator bounds bytes per note and in total before decompressing", () => {
+  const max = LIBRARY_ARCHIVE_LIMITS.maxBodyBytes;
+  const note = manifest().notes[0];
+  const valid = (value: unknown) => validateLibraryManifest(value).ok;
+  assert.ok(valid(manifest({ notes: [{ ...note, bytes: max }] })));
+  assert.deepEqual(issues(manifest({ notes: [{ ...note, bytes: max + 1 }] })), [
+    `notes[0].bytes: must be at most ${max} bytes`,
+  ]);
+  const second = {
+    ...note,
+    id: "507f1f77bcf86cd799439012",
+    path: notePath("果樹園", "507f1f77bcf86cd799439012"),
+  };
+  assert.ok(
+    valid(manifest({ notes: [{ ...note, bytes: max / 2 }, { ...second, bytes: max / 2 }] })),
+  );
+  assert.deepEqual(
+    issues(manifest({ notes: [{ ...note, bytes: max / 2 }, { ...second, bytes: max / 2 + 1 }] })),
+    [`notes: must total at most ${max} bytes of Markdown`],
+  );
+  // Too many entries stops validation before any entry is inspected.
+  const many = Array.from({ length: LIBRARY_ARCHIVE_LIMITS.maxNotes + 1 }, () => ({}));
+  assert.deepEqual(issues(manifest({ notes: many as never })), [
+    `notes: must list at most ${LIBRARY_ARCHIVE_LIMITS.maxNotes} notes`,
+  ]);
+});
+
+test("the import reserve is the one-note batch envelope plus a small margin", () => {
+  const record = {
+    id: ID,
+    title: "Title \"q\"\n",
+    markdown: "Body\n\twith \u0001 escapes 果",
+    tags: ["a/b", "кирилица"],
+    notebookId: "default",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-02T00:00:00.000Z",
+    deletedAt: "2026-01-03T00:00:00.000Z",
+  };
+  assert.equal(IMPORT_BATCH_ENVELOPE_BYTES, 106);
+  assert.equal(IMPORT_RESERVE_MARGIN_BYTES, 64);
+  assert.equal(IMPORT_ENVELOPE_RESERVE_BYTES, 170);
+  // The largest valid batch for this note, serialized exactly.
+  const batch: LibraryImportBatch = {
+    notes: [{ ...record, bytes: LIBRARY_ARCHIVE_LIMITS.maxBodyBytes, sha256: "f".repeat(64) }],
+  };
+  assert.equal(
+    Buffer.byteLength(JSON.stringify(batch)) + IMPORT_RESERVE_MARGIN_BYTES,
+    importRequestBytes(record),
+  );
+  // Inkleaf's own save request carries fewer fields, so a note saved just
+  // under the limit can still be flagged. The gap doesn't depend on the body.
+  const save = (r: typeof record) =>
+    Buffer.byteLength(
+      JSON.stringify({
+        title: r.title,
+        markdown: r.markdown,
+        tags: r.tags,
+        notebookId: r.notebookId,
+        expectedUpdatedAt: r.updatedAt,
+      }),
+    );
+  const gap = importRequestBytes(record) - save(record);
+  assert.equal(gap, importRequestBytes({ ...record, markdown: "x".repeat(9999) }) - save({ ...record, markdown: "x".repeat(9999) }));
+  assert.equal(gap, 272);
 });

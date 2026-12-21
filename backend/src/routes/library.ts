@@ -6,6 +6,7 @@ import {
   LibraryExportError,
   createExportJob,
   deleteExportJob,
+  exportPreflight,
   readExportPage,
 } from "../services/library-export.service.js";
 
@@ -38,6 +39,20 @@ function exportId(req: Request, res: Response): string | null {
 router.use((_req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
+});
+
+// Read-only: which selected notes are too large to import again. Creates no
+// job, so the dialog can ask before the save dialog opens.
+router.get("/preflight", (req: Request, res: Response) => {
+  const { includeTrash } = req.query;
+  if (includeTrash !== "true" && includeTrash !== "false") {
+    res.status(400).json({
+      error: "Choose whether the export includes Trash.",
+      code: "INVALID_REQUEST",
+    });
+    return;
+  }
+  res.json(exportPreflight(includeTrash === "true"));
 });
 
 router.post("/exports", (req: Request, res: Response) => {

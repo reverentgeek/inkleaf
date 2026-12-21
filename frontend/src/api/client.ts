@@ -1,5 +1,6 @@
 import type {
   LibraryExportJob,
+  LibraryExportPreflight,
   LibraryExportPage,
 } from "@inkleaf/library-archive";
 
@@ -230,6 +231,11 @@ export const api = {
   // Library archives. The server snapshots saved notes; the webview builds
   // the ZIP and owns the destination.
   library: {
+    preflight: (includeTrash: boolean, signal?: AbortSignal) =>
+      request<LibraryExportPreflight>(
+        `/library/preflight?includeTrash=${includeTrash}`,
+        { signal },
+      ),
     createExport: (includeTrash: boolean, signal?: AbortSignal) =>
       request<LibraryExportJob>("/library/exports", {
         method: "POST",
@@ -245,6 +251,17 @@ export const api = {
       await response(`/library/exports/${encodeURIComponent(id)}`, {
         method: "DELETE",
       });
+    },
+    /**
+     * Release a job while the page unloads. `keepalive` lets the request
+     * outlive the page. It can't be awaited, and failures are ignored: the
+     * idle timeout and eviction cover a request that never arrives.
+     */
+    releaseExportOnExit: (id: string) => {
+      fetch(`${API_BASE}/library/exports/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        keepalive: true,
+      }).catch(() => {});
     },
   },
 

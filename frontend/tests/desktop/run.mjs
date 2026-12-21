@@ -2,6 +2,7 @@
 // the file picker substitute live only in this temporary Vite build.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -83,6 +84,12 @@ function readArchive(bytes) {
     Object.keys(entries).sort(),
     [MANIFEST_PATH, ...manifest.notes.map((n) => n.path)].sort(),
   );
+  // Each entry's length and digest describe the archived bytes.
+  for (const note of manifest.notes) {
+    const body = entries[note.path];
+    assert.equal(note.bytes, body.length, note.path);
+    assert.equal(note.sha256, createHash("sha256").update(body).digest("hex"), note.path);
+  }
   return { entries, manifest };
 }
 

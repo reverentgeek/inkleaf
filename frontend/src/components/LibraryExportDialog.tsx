@@ -1,6 +1,17 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import type { LibraryExportJob } from "@inkleaf/library-archive";
+import {
+  IMPORT_REQUEST_LIMIT_BYTES,
+  type ImportSizeReport,
+  type LibraryExportJob,
+} from "@inkleaf/library-archive";
 import { useAppStore } from "../stores/appStore";
 import { flushNote } from "../lib/saveNote";
 import type { NoteDraft } from "../lib/drafts";
@@ -11,6 +22,7 @@ import {
 } from "../lib/fileIO";
 import {
   LibraryExportError,
+  checkImportSizes,
   exportLibraryArchive,
   type LibraryExportResult,
 } from "../lib/libraryExport";
@@ -24,6 +36,8 @@ type Phase =
   | { name: "options" }
   | { name: "flushing" }
   | { name: "drafts"; drafts: NoteDraft[] }
+  | { name: "checking" }
+  | { name: "oversized"; report: ImportSizeReport }
   | { name: "exporting"; done: number; total: number; job: LibraryExportJob | null }
   | { name: "done"; result: LibraryExportResult; fileName: string }
   | { name: "error"; message: string };
@@ -71,6 +85,8 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
   const [includeTrash, setIncludeTrash] = useState(false);
   const [phase, setPhase] = useState<Phase>({ name: "options" });
   const controller = useRef<AbortController | null>(null);
+  // Settles the oversized-note question: true continues, false cancels.
+  const decide = useRef<((proceed: boolean) => void) | null>(null);
   const firstButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const trashId = useId();
@@ -115,24 +131,41 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
     async (abort: AbortController) => {
       controller.current = abort;
       const fileName = defaultFileName();
+      const cancelled = () =>
+        new LibraryExportError("cancelled", "Export cancelled.");
       try {
-        let destination: string | null = null;
-        if (isTauri()) {
-          // Ask first, so cancelling the dialog costs no snapshot.
-          destination = await chooseLibraryDestination(fileName);
-          if (stopped(abort)) return;
-          if (!destination) {
-            setPhase({ name: "options" });
-            return;
-          }
+        // A read-only size check comes before the save dialog. The snapshot
+        // is created only after a destination is chosen, so time spent in
+        // either dialog can't expire it.
+        setPhase({ name: "checking" });
+        const accepted = await checkImportSizes(includeTrash, abort.signal);
+        if (stopped(abort)) throw cancelled();
+        if (accepted.count > 0) {
+          const proceed = await new Promise<boolean>((resolve) => {
+            const settle = (value: boolean) => {
+              abort.signal.removeEventListener("abort", onAbort);
+              decide.current = null;
+              resolve(value);
+            };
+            const onAbort = () => settle(false);
+            abort.signal.addEventListener("abort", onAbort);
+            decide.current = settle;
+            setPhase({ name: "oversized", report: accepted });
+          });
+          if (!proceed || stopped(abort)) throw cancelled();
         }
+        const chosen = isTauri()
+          ? await chooseLibraryDestination(fileName)
+          : null;
+        if (stopped(abort) || (isTauri() && !chosen)) throw cancelled();
         setPhase({ name: "exporting", done: 0, total: 0, job: null });
         const result = await exportLibraryArchive({
           includeTrash,
+          acceptedTooLarge: accepted,
           // Opened only after the snapshot passes its checks.
           openSink: async () =>
-            destination
-              ? createNativeFileSink(destination)
+            chosen
+              ? createNativeFileSink(chosen)
               : createBrowserDownloadSink(fileName),
           signal: abort.signal,
           onSnapshot: (job) =>
@@ -151,7 +184,7 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
         setPhase({
           name: "done",
           result,
-          fileName: destination?.split(/[\\/]/).pop() || fileName,
+          fileName: chosen?.split(/[\\/]/).pop() || fileName,
         });
       } catch (error) {
         if (!mounted.current) return;
@@ -194,7 +227,11 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
     } else await runExport(abort);
   }, [runExport]);
 
-  const busy = phase.name === "flushing" || phase.name === "exporting";
+  const busy =
+    phase.name === "flushing" ||
+    phase.name === "checking" ||
+    phase.name === "exporting" ||
+    phase.name === "oversized";
   const total = includeTrash
     ? notes.length + trashNotes.length
     : notes.length;
@@ -322,6 +359,21 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
           </>
         )}
 
+        {phase.name === "checking" && (
+          <p role="status" className="mt-3 text-sm text-ink-text-muted">
+            Checking note sizes…
+          </p>
+        )}
+
+        {phase.name === "oversized" && (
+          <OversizedWarning
+            report={phase.report}
+            firstButton={firstButton}
+            buttonClass={{ primary, secondary }}
+            onChoose={(proceed) => decide.current?.(proceed)}
+          />
+        )}
+
         {phase.name === "exporting" && (
           <>
             <p role="status" className="mt-3 text-sm text-ink-text-muted">
@@ -392,5 +444,76 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
         )}
       </div>
     </div>
+  );
+}
+
+function OversizedWarning({
+  report,
+  firstButton,
+  buttonClass,
+  onChoose,
+}: {
+  report: ImportSizeReport;
+  firstButton: RefObject<HTMLButtonElement | null>;
+  buttonClass: { primary: string; secondary: string };
+  onChoose: (proceed: boolean) => void;
+}) {
+  const { count, notes } = report;
+  const limit = `${IMPORT_REQUEST_LIMIT_BYTES / 1024 / 1024} MB`;
+  const listId = useId();
+  return (
+    <>
+      <p className="mt-2 text-sm text-ink-text-muted">
+        {count === 1
+          ? "This note is too large to import back into Inkleaf."
+          : `${count.toLocaleString()} notes are too large to import back into Inkleaf.`}{" "}
+        An import sends each note with its title, tags and dates as JSON, up
+        to {limit}. Escaping counts toward that limit, so each line break, tab
+        or quote takes 2 bytes. The archive still includes{" "}
+        {count === 1 ? "this note" : "these notes"} in full, so you can open{" "}
+        {count === 1 ? "it" : "them"} in another app or split{" "}
+        {count === 1 ? "it" : "them"} before importing.
+      </p>
+      <ul
+        id={listId}
+        aria-label="Notes too large to import"
+        data-too-large
+        className="mt-3 max-h-40 overflow-y-auto space-y-1 text-sm"
+      >
+        {notes.map((n) => (
+          <li
+            key={n.id}
+            className="flex justify-between gap-3 text-ink-text-secondary"
+          >
+            <span className="truncate">{n.title || "Untitled"}</span>
+            <span className="shrink-0 text-ink-text-muted">
+              {(n.requestBytes / 1024 / 1024).toFixed(2)} MB as JSON,{" "}
+              {formatBytes(n.requestBytes - IMPORT_REQUEST_LIMIT_BYTES)} over
+            </span>
+          </li>
+        ))}
+      </ul>
+      {count > notes.length && (
+        <p className="mt-1 text-xs text-ink-text-muted">
+          And {plural(count - notes.length, "more note")}.
+        </p>
+      )}
+      <div className="mt-5 flex justify-end gap-3">
+        <button
+          ref={firstButton}
+          onClick={() => onChoose(false)}
+          className={buttonClass.secondary}
+        >
+          Cancel
+        </button>
+        <button
+          onClick={() => onChoose(true)}
+          aria-describedby={listId}
+          className={buttonClass.primary}
+        >
+          Export anyway
+        </button>
+      </div>
+    </>
   );
 }

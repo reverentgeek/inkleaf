@@ -7,7 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  IMPORT_REQUEST_LIMIT_BYTES,
+  bodyDigest,
+  importRequestBytes,
   manifestEntry,
+  sameOversizedNotes,
+  type LibraryExportPreflight,
   validateLibraryManifest,
   type LibraryExportJob,
   type LibraryExportPage,
@@ -100,6 +105,14 @@ function tempTables() {
   ).c;
 }
 
+async function entries(notes: LibraryExportRecord[]) {
+  return Promise.all(
+    notes.map(async (n) =>
+      manifestEntry(n, await bodyDigest(Buffer.from(n.markdown))),
+    ),
+  );
+}
+
 async function create(title: string, markdown: string, tags: string[] = []) {
   return notesService.createNote({ title, markdown, tags, notebookId: "default" });
 }
@@ -168,7 +181,7 @@ test("exports exact bodies of active notes and excludes everything else", async 
       version: 1,
       exportedAt: job.snapshotAt,
       includesTrash: false,
-      notes: notes.map(manifestEntry),
+      notes: await entries(notes),
     }).ok,
     true,
   );
@@ -334,8 +347,11 @@ test("idle and old jobs expire, cancellation releases, and concurrency is bounde
   now += exportSettings.idleMs;
   assert.equal((await page(old.id, "1")).status, 404, "idle after a page");
 
+  // Two jobs mid-stream fill capacity, so a third is refused.
   const first = await start(false);
   const second = await start(true);
+  assert.equal((await page(first.id, first.cursor)).status, 200);
+  assert.equal((await page(second.id, second.cursor)).status, 200);
   const busy = await request("/exports", "POST", { includeTrash: false });
   assert.equal(busy.status, 429);
   assert.equal((await busy.json()).code, "EXPORT_BUSY");
@@ -347,7 +363,50 @@ test("idle and old jobs expire, cancellation releases, and concurrency is bounde
   const third = await start(false);
   now += exportSettings.maxAgeMs;
   assert.equal((await page(third.id, "0")).status, 404, "maximum age");
-  assert.equal((await page(second.id, "0")).status, 404);
+  assert.equal((await page(second.id, "1")).status, 404);
+  assert.equal(tempTables(), 0);
+});
+
+test("at capacity, the oldest job that never served a page is evicted", async () => {
+  await create("One", "1");
+  await create("Two", "2");
+  exportSettings.pageNotes = 1;
+  let now = Date.now();
+  exportSettings.now = () => now;
+
+  // One job mid-stream and one never read: the unread one makes room.
+  const streaming = await start(false);
+  assert.equal((await page(streaming.id, streaming.cursor)).status, 200);
+  now += 1;
+  const abandoned = await start(false);
+  now += 1;
+  const replacement = await start(false);
+  assert.equal((await page(abandoned.id, abandoned.cursor)).status, 404);
+  assert.equal((await page(streaming.id, "1")).status, 200, "mid-stream job kept");
+  assert.equal(activeExportJobs(), 2);
+  assert.equal(tempTables(), 2);
+
+  // Two unread jobs: the older goes, whichever was created first.
+  assert.equal((await request(`/exports/${streaming.id}`, "DELETE")).status, 204);
+  now += 1;
+  const newer = await start(true);
+  now += 1;
+  const latest = await start(false);
+  assert.equal((await page(replacement.id, replacement.cursor)).status, 404);
+  assert.equal((await page(newer.id, newer.cursor)).status, 200);
+  assert.equal((await page(latest.id, latest.cursor)).status, 200);
+
+  // An empty library's job has served its only page, so it isn't evicted.
+  for (const job of [newer, latest])
+    assert.equal((await request(`/exports/${job.id}`, "DELETE")).status, 204);
+  getSqlite().exec("DELETE FROM notes");
+  const emptyA = await start(false);
+  const emptyB = await start(false);
+  assert.equal((await page(emptyA.id, emptyA.cursor)).status, 200);
+  assert.equal((await page(emptyB.id, emptyB.cursor)).status, 200);
+  assert.equal((await request("/exports", "POST", { includeTrash: false })).status, 429);
+  for (const job of [emptyA, emptyB])
+    assert.equal((await request(`/exports/${job.id}`, "DELETE")).status, 204);
   assert.equal(tempTables(), 0);
 });
 
@@ -404,7 +463,7 @@ test("empty notebooks export as default and impossible dates name the note", asy
       version: 1,
       exportedAt: new Date().toISOString(),
       includesTrash: false,
-      notes: notes.map(manifestEntry),
+      notes: await entries(notes),
     }).ok,
     true,
   );
@@ -431,6 +490,105 @@ test("empty notebooks export as default and impossible dates name the note", asy
     (await request("/exports", "POST", { includeTrash: true })).status,
     422,
   );
+});
+
+test("job creation and the preflight list notes too large to import, by the shared rule", async () => {
+  const small = await create("Small", "fits");
+  const base = (await drain(await start(false))).notes[0];
+  const room = IMPORT_REQUEST_LIMIT_BYTES - importRequestBytes({ ...base, markdown: "" });
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at, deleted, deleted_at) VALUES (?, ?, ?, '[]', 'default', ?, ?, ?, ?)",
+  );
+  const row = (id: string, title: string, markdown: string, deleted = 0) =>
+    insert.run(id, title, markdown, Date.parse(base.createdAt), Date.parse(base.updatedAt), deleted, deleted ? Date.now() : null);
+  // Same title length as "Small", so the fixed overhead matches.
+  row("a".repeat(24), "Fits!", "x".repeat(room));
+  row("b".repeat(24), "Large", "x".repeat(room + 1));
+  // Under 5 MB as UTF-8, but each line break doubles in JSON.
+  row("c".repeat(24), "Lines", "\n".repeat(Math.ceil(room / 2) + 1));
+  row("d".repeat(24), "Trash", "y".repeat(room + 10), 1);
+
+  // The read-only preflight reports the same set and creates no job.
+  const before = getSqlite()
+    .prepare("SELECT count(*) AS n FROM temp.sqlite_master")
+    .get() as { n: number };
+  const preflight = await request("/preflight?includeTrash=false");
+  assert.equal(preflight.status, 200);
+  assert.equal(preflight.headers.get("cache-control"), "no-store");
+  const report = (await preflight.json()) as LibraryExportPreflight;
+  assert.equal(activeExportJobs(), 0);
+  assert.deepEqual(
+    getSqlite().prepare("SELECT count(*) AS n FROM temp.sqlite_master").get(),
+    before,
+  );
+  for (const bad of ["", "?includeTrash=1", "?includeTrash=TRUE", "?includeTrash=true&includeTrash=false"])
+    assert.equal((await request("/preflight" + bad)).status, 400, bad);
+
+  const active = await start(false);
+  assert.deepEqual(report, { includesTrash: false, tooLargeToImport: active.tooLargeToImport });
+  assert.ok(sameOversizedNotes(report.tooLargeToImport, active.tooLargeToImport));
+  assert.deepEqual(active.tooLargeToImport.ids, ["b".repeat(24), "c".repeat(24)]);
+  assert.equal(active.tooLargeToImport.count, 2);
+  assert.deepEqual(
+    active.tooLargeToImport.notes.map((n) => [n.id, n.title, n.bodyBytes, n.requestBytes]),
+    [
+      ["c".repeat(24), "Lines", Math.ceil(room / 2) + 1, IMPORT_REQUEST_LIMIT_BYTES - room + 2 * (Math.ceil(room / 2) + 1)],
+      ["b".repeat(24), "Large", room + 1, IMPORT_REQUEST_LIMIT_BYTES + 1],
+    ].sort((x, y) => (y[3] as number) - (x[3] as number)),
+  );
+  assert.ok(Math.ceil(room / 2) + 1 < IMPORT_REQUEST_LIMIT_BYTES);
+  // Oversized notes are still exported in full.
+  const { notes } = await drain(active);
+  assert.equal(notes.find((n) => n.title === "Large")?.markdown.length, room + 1);
+  const withTrash = await start(true);
+  assert.equal(withTrash.tooLargeToImport.count, 3);
+  assert.ok(!sameOversizedNotes(report.tooLargeToImport, withTrash.tooLargeToImport));
+  const trashReport = (await (await request("/preflight?includeTrash=true")).json()) as LibraryExportPreflight;
+  assert.deepEqual(trashReport.tooLargeToImport, withTrash.tooLargeToImport);
+  assert.equal(withTrash.tooLargeToImport.notes[0].title, "Trash");
+  await drain(withTrash);
+  assert.ok(small);
+});
+
+test("SQLite sizes escaped bodies exactly as the shared rule does", async () => {
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  const hostile =
+    'NUL\u0000 DEL\u007f C1\u0085 \u0001\u001f "quoted" back\\slash \r\n\t\b\f LS\u2028 PS\u2029 ' +
+    "😀👩‍👩‍👧 果樹園 ябълка \ufeff\ufffd";
+  const fields = {
+    title: 'Ti\u0007tle "q" \\ 果',
+    tags: ["tag/\u0002", "кирилица"],
+    notebookId: "",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-02T00:00:00.000Z",
+    deletedAt: null,
+  };
+  const ids = ["1".repeat(24), "2".repeat(24), "3".repeat(24)];
+  const exact = (id: string, markdown: string) =>
+    importRequestBytes({ id, ...fields, notebookId: "default", markdown });
+  // Pad so the first note sits exactly at the limit and the others one and
+  // many bytes over.
+  const pad = IMPORT_REQUEST_LIMIT_BYTES - exact(ids[0], hostile.repeat(1000));
+  const bodies = [0, 1, 100_000].map((extra) => hostile.repeat(1000) + "x".repeat(pad + extra));
+  bodies.forEach((body, i) =>
+    insert.run(ids[i], fields.title, body, JSON.stringify(fields.tags), "",
+      Date.parse(fields.createdAt), Date.parse(fields.updatedAt)),
+  );
+  const job = await start(false);
+  const { notes } = await drain(job);
+  const records = new Map(notes.map((n) => [n.id, n]));
+  assert.equal(importRequestBytes(records.get(ids[0])!), IMPORT_REQUEST_LIMIT_BYTES);
+  assert.deepEqual(
+    job.tooLargeToImport.notes.map((n) => [n.id, n.requestBytes, n.bodyBytes]),
+    [ids[2], ids[1]].map((id) => [
+      id,
+      importRequestBytes(records.get(id)!),
+      Buffer.byteLength(records.get(id)!.markdown),
+    ]),
+  );
+  assert.equal(job.tooLargeToImport.notes[1].requestBytes, IMPORT_REQUEST_LIMIT_BYTES + 1);
 });
 
 test("export routes never log note content", async () => {

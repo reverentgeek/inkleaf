@@ -1,12 +1,15 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { unzipSync } from "fflate";
 import {
+  IMPORT_REQUEST_LIMIT_BYTES,
   MANIFEST_PATH,
+  importRequestBytes,
   notePath,
   validateLibraryManifest,
 } from "@inkleaf/library-archive";
@@ -97,6 +100,12 @@ function readManifest(entries) {
     Object.keys(entries).sort(),
     [MANIFEST_PATH, ...manifest.notes.map((n) => n.path)].sort(),
   );
+  // Each entry's length and digest describe the archived bytes.
+  for (const note of manifest.notes) {
+    const body = entries[note.path];
+    assert.equal(note.bytes, body.length, note.path);
+    assert.equal(note.sha256, createHash("sha256").update(body).digest("hex"), note.path);
+  }
   return manifest;
 }
 
@@ -325,4 +334,168 @@ test("Escape while saving pending edits stops before any snapshot", async (t) =>
   assert.equal(downloads, 0);
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
+});
+
+test("notes too large to import are listed before any snapshot, then exported or cancelled", async (t) => {
+  reset();
+  const small = await api("/notes", "POST", { title: "Small", markdown: "fits\n" });
+  const record = (await api(`/notes/${small._id}`));
+  const shape = {
+    id: small._id,
+    title: "Wide!",
+    markdown: "",
+    tags: [],
+    notebookId: "default",
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    deletedAt: null,
+  };
+  const room = IMPORT_REQUEST_LIMIT_BYTES - importRequestBytes(shape);
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, ?, '[]', 'default', ?, ?)",
+  );
+  const at = Date.parse(record.updatedAt);
+  // Over the limit as text, and under 5 MB of UTF-8 but over once JSON
+  // escapes every line break.
+  const wide = "w".repeat(room + 1);
+  const lines = "\n".repeat(Math.ceil(room / 2) + 1);
+  insert.run("a".repeat(24), "Wide!", wide, at, at);
+  insert.run("b".repeat(24), "Lines", lines, at, at);
+  insert.run("c".repeat(24), "Edge!", "e".repeat(room), at, at);
+
+  const page = await openApp(t);
+  let downloads = 0;
+  let snapshots = 0;
+  page.on("download", () => downloads++);
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/api/library/exports")) snapshots++;
+  });
+  await page.getByRole("button", { name: "Export library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export library" });
+
+  // Cancel: no snapshot, no download, the options return.
+  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
+  const list = dialog.getByRole("list", { name: "Notes too large to import" });
+  await list.waitFor();
+  await dialog.getByText("2 notes are too large to import back into Inkleaf").waitFor();
+  await dialog.getByText("Escaping counts toward that limit").waitFor();
+  await dialog.getByText("The archive still includes these notes in full").waitFor();
+  // Each row shows the import request size and how far it's over.
+  const report = await api("/library/preflight?includeTrash=false");
+  const over = (n) => n.requestBytes - IMPORT_REQUEST_LIMIT_BYTES;
+  assert.deepEqual(
+    await list.locator("li > span:last-child").allTextContents(),
+    report.tooLargeToImport.notes.map(
+      (n) => `${(n.requestBytes / 1048576).toFixed(2)} MB as JSON, ${over(n)} ${over(n) === 1 ? "byte" : "bytes"} over`,
+    ),
+  );
+  // Largest import request first. Escaped line breaks make "Lines" larger.
+  assert.deepEqual(await list.locator("li > span:first-child").allTextContents(), [
+    "Lines",
+    "Wide!",
+  ]);
+  // The warning comes from the read-only preflight. No job exists yet.
+  assert.equal(snapshots, 0);
+  assert.equal(activeExportJobs(), 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await dialog.getByRole("button", { name: "Export 4 notes" }).waitFor();
+  assert.equal(downloads, 0);
+  assert.equal(snapshots, 0);
+
+  // Continue: the archive includes every note, oversized ones in full.
+  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
+  await list.waitFor();
+  await page.waitForTimeout(200);
+  assert.equal(downloads, 0, "nothing is saved before the user chooses");
+  assert.equal(snapshots, 0, "no snapshot before the user chooses");
+  const entries = await downloadArchive(page, () =>
+    dialog.getByRole("button", { name: "Export anyway" }).click(),
+  );
+  await dialog.getByRole("status").getByText("Exported 4 notes").waitFor();
+  const manifest = readManifest(entries);
+  const byTitle = Object.fromEntries(manifest.notes.map((n) => [n.title, n]));
+  assert.equal(byTitle["Wide!"].bytes, wide.length);
+  assert.equal(byTitle["Lines"].bytes, lines.length);
+  assert.ok(lines.length < IMPORT_REQUEST_LIMIT_BYTES);
+  assert.equal(Buffer.from(entries[byTitle["Lines"].path]).toString(), lines);
+  assert.equal(activeExportJobs(), 0);
+
+  // Escape during the warning cancels too.
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("button", { name: "Export library" }).click();
+  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
+  await list.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: "Export 4 notes" }).waitFor();
+  assert.equal(activeExportJobs(), 0);
+  assert.equal(downloads, 1);
+  assert.equal(snapshots, 1);
+
+  // If the oversized set changes after the warning, the export stops.
+  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
+  await list.waitFor();
+  insert.run("d".repeat(24), "Grown", "g".repeat(room + 50), at, at);
+  await dialog.getByRole("button", { name: "Export anyway" }).click();
+  await dialog
+    .getByRole("alert")
+    .getByText("list of notes too large to import is out of date")
+    .waitFor();
+  assert.equal(snapshots, 2);
+  await until(() => activeExportJobs() === 0);
+  assert.equal(downloads, 1);
+
+  // Trying again shows the new set. The sidebar hasn't loaded the note
+  // inserted behind its back, so the button count is unchanged.
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
+  await dialog.getByText("3 notes are too large to import back into Inkleaf").waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: "Export 4 notes" }).waitFor();
+});
+
+async function until(check) {
+  for (let i = 0; i < 150 && !check(); i++)
+    await new Promise((r) => setTimeout(r, 20));
+  assert.ok(check());
+}
+
+test("leaving the page mid-export releases the snapshot with a keepalive DELETE", async (t) => {
+  reset();
+  for (let i = 0; i < 3; i++)
+    await api("/notes", "POST", { title: `Note ${i}`, markdown: `Body ${i}` });
+  const page = await openApp(t);
+  const held = Promise.withResolvers();
+  const requested = Promise.withResolvers();
+  await page.route("**/api/library/exports/*?cursor=*", async (route) => {
+    requested.resolve();
+    await held.promise;
+    await route.abort().catch(() => {});
+  });
+  // Record the init of every DELETE the app sends.
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.__deletes = [];
+    window.fetch = (input, init) => {
+      if (init?.method === "DELETE")
+        window.__deletes.push({ url: String(input), keepalive: init.keepalive === true });
+      return original(input, init);
+    };
+  });
+  await page.getByRole("button", { name: "Export library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export library" });
+  await dialog.getByRole("button", { name: "Export 3 notes" }).click();
+  await requested.promise;
+  assert.equal(activeExportJobs(), 1);
+  // Closing or reloading runs no cleanup code, only pagehide. Playwright
+  // can't intercept requests sent during a real unload, so dispatch the event.
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })),
+  );
+  await until(() => activeExportJobs() === 0);
+  const deletes = await page.evaluate(() => window.__deletes);
+  assert.equal(deletes.length, 1);
+  assert.match(deletes[0].url, /\/api\/library\/exports\/[0-9a-f]{32}$/);
+  assert.equal(deletes[0].keepalive, true);
+  held.resolve();
+  await dialog.getByRole("alert").waitFor();
 });
