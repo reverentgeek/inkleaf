@@ -4,6 +4,13 @@ import { z } from "zod";
 import * as notesService from "../services/notes.service.js";
 import { parseTags } from "../db/sqlite.js";
 import * as revisionsService from "../services/revisions.service.js";
+import {
+  DEFAULT_BACKLINK_LIMIT,
+  MAX_BACKLINK_LIMIT,
+  getNoteLinks,
+  noteIdParam,
+} from "../services/links.service.js";
+import { intParam } from "./links.js";
 
 const router: IRouter = Router();
 
@@ -44,6 +51,34 @@ router.get("/:id", async (req: Request, res: Response) => {
     return;
   }
   res.json(note);
+});
+
+// Outgoing links, a page of grouped backlinks (backlinkLimit, backlinkOffset)
+// and indexing status from the local index. Trashed and missing notes return
+// 404, like GET /:id.
+router.get("/:id/links", (req: Request, res: Response) => {
+  const id = noteIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: "Invalid note ID" });
+    return;
+  }
+  const backlinkLimit = intParam(
+    req.query.backlinkLimit,
+    DEFAULT_BACKLINK_LIMIT,
+    1,
+    MAX_BACKLINK_LIMIT,
+  );
+  const backlinkOffset = intParam(req.query.backlinkOffset, 0, 0, 1_000_000);
+  if (backlinkLimit === null || backlinkOffset === null) {
+    res.status(400).json({ error: "Invalid pagination" });
+    return;
+  }
+  const links = getNoteLinks(id, { backlinkLimit, backlinkOffset });
+  if (!links) {
+    res.status(404).json({ error: "Note not found" });
+    return;
+  }
+  res.json(links);
 });
 
 router.get("/:id/revisions", async (req: Request, res: Response) => {

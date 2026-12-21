@@ -12,6 +12,9 @@ let db: DatabaseSync | null = null;
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+-- Wait briefly for another connection (such as an older build sharing the
+-- file) instead of failing a write immediately with SQLITE_BUSY.
+PRAGMA busy_timeout = 1000;
 
 CREATE TABLE IF NOT EXISTS notes (
   id          TEXT PRIMARY KEY,            -- ObjectId hex string
@@ -74,7 +77,76 @@ CREATE TABLE IF NOT EXISTS note_revisions (
   dirty INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_note_revisions_note_order ON note_revisions(note_id, updated_at DESC, id DESC);
+
+-- Derived note-link index (1.9.0). Rebuildable from notes.markdown at any
+-- time; older builds ignore these tables. One row per occurrence. Only the
+-- source references notes: a target may be missing, trashed, purged or not
+-- yet downloaded, so reads join the current notes for titles and state.
+CREATE TABLE IF NOT EXISTS note_links (
+  source_id    TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  ordinal      INTEGER NOT NULL,           -- position among the source's occurrences
+  target_id    TEXT,                       -- lowercase 24-hex; NULL = unbound [[Title]]
+  label        TEXT NOT NULL,              -- normalized display label
+  start_offset INTEGER NOT NULL,           -- UTF-16 range in the indexed markdown
+  end_offset   INTEGER NOT NULL,
+  -- Short excerpt of the indexed markdown around the occurrence, so reads
+  -- never load source bodies. NULL until indexed by a build that stores it.
+  context_before TEXT,
+  context_text   TEXT,
+  context_after  TEXT,
+  PRIMARY KEY (source_id, ordinal)
+);
+-- The primary key indexes sources; this one serves backlinks.
+CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(target_id, source_id);
+
+-- Indexing work per source, including notes without links. A row is pending
+-- until the rows above match the note's current markdown. Each enqueue bumps
+-- generation, so a parse captured before a newer write never clears it.
+CREATE TABLE IF NOT EXISTS link_index_state (
+  source_id       TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+  pending         INTEGER NOT NULL DEFAULT 1,
+  generation      INTEGER NOT NULL DEFAULT 1,
+  indexed_version INTEGER,                 -- notes.updated_at of the indexed markdown
+  indexed_hash    TEXT,                    -- sha256 of the indexed markdown
+  parser_version  INTEGER,                 -- NOTE_LINK_PARSER_VERSION used
+  format_version  INTEGER,                 -- LINK_INDEX_FORMAT_VERSION used
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  retry_at        INTEGER,                 -- epoch ms before which a failed row waits
+  last_error      TEXT                     -- short failure code, never note content
+);
+CREATE INDEX IF NOT EXISTS idx_link_index_pending ON link_index_state(retry_at) WHERE pending = 1;
+
+-- Enqueue in the writer's own transaction: inserts (create, restore as copy,
+-- import, sync pull) and actual markdown changes (edit, revision restore,
+-- sync pull). Flag-only writes such as trash, restore, purge markers, dirty
+-- or embedding flags never enqueue. These triggers live in the database, so
+-- an older build sharing it enqueues its edits too.
+CREATE TRIGGER IF NOT EXISTS note_links_enqueue_insert AFTER INSERT ON notes BEGIN
+  INSERT INTO link_index_state (source_id, pending, generation) VALUES (new.id, 1, 1)
+  ON CONFLICT(source_id) DO UPDATE SET pending = 1, generation = generation + 1,
+    attempts = 0, retry_at = NULL, last_error = NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS note_links_enqueue_update AFTER UPDATE OF markdown ON notes
+WHEN old.markdown IS NOT new.markdown BEGIN
+  INSERT INTO link_index_state (source_id, pending, generation) VALUES (new.id, 1, 1)
+  ON CONFLICT(source_id) DO UPDATE SET pending = 1, generation = generation + 1,
+    attempts = 0, retry_at = NULL, last_error = NULL;
+END;
+-- A timestamp-only write keeps the indexed rows valid. Follow the version so
+-- startup can treat any other mismatch as an edit that bypassed the triggers.
+CREATE TRIGGER IF NOT EXISTS note_links_follow_version AFTER UPDATE OF updated_at ON notes
+WHEN old.markdown IS new.markdown AND old.updated_at IS NOT new.updated_at BEGIN
+  UPDATE link_index_state SET indexed_version = new.updated_at
+  WHERE source_id = new.id AND pending = 0 AND indexed_version = old.updated_at;
+END;
 `;
+
+/** Triggers that keep link_index_state current; verified on startup. */
+export const LINK_INDEX_TRIGGERS = [
+  "note_links_enqueue_insert",
+  "note_links_enqueue_update",
+  "note_links_follow_version",
+] as const;
 
 export function getSqlite(): DatabaseSync {
   if (db) return db;
@@ -113,6 +185,46 @@ function migrate(database: DatabaseSync): void {
     database.exec("ALTER TABLE notes ADD COLUMN synced_version INTEGER");
   if (!cols.has("history_version"))
     database.exec("ALTER TABLE notes ADD COLUMN history_version TEXT");
+  const columnsOf = (table: string) =>
+    new Set(
+      (
+        database.prepare(`PRAGMA table_info(${table})`).all() as unknown as {
+          name: string;
+        }[]
+      ).map((c) => c.name),
+    );
+  const linkCols = columnsOf("note_links");
+  const stateCols = columnsOf("link_index_state");
+  const missingLinkCols = [
+    "context_before",
+    "context_text",
+    "context_after",
+  ].filter((column) => !linkCols.has(column));
+  if (missingLinkCols.length || !stateCols.has("format_version")) {
+    // Add the columns and requeue every source together, so an interrupted
+    // upgrade never leaves current-looking rows without excerpts.
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      for (const column of missingLinkCols)
+        database.exec(`ALTER TABLE note_links ADD COLUMN ${column} TEXT`);
+      if (!stateCols.has("format_version"))
+        database.exec(
+          "ALTER TABLE link_index_state ADD COLUMN format_version INTEGER",
+        );
+      database.exec(
+        "UPDATE link_index_state SET pending = 1, generation = generation + 1, indexed_hash = NULL",
+      );
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  // Enqueue every note without link state exactly once, trash included.
+  // Existing state rows are left alone, so a second run changes nothing.
+  database.exec(
+    "INSERT OR IGNORE INTO link_index_state (source_id, pending, generation) SELECT id, 1, 1 FROM notes",
+  );
 }
 
 export function closeSqlite(): void {

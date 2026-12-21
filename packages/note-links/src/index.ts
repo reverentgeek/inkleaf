@@ -262,7 +262,7 @@ export function sameLinkOccurrences(before: string, after: string): boolean {
   if (before === after) return true;
   // Every occurrence needs a literal `[[` or `inkleaf:note/` in the source.
   // Skip parsing large documents that cannot contain either.
-  if (!mayContainLinks(before) && !mayContainLinks(after)) return true;
+  if (!mayContainNoteLinks(before) && !mayContainNoteLinks(after)) return true;
   const a = parseNoteLinks(before);
   const b = parseNoteLinks(after);
   return (
@@ -274,7 +274,11 @@ export function sameLinkOccurrences(before: string, after: string): boolean {
   );
 }
 
-function mayContainLinks(markdown: string): boolean {
+/**
+ * False only when the document cannot contain an occurrence: every one needs
+ * a literal `[[` or `inkleaf:note/`. Lets indexers skip parsing most notes.
+ */
+export function mayContainNoteLinks(markdown: string): boolean {
   return markdown.includes("[[") || markdown.includes(NOTE_LINK_PREFIX);
 }
 

@@ -51,6 +51,11 @@ Route groups:
 - `/api/semantic`: just the "related notes" lookup now, note-to-note similarity
   with `$vectorSearch`. Online only, because it needs Atlas and an embedding
   provider.
+- `/api/links`: the offline note-link index. `GET /api/notes/:id/links` returns
+  a note's outgoing links, grouped backlinks and indexing status.
+  `GET /api/links/unresolved` pages unbound and unavailable references,
+  `GET /api/links/status` reports progress and `POST /api/links/rebuild`
+  reparses every note in the background.
 - `/api/sync`: reports sync status, and `POST /api/sync/now` forces a sync tick.
 - `/api/health`: a liveness check the frontend uses to tell online from offline.
 
@@ -64,6 +69,7 @@ Inside `src/`:
 | `db/search-indexes.ts` | Shared Atlas Search and Vector Search index definitions |
 | `services/sync.service.ts` | The background push/pull engine and conflict resolution |
 | `services/notes.service.ts` | Notes CRUD against SQLite |
+| `services/links.service.ts` | Background link indexing in a parser worker, backlinks and unresolved references |
 | `services/local-search.service.ts` | Offline SQLite FTS5 search |
 | `services/search.service.ts` | The strategy ladder: hybrid, then text-only, then local |
 | `services/hybrid-search.service.ts` | `$rankFusion` over `$search` + `$vectorSearch`, and highlight harvesting |

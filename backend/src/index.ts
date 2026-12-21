@@ -1,6 +1,7 @@
 import { app } from "./app.js";
 import { config } from "./config.js";
 import { getSqlite } from "./db/sqlite.js";
+import { startLinkIndexer, stopLinkIndexer } from "./services/links.service.js";
 import { startSyncLoop } from "./services/sync.service.js";
 
 function start() {
@@ -15,7 +16,23 @@ function start() {
     console.log(`Backend running on http://localhost:${config.port}`);
   });
 
+  // The link index is derived from local notes only, so it runs whether or
+  // not Atlas is reachable.
+  startLinkIndexer();
   startSyncLoop();
+
+  // Stop the parser worker, then let the signal take its default action.
+  // Pending link work stays queued in SQLite for the next start.
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => {
+      const deadline = new Promise((resolve) =>
+        setTimeout(resolve, 2000).unref(),
+      );
+      void Promise.race([stopLinkIndexer(), deadline]).finally(() =>
+        process.kill(process.pid, signal),
+      );
+    });
+  }
 }
 
 start();

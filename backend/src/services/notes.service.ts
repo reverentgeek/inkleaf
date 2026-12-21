@@ -6,6 +6,7 @@ import { getSqlite, parseTags, rowToNote, type NoteRow } from "../db/sqlite.js";
 import { requestSync } from "./sync.service.js";
 import type { NoteDTO } from "../types/index.js";
 import { captureRevision, getRevision } from "./revisions.service.js";
+import { requestLinkIndex } from "./links.service.js";
 
 export async function listNotes(notebookId?: string): Promise<NoteDTO[]> {
   const db = getSqlite();
@@ -54,7 +55,9 @@ export async function createNote(
       data.markdown ? 1 : 0,
     );
 
+  // The insert trigger already queued link indexing in the same write.
   requestSync();
+  requestLinkIndex();
   return (await getNoteById(id))!;
 }
 
@@ -138,6 +141,7 @@ export async function updateNote(
   }
 
   requestSync();
+  if (nextMarkdown !== existing.markdown) requestLinkIndex();
   return getNoteById(id);
 }
 

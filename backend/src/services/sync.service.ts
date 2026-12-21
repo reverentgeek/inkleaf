@@ -28,6 +28,7 @@ import {
   warnHistoryFailure,
 } from "./revision-sync.service.js";
 import { generateEmbedding, prepareTextForEmbedding } from "./embeddings.js";
+import { requestLinkIndex } from "./links.service.js";
 import type { Note, SyncStatus } from "../types/index.js";
 
 let online = false;
@@ -548,6 +549,10 @@ export async function pullRemoteChanges(
       throw error;
     }
   }
+
+  // Pulled inserts and bodies were queued by SQLite triggers. Index them
+  // in the background; removals already cascaded.
+  if (applied > 0) requestLinkIndex();
 
   if (db) {
     for (const head of remoteHeads) {
