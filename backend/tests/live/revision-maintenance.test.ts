@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { ObjectId } from "mongodb";
 import { withAtlas } from "./atlas.js";
 
-test("a rejected history write rolls the parent back and retries cleanly", async () => {
+test("a rejected history write falls back to a guarded parent write", async () => {
   await withAtlas(async (remote, _uri, _name, db) => {
     Object.assign(process.env, {
       SQLITE_PATH: ":memory:",
@@ -17,7 +17,7 @@ test("a rejected history write rolls the parent back and retries cleanly", async
       await import("../../src/services/notes.service.js");
     const { pushDirtyNotes } =
       await import("../../src/services/sync.service.js");
-    const { pendingRevisions } =
+    const { pendingRevisions, pushPendingRevisions } =
       await import("../../src/services/revision-sync.service.js");
     const { closeSqlite, getSqlite } = await import("../../src/db/sqlite.js");
     try {
@@ -39,16 +39,23 @@ test("a rejected history write rolls the parent back and retries cleanly", async
       );
       await history.insertOne({ _id: id, noteId: new ObjectId() });
       await pushDirtyNotes(remote, db);
-      assert.equal((await remote.findOne({ _id }))?.title, "Before");
+      assert.equal((await remote.findOne({ _id }))?.title, "After");
+      assert.equal((await remote.findOne({ _id }))?.historyVersion, undefined);
       assert.deepEqual(pendingRevisions(note._id), [id]);
       assert.equal(
         getSqlite().prepare("SELECT dirty FROM notes WHERE id=?").get(note._id)
           ?.dirty,
-        1,
+        0,
       );
+      const timestamp = (await remote.findOne({ _id }))?.updatedAt;
       await history.deleteOne({ _id: id });
-      await pushDirtyNotes(remote, db);
+      await pushPendingRevisions(db);
       assert.equal((await remote.findOne({ _id }))?.title, "After");
+      assert.equal(
+        (await remote.findOne({ _id }))?.updatedAt?.getTime(),
+        timestamp?.getTime(),
+      );
+      assert.ok((await remote.findOne({ _id }))?.historyVersion);
       assert.equal(await history.countDocuments({ noteId: _id }), 1);
       assert.deepEqual(pendingRevisions(note._id), []);
     } finally {

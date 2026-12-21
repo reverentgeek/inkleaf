@@ -25,6 +25,7 @@ import {
   pullRevisions,
   pushPendingRevisions,
   writeWithRevisions,
+  warnHistoryFailure,
 } from "./revision-sync.service.js";
 import { generateEmbedding, prepareTextForEmbedding } from "./embeddings.js";
 import type { Note, SyncStatus } from "../types/index.js";
@@ -33,8 +34,7 @@ let online = false;
 let syncing = false;
 let lastSyncAt: Date | null = null;
 let lastError: string | null = null;
-// Bumped whenever a pull applies remote changes to the local store — the
-// frontend watches this to refetch (e.g. edits arriving from another device).
+// Notify open editors of both incoming changes and local timestamp-only bumps.
 let revision = 0;
 let backoffMs = 0;
 let nextAttemptAt = 0;
@@ -109,11 +109,11 @@ async function tick(force = false): Promise<void> {
     ensureRemoteIdentity();
 
     const collection = db.collection<Note>("notes");
-    await ensureRevisionIndex(db);
     await pushDirtyNotes(collection, db);
     const applied = await pullRemoteChanges(collection, db);
-    await pushPendingRevisions(db);
     if (applied > 0) revision++;
+    await ensureRevisionIndex(db);
+    await pushPendingRevisions(db);
     await pushPendingEmbeddings(collection);
 
     lastSyncAt = new Date();
@@ -243,11 +243,12 @@ export async function pushDirtyNotes(
             if (row.updated_at === previous.updated_at) {
               const bump = sqlite
                 .prepare(
-                  "UPDATE notes SET updated_at = updated_at + 1 WHERE id = ? AND updated_at = ?",
+                  "UPDATE notes SET bumped_from = updated_at, updated_at = updated_at + 1 WHERE id = ? AND updated_at = ?",
                 )
                 .run(row.id, row.updated_at);
               if (!bump.changes) continue;
               row.updated_at++;
+              revision++;
             }
           }
         }
@@ -284,7 +285,11 @@ export async function pushDirtyNotes(
               deletedAt: row.deleted
                 ? new Date(row.deleted_at ?? row.updated_at)
                 : null,
-              historyManagedAt: new Date(row.updated_at),
+              // A note-only fallback did not publish its previous version.
+              // Let other devices capture their own copy on pull.
+              ...(!ids.length || historyVersion
+                ? { historyManagedAt: new Date(row.updated_at) }
+                : {}),
               ...(historyVersion ? { historyVersion } : {}),
             },
           },
@@ -292,11 +297,20 @@ export async function pushDirtyNotes(
         );
         return !!(result.matchedCount || result.upsertedCount);
       };
-      const committed =
-        db && (row.purge_pending || ids.length)
-          ? await writeWithRevisions(db, row, ids, write)
-          : await write();
-      if (!committed) continue;
+      if (db && (row.purge_pending || ids.length)) {
+        const committed = await writeWithRevisions(db, row, ids, write);
+        // A version mismatch is final for this cycle. Only a failed history
+        // transaction may fall back to the same guarded parent write.
+        if (committed === false) continue;
+        if (committed === null) {
+          if (!(await write())) continue;
+          if (row.purge_pending) {
+            // Standalone servers cannot purge both collections atomically.
+            // Retain the hidden purge marker until cleanup succeeds.
+            await db.collection("note_revisions").deleteMany({ noteId: _id });
+          }
+        }
+      } else if (!(await write())) continue;
 
       if (row.purge_pending) {
         sqlite
@@ -443,6 +457,7 @@ export async function pullRemoteChanges(
        created_at = excluded.created_at,
        updated_at = excluded.updated_at,
        synced_version = excluded.updated_at,
+       bumped_from = NULL,
        edit_window_start = NULL,
        deleted = excluded.deleted,
        deleted_at = excluded.deleted_at,
@@ -541,7 +556,12 @@ export async function pullRemoteChanges(
         localById.get(head._id.toHexString())?.history_version !==
           head.historyVersion
       ) {
-        applied += await pullRevisions(db, head._id, head.historyVersion);
+        try {
+          applied += await pullRevisions(db, head._id, head.historyVersion);
+        } catch (error) {
+          // Leave the local token unchanged so this history can retry.
+          warnHistoryFailure("download", error);
+        }
       }
     }
   }

@@ -21,7 +21,13 @@ class FakeCollection {
   async findOne(filter: any): Promise<any> {
     this.beforeFindOne?.();
     const doc = this.docs.get(filter._id.toHexString());
-    return doc ? { updatedAt: doc.updatedAt, deletedAt: doc.deletedAt } : null;
+    if (!doc) return null;
+    if (
+      filter.updatedAt &&
+      doc.updatedAt.getTime() !== filter.updatedAt.getTime()
+    )
+      return null;
+    return { ...doc };
   }
   async updateOne(filter: any, update: any, options?: any): Promise<any> {
     this.beforeUpdate?.(filter);

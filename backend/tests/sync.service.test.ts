@@ -1,6 +1,6 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { ObjectId } from "mongodb";
+import { ObjectId, type Db } from "mongodb";
 import { collection } from "./helpers/collection.js";
 
 process.env.SQLITE_PATH = ":memory:";
@@ -9,8 +9,15 @@ process.env.VOYAGE_API_KEY = "";
 process.env.OPENAI_API_KEY = "";
 
 const { getSqlite, setSyncState } = await import("../src/db/sqlite.js");
-const { pullRemoteChanges, pushDirtyNotes, pushPendingEmbeddings } =
-  await import("../src/services/sync.service.js");
+const {
+  getSyncStatus,
+  pullRemoteChanges,
+  pushDirtyNotes,
+  pushPendingEmbeddings,
+} = await import("../src/services/sync.service.js");
+const { updateNote } = await import("../src/services/notes.service.js");
+const { ensureRevisionIndex, pendingRevisions, pushPendingRevisions } =
+  await import("../src/services/revision-sync.service.js");
 const sqlite = getSqlite();
 
 function note(
@@ -176,6 +183,181 @@ test("remote version change between lookup and write is not overwritten", async 
     (sqlite.prepare("SELECT dirty FROM notes WHERE id=?").get(id) as any).dirty,
     1,
   );
+});
+
+test("equal timestamp content conflict bumps revision and pushes fresh version", async () => {
+  const id = new ObjectId().toHexString();
+  note(id, { updated_at: 20 });
+  const c: any = collection();
+  c.docs.set(id, {
+    _id: new ObjectId(id),
+    title: "Remote",
+    markdown: "Body",
+    tags: ["tag"],
+    notebookId: "default",
+    createdAt: new Date(10),
+    updatedAt: new Date(20),
+    deletedAt: null,
+  });
+  const before = getSyncStatus().revision;
+  await pushDirtyNotes(c);
+  assert.equal(getSyncStatus().revision, before + 1);
+  assert.equal(c.docs.get(id).updatedAt.getTime(), 21);
+  const base = new Date(20).toISOString();
+  // A keystroke may arrive before the next status poll. Its old base is
+  // still safe only until the next real edit.
+  const saved = await updateNote(id, { title: "Later edit" }, base);
+  assert.ok(saved && saved !== "conflict");
+  assert.equal(await updateNote(id, { title: "Stale edit" }, base), "conflict");
+  await pushDirtyNotes(c);
+  assert.equal(c.docs.get(id).title, "Later edit");
+});
+
+test("a losing timestamp bump does not signal a phantom refresh", async () => {
+  const id = new ObjectId().toHexString();
+  note(id);
+  const c: any = collection();
+  c.docs.set(id, {
+    _id: new ObjectId(id),
+    title: "Remote",
+    markdown: "Other",
+    tags: [],
+    updatedAt: new Date(20),
+  });
+  c.beforeFindOne = () => {
+    sqlite
+      .prepare("UPDATE notes SET title='New local', updated_at=22 WHERE id=?")
+      .run(id);
+  };
+  const before = getSyncStatus().revision;
+  await pushDirtyNotes(c);
+  assert.equal(getSyncStatus().revision, before);
+  assert.equal(c.docs.get(id).title, "Remote");
+  assert.equal(
+    sqlite.prepare("SELECT dirty FROM notes WHERE id=?").get(id)?.dirty,
+    1,
+  );
+});
+
+test("index and history permission errors leave note pushes and pulls usable", async () => {
+  const id = new ObjectId().toHexString();
+  note(id, { dirty: 0 });
+  await updateNote(id, { title: "Edited" });
+  const remoteId = new ObjectId();
+  const c: any = collection();
+  c.docs.set(remoteId.toHexString(), {
+    _id: remoteId,
+    title: "Incoming",
+    markdown: "Remote body",
+    tags: [],
+    createdAt: new Date(1),
+    updatedAt: new Date(100),
+    historyVersion: "retry-token",
+  });
+  let reads = 0;
+  const denied = () => {
+    throw Object.assign(new Error("denied"), { code: 13 });
+  };
+  const db = {
+    collection: () => ({
+      createIndex: denied,
+      find: () => {
+        reads++;
+        denied();
+      },
+    }),
+    client: { withSession: denied },
+  } as unknown as Db;
+  await ensureRevisionIndex(db);
+  await pushDirtyNotes(c, db);
+  assert.equal(c.docs.get(id).title, "Edited");
+  assert.equal(c.docs.get(id).historyVersion, undefined);
+  assert.equal(await pullRemoteChanges(c, db), 1);
+  assert.equal(
+    sqlite
+      .prepare("SELECT title FROM notes WHERE id=?")
+      .get(remoteId.toHexString())?.title,
+    "Incoming",
+  );
+  await pushPendingRevisions(db);
+  assert.equal(pendingRevisions(id).length, 1);
+  assert.equal(
+    sqlite.prepare("SELECT dirty FROM notes WHERE id=?").get(id)?.dirty,
+    0,
+  );
+  await pullRemoteChanges(c, db);
+  assert.equal(reads, 2);
+});
+
+test("standalone MongoDB keeps syncing content and retries only queued history", async () => {
+  const id = new ObjectId().toHexString();
+  note(id, { dirty: 0 });
+  const c: any = collection();
+  let attempts = 0;
+  let purged = false;
+  const db = {
+    collection: () => ({
+      deleteMany: async () => {
+        purged = true;
+      },
+    }),
+    client: {
+      withSession: async () => {
+        attempts++;
+        throw Object.assign(new Error("standalone"), { code: 20 });
+      },
+    },
+  } as unknown as Db;
+  await updateNote(id, { title: "First" });
+  await pushDirtyNotes(c, db);
+  assert.equal(c.docs.get(id).title, "First");
+  assert.equal(pendingRevisions(id).length, 1);
+  await pushPendingRevisions(db);
+  await updateNote(id, { title: "Second" });
+  await pushDirtyNotes(c, db);
+  assert.equal(c.docs.get(id).title, "Second");
+  assert.equal(attempts, 1);
+  sqlite
+    .prepare(
+      "UPDATE notes SET deleted=1,purge_pending=1,dirty=1,updated_at=updated_at+1 WHERE id=?",
+    )
+    .run(id);
+  await pushDirtyNotes(c, db);
+  assert.equal(c.docs.has(id), false);
+  assert.ok(purged);
+  assert.deepEqual(pendingRevisions(id), []);
+});
+
+test("fallback after a rejected transaction respects a newer remote version", async () => {
+  const id = new ObjectId().toHexString();
+  note(id, { dirty: 0 });
+  await updateNote(id, { title: "New local" });
+  const c: any = collection();
+  c.docs.set(id, {
+    _id: new ObjectId(id),
+    title: "Old",
+    updatedAt: new Date(20),
+  });
+  const db = {
+    collection: () => ({}),
+    client: {
+      withSession: async () => {
+        c.docs.set(id, {
+          _id: new ObjectId(id),
+          title: "Concurrent",
+          updatedAt: new Date(Date.now() + 1000),
+        });
+        throw new Error("transaction rejected");
+      },
+    },
+  } as unknown as Db;
+  await pushDirtyNotes(c, db);
+  assert.equal(c.docs.get(id).title, "Concurrent");
+  assert.equal(
+    sqlite.prepare("SELECT dirty FROM notes WHERE id=?").get(id)?.dirty,
+    1,
+  );
+  assert.equal(pendingRevisions(id).length, 1);
 });
 
 test("local edit during the remote document read is preserved", async () => {

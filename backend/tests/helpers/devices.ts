@@ -21,7 +21,7 @@ export async function exerciseDevices(remote: Collection<Note>, db?: Db) {
     await import("../../src/services/sync.service.js");
   const { listRevisions, getRevision, captureRevision, REVISION_LIMIT } =
     await import("../../src/services/revisions.service.js");
-  const { ensureRevisionIndex, pushPendingRevisions } =
+  const { ensureRevisionIndex, pushPendingRevisions, pendingRevisions } =
     await import("../../src/services/revision-sync.service.js");
   if (db) await ensureRevisionIndex(db);
   const titles = (id: string) => listRevisions(id).map((r) => r.title);
@@ -153,17 +153,50 @@ export async function exerciseDevices(remote: Collection<Note>, db?: Db) {
         "Original",
       ]);
 
-      // Reconcile a late history-only write and prune on both replicas.
+      // Upload a full offline backlog without tying the note to one large transaction.
       const row = getSqlite()
         .prepare("SELECT * FROM notes WHERE id=?")
         .get(id) as unknown as import("../../src/db/sqlite.js").NoteRow;
-      for (let i = 0; i < REVISION_LIMIT + 2; i++) {
+      const body = "x".repeat(400 * 1024); // more than 19 MiB when queued together
+      for (let i = 0; i < REVISION_LIMIT; i++) {
         captureRevision(
-          { ...row, title: "saved " + i, updated_at: 100 + i },
+          {
+            ...row,
+            title: "saved " + i,
+            markdown: body,
+            updated_at: row.updated_at + i + 1,
+          },
           "sync",
         );
       }
-      await sync();
+      // A dirty parent push also drains only the newest small batch.
+      await notes.updateNote(id, { title: "Backlog parent" });
+      const pendingCount = () => pendingRevisions(id).length;
+      await pushDirtyNotes(remote, db);
+      const history = db.collection("note_revisions");
+      const noteId = new ObjectId(id);
+      assert.equal(
+        (await remote.findOne({ _id: noteId }))?.title,
+        "Backlog parent",
+      );
+      assert.equal(
+        getSqlite().prepare("SELECT dirty FROM notes WHERE id=?").get(id)
+          ?.dirty,
+        0,
+      );
+      assert.equal(pendingCount(), REVISION_LIMIT - 2);
+      const recent = await history
+        .find({ noteId, title: /^saved / })
+        .sort({ updatedAt: -1 })
+        .toArray();
+      assert.deepEqual(
+        recent.map((r) => r.title),
+        ["saved 49", "saved 48"],
+      );
+      for (let left = pendingCount(); left > 0; left -= 2) {
+        await pushPendingRevisions(db);
+        assert.equal(pendingCount(), Math.max(0, left - 2));
+      }
       assert.equal(
         await db
           .collection("note_revisions")
@@ -173,7 +206,7 @@ export async function exerciseDevices(remote: Collection<Note>, db?: Db) {
       select("a");
       await sync();
       assert.equal(titles(id).length, REVISION_LIMIT);
-      assert.equal(titles(id).at(-1), "saved 2");
+      assert.equal(titles(id).at(-1), "saved 0");
     }
   } finally {
     closeSqlite();

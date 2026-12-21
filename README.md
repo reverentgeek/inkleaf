@@ -189,7 +189,7 @@ Then open [http://localhost:5173](http://localhost:5173) and start typing. `Cmd+
 
 Open **History** above the editor to compare a previous version with the saved note. **Restore as copy** creates a new note. **Replace current note** requires confirmation and keeps the displaced version in history. Resolve any pending draft before replacing the saved note.
 
-Inkleaf keeps up to 50 snapshots per note, grouping ordinary edits into five-minute intervals. History starts with edits made after upgrading. The next successful Atlas sync makes those snapshots available to other devices using the same database. A lost device cannot supply edits that never synced. Permanent deletion removes history too, so keep a separate backup. See [revision history](docs/save-note.md#revision-history) for storage and upgrade details.
+Inkleaf keeps up to 50 snapshots per note, grouping ordinary edits into five-minute intervals. History starts with edits made after upgrading. Atlas sync uploads recent snapshots first. Older versions can take several cycles to reach other devices. If revision uploads fail, note content can still sync while history stays queued on the original device. A lost device cannot supply edits that never synced. Permanent deletion removes history too, so keep a separate backup. See [revision history](docs/save-note.md#revision-history) for storage and upgrade details.
 
 ## How offline mode works
 

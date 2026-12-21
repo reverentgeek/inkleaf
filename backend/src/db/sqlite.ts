@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS notes (
   embedding_pending INTEGER NOT NULL DEFAULT 0,
   edit_window_start INTEGER,
   synced_version INTEGER,
+  bumped_from INTEGER,     -- last local timestamp before a sync-only collision bump
   history_version TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at DESC);
@@ -106,6 +107,8 @@ function migrate(database: DatabaseSync): void {
   }
   if (!cols.has("edit_window_start"))
     database.exec("ALTER TABLE notes ADD COLUMN edit_window_start INTEGER");
+  if (!cols.has("bumped_from"))
+    database.exec("ALTER TABLE notes ADD COLUMN bumped_from INTEGER");
   if (!cols.has("synced_version"))
     database.exec("ALTER TABLE notes ADD COLUMN synced_version INTEGER");
   if (!cols.has("history_version"))
@@ -134,6 +137,7 @@ export interface NoteRow {
   embedding_pending: number;
   edit_window_start: number | null;
   synced_version: number | null;
+  bumped_from: number | null;
   history_version: string | null;
 }
 

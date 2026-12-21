@@ -86,6 +86,16 @@ export async function updateNote(
     nextTags !== existing.tags ||
     nextNotebook !== existing.notebook_id;
   const now = Date.now();
+  // A sync collision may advance the timestamp between status polls without
+  // changing any local content. Rebase only that exact version. The SQL
+  // guard below still rejects any intervening write, including another edit.
+  const expected = expectedUpdatedAt
+    ? Date.parse(expectedUpdatedAt)
+    : existing.updated_at;
+  const onlyBumped =
+    source === "edit" &&
+    existing.bumped_from === expected &&
+    existing.updated_at === expected + 1;
   const start = existing.edit_window_start;
   // Editing intervals are local. Pulling a new note version or explicitly
   // restoring one always starts a fresh interval, even on a fast handoff.
@@ -102,7 +112,7 @@ export async function updateNote(
       .prepare(
         `UPDATE notes SET
        title = ?, markdown = ?, tags = ?, notebook_id = ?,
-       updated_at = max(updated_at + 1, ?), dirty = 1, edit_window_start = ?,
+       updated_at = max(updated_at + 1, ?), dirty = 1, edit_window_start = ?, bumped_from = NULL,
        embedding_pending = CASE WHEN ? THEN 1 ELSE embedding_pending END
      WHERE id = ? AND deleted = 0 AND updated_at = ?`,
       )
@@ -115,7 +125,7 @@ export async function updateNote(
         source === "restore" ? null : snapshot ? now : start,
         contentChanged ? 1 : 0,
         id,
-        expectedUpdatedAt ? Date.parse(expectedUpdatedAt) : existing.updated_at,
+        onlyBumped ? existing.updated_at : expected,
       );
     if (!result.changes) {
       db.exec("ROLLBACK");

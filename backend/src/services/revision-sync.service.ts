@@ -21,12 +21,32 @@ interface RemoteRevision {
 
 const revisions = (db: Db) => db.collection<RemoteRevision>("note_revisions");
 const order = { updatedAt: -1, _id: -1 } as const;
+// With the 5 MB note limit, even a parent and two full snapshots stay
+// bounded. A long offline queue drains across successive sync cycles.
+const BATCH_SIZE = 2;
 const initialized = new WeakSet<Db>();
+const retryIndexAt = new WeakMap<Db, number>();
+const retryTransactionsAt = new WeakMap<Db, number>();
+
+export function warnHistoryFailure(action: string, error: unknown) {
+  // Driver errors can contain the user's note text or connection details.
+  const code = (error as { code?: number } | null)?.code;
+  console.warn(
+    `Sync: history ${action} failed (code ${code ?? "unknown"}); will retry`,
+  );
+  return code;
+}
 
 export async function ensureRevisionIndex(db: Db) {
-  if (initialized.has(db)) return;
-  await revisions(db).createIndex({ noteId: 1, ...order });
-  initialized.add(db);
+  if (initialized.has(db) || Date.now() < (retryIndexAt.get(db) ?? 0)) return;
+  try {
+    await revisions(db).createIndex({ noteId: 1, ...order });
+    initialized.add(db);
+  } catch (error) {
+    // An existing collection is usable even without createIndex privileges.
+    warnHistoryFailure("index setup", error);
+    retryIndexAt.set(db, Date.now() + 60_000);
+  }
 }
 
 // Snapshot the queue before awaiting the network. A newer local edit must never
@@ -34,7 +54,9 @@ export async function ensureRevisionIndex(db: Db) {
 export function pendingRevisions(noteId: string): string[] {
   return (
     getSqlite()
-      .prepare("SELECT id FROM note_revisions WHERE note_id = ? AND dirty = 1")
+      .prepare(
+        "SELECT id FROM note_revisions WHERE note_id = ? AND dirty = 1 ORDER BY updated_at DESC, id DESC",
+      )
       .all(noteId) as { id: string }[]
   ).map(({ id }) => id);
 }
@@ -49,60 +71,78 @@ type WriteNote = (
 // and a history-only upload cannot leave orphaned documents behind.
 export async function writeWithRevisions(
   db: Db,
-  row: NoteRow,
-  ids: string[],
+  row: Pick<NoteRow, "id" | "updated_at" | "purge_pending">,
+  pending: string[],
   write: WriteNote,
-): Promise<boolean> {
+): Promise<boolean | null> {
+  // false means the parent has changed. null means history is unavailable
+  // and the caller may attempt the same conditional note write on its own.
+  if (Date.now() < (retryTransactionsAt.get(db) ?? 0)) return null;
+  const ids = pending.slice(0, BATCH_SIZE);
   const noteId = new ObjectId(row.id);
-  const history = revisions(db);
   const sqlite = getSqlite();
   const read = sqlite.prepare(
     "SELECT * FROM note_revisions WHERE note_id = ? AND id = ?",
   );
-  const committed = await db.client.withSession((session) =>
-    session.withTransaction(async () => {
-      const token = new ObjectId().toHexString();
-      if (!(await write(session, token))) return false;
-      if (row.purge_pending) {
-        await history.deleteMany({ noteId }, { session });
-        return true;
-      }
+  let committed: boolean;
+  try {
+    const history = revisions(db);
+    committed = await db.client.withSession((session) =>
+      session.withTransaction(
+        async () => {
+          const token = new ObjectId().toHexString();
+          if (!(await write(session, token))) return false;
+          if (row.purge_pending) {
+            await history.deleteMany({ noteId }, { session });
+            return true;
+          }
 
-      // Read and send one body at a time. Fifty large notes can exceed the
-      // driver's message limit and needlessly inflate the server's heap.
-      for (const id of ids) {
-        const r = read.get(row.id, id) as unknown as RevisionRow | undefined;
-        if (!r) continue; // superseded locally by the retention limit
-        await history.updateOne(
-          { _id: id, noteId },
-          {
-            $setOnInsert: {
-              source: r.source,
-              updatedAt: new Date(r.updated_at),
-              capturedAt: new Date(r.captured_at),
-              title: r.title,
-              markdown: r.markdown,
-              tags: parseTags(r.tags),
-              notebookId: r.notebook_id,
-            },
-          },
-          { upsert: true, session },
-        );
-      }
-      const expired = await history
-        .find({ noteId }, { projection: { _id: 1 }, session })
-        .sort(order)
-        .skip(REVISION_LIMIT)
-        .toArray();
-      if (expired.length) {
-        await history.deleteMany(
-          { noteId, _id: { $in: expired.map((r) => r._id) } },
-          { session },
-        );
-      }
-      return true;
-    }),
-  );
+          // Read and send one body at a time. Fifty large notes can exceed the
+          // driver's message limit and needlessly inflate the server's heap.
+          for (const id of ids) {
+            const r = read.get(row.id, id) as unknown as
+              RevisionRow | undefined;
+            if (!r) continue; // superseded locally by the retention limit
+            await history.updateOne(
+              { _id: id, noteId },
+              {
+                $setOnInsert: {
+                  source: r.source,
+                  updatedAt: new Date(r.updated_at),
+                  capturedAt: new Date(r.captured_at),
+                  title: r.title,
+                  markdown: r.markdown,
+                  tags: parseTags(r.tags),
+                  notebookId: r.notebook_id,
+                },
+              },
+              { upsert: true, session },
+            );
+          }
+          const expired = await history
+            .find({ noteId }, { projection: { _id: 1 }, session })
+            .sort(order)
+            .skip(REVISION_LIMIT)
+            .toArray();
+          if (expired.length) {
+            await history.deleteMany(
+              { noteId, _id: { $in: expired.map((r) => r._id) } },
+              { session },
+            );
+          }
+          return true;
+        },
+        { timeoutMS: 20_000 },
+      ),
+    );
+  } catch (error) {
+    // IllegalOperation on standalone mongod. Avoid repeating a failing
+    // transaction for every note, but probe again if deployment changes.
+    if (warnHistoryFailure("upload", error) === 20) {
+      retryTransactionsAt.set(db, Date.now() + 60_000);
+    }
+    return null;
+  }
   if (committed) {
     const ack = sqlite.prepare(
       "UPDATE note_revisions SET dirty = 0 WHERE note_id = ? AND id = ?",
@@ -118,10 +158,10 @@ export async function pushPendingRevisions(db: Db) {
   const sqlite = getSqlite();
   const rows = sqlite
     .prepare(
-      `SELECT n.* FROM notes n WHERE n.dirty = 0 AND
+      `SELECT n.id, n.updated_at, n.purge_pending FROM notes n WHERE n.dirty = 0 AND
     EXISTS (SELECT 1 FROM note_revisions r WHERE r.note_id = n.id AND r.dirty = 1)`,
     )
-    .all() as unknown as NoteRow[];
+    .all() as unknown as Pick<NoteRow, "id" | "updated_at" | "purge_pending">[];
   for (const row of rows) {
     await writeWithRevisions(
       db,
