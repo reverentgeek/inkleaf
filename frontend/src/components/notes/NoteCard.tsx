@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Trash2, RotateCcw } from "lucide-react";
+import { Trash2, RotateCcw, Star } from "lucide-react";
 import type { Note } from "../../api/client";
 import ConfirmDialog from "../ConfirmDialog";
 
@@ -12,6 +12,8 @@ interface NoteCardProps {
   // Trash mode: show Restore + Delete-forever instead of the trash button.
   trashMode?: boolean;
   onRestore?: () => void;
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
 }
 
 // First body line of the note with Markdown syntax stripped; skips lines
@@ -58,6 +60,8 @@ export default function NoteCard({
   onDelete,
   trashMode = false,
   onRestore,
+  isFavorite = false,
+  onToggleFavorite,
 }: NoteCardProps) {
   const [showConfirm, setShowConfirm] = useState(false);
 
@@ -70,6 +74,11 @@ export default function NoteCard({
   const handleRestoreClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     onRestore?.();
+  };
+
+  const handleFavoriteClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    onToggleFavorite?.();
   };
 
   const handlePurgeClick = (e: React.MouseEvent) => {
@@ -106,6 +115,13 @@ export default function NoteCard({
           >
             {note.title || "Untitled"}
           </span>
+          {isFavorite && !trashMode && (
+            <Star
+              aria-hidden
+              size={11}
+              className="shrink-0 self-center fill-current text-ink-accent-light"
+            />
+          )}
           {/* Date swaps out for hover actions — same slot, no layout shift */}
           <span className="relative shrink-0 flex items-baseline justify-end min-w-10">
             <span className="text-[11px] tabular-nums text-ink-text-faint transition-opacity group-hover:opacity-0">
@@ -129,13 +145,38 @@ export default function NoteCard({
                 </button>
               </span>
             ) : (
-              <button
-                onClick={handleDeleteClick}
-                className="absolute -right-0.5 -top-0.5 p-0.5 rounded opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-ink-text-faint hover:text-ink-danger-light transition-opacity"
-                title="Move to trash"
-              >
-                <Trash2 size={13} />
-              </button>
+              <span className="absolute -right-0.5 -top-0.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                {onToggleFavorite && (
+                  <button
+                    onClick={handleFavoriteClick}
+                    onKeyDown={(e) => {
+                      // Keep Enter and Space from also selecting the row.
+                      // Arrow keys still reach the list's navigation.
+                      if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+                    }}
+                    aria-pressed={isFavorite}
+                    aria-label={
+                      isFavorite ? "Remove from favorites" : "Add to favorites"
+                    }
+                    title={
+                      isFavorite ? "Remove from favorites" : "Add to favorites"
+                    }
+                    className="p-0.5 rounded text-ink-text-faint hover:text-ink-accent-lighter transition-colors"
+                  >
+                    <Star
+                      size={13}
+                      className={isFavorite ? "fill-current text-ink-accent-light" : ""}
+                    />
+                  </button>
+                )}
+                <button
+                  onClick={handleDeleteClick}
+                  className="p-0.5 rounded text-ink-text-faint hover:text-ink-danger-light transition-colors"
+                  title="Move to trash"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </span>
             )}
           </span>
         </div>

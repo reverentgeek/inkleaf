@@ -197,17 +197,18 @@ export async function restoreNote(id: string): Promise<NoteDTO | null> {
   return getNoteById(id);
 }
 
-export async function emptyTrash(): Promise<number> {
+export async function emptyTrash(): Promise<string[]> {
   // Mark every trashed note for permanent removal; the sync engine deletes the
-  // Atlas docs and hard-deletes the local rows on the next tick.
-  const result = getSqlite()
+  // Atlas docs and hard-deletes the local rows on the next tick. Return the
+  // exact IDs marked, so clients never rely on a possibly stale Trash list.
+  const rows = getSqlite()
     .prepare(
-      "UPDATE notes SET purge_pending = 1, dirty = 1, updated_at = max(updated_at + 1, ?) WHERE deleted = 1 AND purge_pending = 0",
+      "UPDATE notes SET purge_pending = 1, dirty = 1, updated_at = max(updated_at + 1, ?) WHERE deleted = 1 AND purge_pending = 0 RETURNING id",
     )
-    .run(Date.now());
+    .all(Date.now()) as unknown as Array<{ id: string }>;
 
-  if (result.changes > 0) requestSync();
-  return Number(result.changes);
+  if (rows.length > 0) requestSync();
+  return rows.map((row) => row.id);
 }
 
 export async function purgeNote(id: string): Promise<boolean> {

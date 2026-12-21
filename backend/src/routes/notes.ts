@@ -33,8 +33,8 @@ router.get("/trash", async (_req: Request, res: Response) => {
 });
 
 router.delete("/trash", async (_req: Request, res: Response) => {
-  const purged = await notesService.emptyTrash();
-  res.json({ success: true, purged });
+  const ids = await notesService.emptyTrash();
+  res.json({ success: true, purged: ids.length, ids });
 });
 
 router.get("/:id", async (req: Request, res: Response) => {

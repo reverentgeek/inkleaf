@@ -56,6 +56,7 @@ interface MarkdownEditorProps {
 
 export interface MarkdownEditorHandle {
   format: () => void;
+  focus: () => void;
 }
 
 const baseTheme = EditorView.theme({
@@ -202,9 +203,11 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       });
     }, [view]);
 
-    useImperativeHandle(ref, () => ({ format: formatContent }), [
-      formatContent,
-    ]);
+    useImperativeHandle(
+      ref,
+      () => ({ format: formatContent, focus: () => view?.focus() }),
+      [formatContent, view],
+    );
     return <div ref={setContainer} className="h-full" />;
   },
 );

@@ -1,9 +1,17 @@
-import { useCallback, useRef, useEffect, useState } from "react";
+import {
+  useCallback,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from "react";
 import Sidebar from "./Sidebar";
 import Header from "./Header";
 import MarkdownEditor from "../editor/MarkdownEditor";
 import type { MarkdownEditorHandle } from "../editor/MarkdownEditor";
-import MarkdownPreview from "../editor/MarkdownPreview";
+import MarkdownPreview, {
+  DeferredMarkdownPreview,
+} from "../editor/MarkdownPreview";
 import TagInput from "../tags/TagInput";
 import RelatedNotes from "../notes/RelatedNotes";
 import CommandPalette from "../search/CommandPalette";
@@ -14,10 +22,91 @@ import { retrySave } from "../../lib/saveNote";
 import { useNotes } from "../../hooks/useNotes";
 import { useSyncStatus } from "../../hooks/useSyncStatus";
 import { useAppStore } from "../../stores/appStore";
-import { Eye, Edit3, WrapText, RotateCcw, Trash2 } from "lucide-react";
+import {
+  Eye,
+  Edit3,
+  Columns2,
+  WrapText,
+  RotateCcw,
+  Trash2,
+  Star,
+  PanelRight,
+  X,
+} from "lucide-react";
 import InkleafLogo from "../InkleafLogo";
 import ConfirmDialog from "../ConfirmDialog";
 import RevisionHistory from "../notes/RevisionHistory";
+import type { ViewMode } from "../../lib/preferences";
+
+// Split needs at least 300 CSS px per pane. It takes priority over the
+// right panel (Related notes today, Links later): when both don't fit, the
+// panel moves to a drawer first, and only then does Split fall back to the
+// editor alone. The panel width includes its border.
+const SPLIT_MIN_WIDTH = 601; // 2 x 300 px panes and a 1 px divider
+const SIDE_PANEL_WIDTH = 256;
+type Room = "narrow" | "split" | "split-and-panel";
+
+// Measure the workspace after the left sidebar but including the right
+// panel's slot. Moving the panel in or out of that slot doesn't change the
+// measured width, so the layout cannot oscillate. Measured before paint,
+// and stored as a category so resizing re-renders only at thresholds.
+function useRoom(element: HTMLElement | null): Room {
+  const [room, setRoom] = useState<Room>("split-and-panel");
+  useLayoutEffect(() => {
+    if (!element) return;
+    const classify = (width: number): Room =>
+      width >= SPLIT_MIN_WIDTH + SIDE_PANEL_WIDTH
+        ? "split-and-panel"
+        : width >= SPLIT_MIN_WIDTH
+          ? "split"
+          : "narrow";
+    setRoom(classify(element.getBoundingClientRect().width));
+    const observer = new ResizeObserver(([entry]) =>
+      setRoom(classify(entry.contentRect.width)),
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return room;
+}
+
+// The right panel is inline on large windows (Tailwind's lg breakpoint).
+const largeQuery = "(min-width: 1024px)";
+function useLargeWindow() {
+  const [large, setLarge] = useState(() => matchMedia(largeQuery).matches);
+  useEffect(() => {
+    const query = matchMedia(largeQuery);
+    const update = () => setLarge(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  return large;
+}
+
+// Keep in step with the handlers in App.tsx, Header.tsx and this file, and
+// the shortcut list in the inkleaf-reference skill.
+function isAppShortcut(e: KeyboardEvent) {
+  if (!(e.metaKey || e.ctrlKey)) return false;
+  const key = e.key.toLowerCase();
+  if (key === "k" || key === "e" || key === "\\" || key === "/") return true;
+  if (key === "n") return !e.shiftKey;
+  return e.shiftKey && (key === "f" || key === "t");
+}
+
+const focusable =
+  'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+const viewModes: Array<{
+  mode: ViewMode;
+  label: string;
+  icon: typeof Edit3;
+  title: string;
+}> = [
+  { mode: "edit", label: "Edit", icon: Edit3, title: "Edit (Cmd+E)" },
+  { mode: "split", label: "Split", icon: Columns2, title: "Editor and preview side by side" },
+  { mode: "preview", label: "Preview", icon: Eye, title: "Preview (Cmd+Shift+E)" },
+];
 
 export default function Layout() {
   const {
@@ -37,6 +126,8 @@ export default function Layout() {
     setViewMode,
     sidebarView,
     setSidebarView,
+    favoriteIds,
+    toggleFavorite,
   } = useAppStore();
 
   const {
@@ -62,9 +153,120 @@ export default function Layout() {
   const titleInputRef = useRef<HTMLInputElement>(null);
   const focusTitleOnNextNoteRef = useRef(false);
 
+  // The preferred mode is never changed by the window size, so widening the
+  // window restores Split and the inline panel.
+  const [panes, setPanes] = useState<HTMLDivElement | null>(null);
+  const [workspace, setWorkspace] = useState<HTMLDivElement | null>(null);
+  const room = useRoom(workspace);
+  const largeWindow = useLargeWindow();
+  const splitCollapsed = viewMode === "split" && room === "narrow";
+  const panelInline =
+    largeWindow && (viewMode !== "split" || room === "split-and-panel");
+  // Split, not the window size alone, sent the panel to the drawer.
+  const panelYieldedToSplit = largeWindow && !panelInline;
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerToggleRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const inlinePanelRef = useRef<HTMLDivElement>(null);
+  // The drawer belongs to the note workspace. It never outlives it.
+  const drawerVisible = drawerOpen && !panelInline && workspace !== null;
+  // The toggle is inert until the drawer is gone, so focus returns to it in
+  // the effect below, after that render.
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  // A different note, or no workspace (trashed or cleared note), always
+  // starts with the drawer closed, so it never reopens and steals focus.
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [activeNoteId, workspace]);
+  // Widening while the drawer is open moves the panel inline. Keep focus in
+  // that panel (or the editor) instead of losing it to the page.
+  const drawerWasVisible = useRef(false);
+  useEffect(() => {
+    const wasVisible = drawerWasVisible.current;
+    drawerWasVisible.current = drawerVisible;
+    const active = document.activeElement;
+    // Nothing else (such as the search palette) took focus on closing.
+    const focusLost = !active || active === document.body;
+    if (!panelInline) {
+      if (wasVisible && !drawerVisible && focusLost)
+        drawerToggleRef.current?.focus();
+      return;
+    }
+    setDrawerOpen(false);
+    if (!wasVisible || !focusLost) return;
+    // The editor may be inert (Preview), so fall back to the panel itself.
+    const panel = inlinePanelRef.current;
+    (panel?.querySelector<HTMLElement>(focusable) ?? panel)?.focus();
+  }, [panelInline, drawerVisible]);
+  // The app's own global shortcuts close the drawer first, then act on the
+  // page as usual. Capture runs before their handlers. Other chords, such as
+  // copy and select all, stay inside the drawer.
+  useEffect(() => {
+    if (!drawerVisible) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isAppShortcut(e)) closeDrawer();
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [drawerVisible, closeDrawer]);
+  // Move focus into the drawer when it opens.
+  useEffect(() => {
+    if (drawerVisible)
+      drawerRef.current?.querySelector<HTMLElement>(focusable)?.focus();
+  }, [drawerVisible]);
+  const handleDrawerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closeDrawer();
+        return;
+      }
+      if (e.key !== "Tab" || !drawerRef.current) return;
+      // Keep Tab inside the modal drawer.
+      const items = [
+        ...drawerRef.current.querySelectorAll<HTMLElement>(focusable),
+      ];
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    },
+    [closeDrawer],
+  );
+  const layoutMode: ViewMode = splitCollapsed ? "edit" : viewMode;
+  const layoutModeRef = useRef(layoutMode);
+  layoutModeRef.current = layoutMode;
+
   const handleFormat = useCallback(() => {
+    // The editor stays mounted behind Preview. Format only what is visible.
+    if (layoutModeRef.current === "preview") return;
     editorRef.current?.format();
   }, []);
+
+  // Preview must not leave keystrokes going to the hidden editor, so drop
+  // its focus explicitly rather than relying on inert focus fixup. Leaving
+  // Preview returns focus there, with its selection intact, if nothing
+  // else took focus in the meantime.
+  const previousLayoutRef = useRef(layoutMode);
+  useLayoutEffect(() => {
+    const previous = previousLayoutRef.current;
+    previousLayoutRef.current = layoutMode;
+    const active = document.activeElement;
+    if (layoutMode === "preview") {
+      if (active instanceof HTMLElement && panes?.firstElementChild?.contains(active))
+        active.blur();
+      return;
+    }
+    if (previous === "preview" && (!active || active === document.body))
+      editorRef.current?.focus();
+  }, [layoutMode, panes]);
 
   const handleCreateNote = useCallback(() => {
     focusTitleOnNextNoteRef.current = true;
@@ -173,6 +375,7 @@ export default function Layout() {
   );
 
   const isTrashed = !!currentNote?.deletedAt;
+  const isFavorite = !!currentNote && favoriteIds.includes(currentNote._id);
   const [discardTarget, setDiscardTarget] = useState<NoteDraft | null>(null);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
   const [historyId, setHistoryId] = useState<string | null>(null);
@@ -213,9 +416,10 @@ export default function Layout() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-ink-bg-primary">
-      {/* Sidebar */}
+      {/* Sidebar. Inert behind the modal drawer. */}
       {sidebarOpen && (
         <Sidebar
+          inert={drawerVisible}
           notes={notes}
           filteredNotes={filteredNotes}
           trashNotes={trashNotes}
@@ -234,11 +438,13 @@ export default function Layout() {
           onToggleTagExpanded={toggleTagExpanded}
           tagsSectionOpen={tagsSectionOpen}
           onToggleTagsSection={toggleTagsSection}
+          favoriteIds={favoriteIds}
+          onToggleFavorite={toggleFavorite}
         />
       )}
 
       {/* Main content */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0" inert={drawerVisible}>
         <Header
           title={currentNote?.title || ""}
           sidebarOpen={sidebarOpen}
@@ -295,18 +501,35 @@ export default function Layout() {
             </div>
           </div>
         ) : currentNote ? (
-          <div className="flex-1 flex overflow-hidden">
+          <div
+            ref={setWorkspace}
+            data-panel={panelInline ? "inline" : "drawer"}
+            className="flex-1 flex overflow-hidden"
+          >
             {/* Editor area */}
             <div className="flex-1 flex flex-col min-w-0">
               {/* Title input */}
-              <div className="px-6 pt-4 pb-2">
+              <div className="flex items-center gap-2 px-6 pt-4 pb-2">
                 <input
                   ref={titleInputRef}
                   value={currentNote.title}
                   onChange={handleTitleChange}
                   placeholder="Note title"
-                  className="w-full bg-transparent text-2xl font-bold text-ink-text-primary outline-none placeholder:text-ink-text-placeholder"
+                  className="min-w-0 flex-1 bg-transparent text-2xl font-bold text-ink-text-primary outline-none placeholder:text-ink-text-placeholder"
                 />
+                <button
+                  onClick={() => toggleFavorite(currentNote._id)}
+                  aria-pressed={isFavorite}
+                  aria-label={isFavorite ? "Remove from favorites" : "Add to favorites"}
+                  title={isFavorite ? "Remove from favorites" : "Add to favorites"}
+                  className={`shrink-0 rounded p-1.5 transition-colors hover:bg-ink-bg-secondary ${
+                    isFavorite
+                      ? "text-ink-accent-light"
+                      : "text-ink-text-faint hover:text-ink-text-tertiary"
+                  }`}
+                >
+                  <Star size={18} className={isFavorite ? "fill-current" : ""} />
+                </button>
               </div>
 
               {/* Tags */}
@@ -331,29 +554,55 @@ export default function Layout() {
                     History
                   </button>
                 )}
-                <button
-                  onClick={() => setViewMode("edit")}
-                  className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors ${
-                    viewMode === "edit"
-                      ? "bg-ink-bg-secondary text-ink-text-secondary"
-                      : "text-ink-text-faint hover:text-ink-text-tertiary"
-                  }`}
-                >
-                  <Edit3 size={12} />
-                  Edit
-                </button>
-                <button
-                  onClick={() => setViewMode("preview")}
-                  className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors ${
-                    viewMode === "preview"
-                      ? "bg-ink-bg-secondary text-ink-text-secondary"
-                      : "text-ink-text-faint hover:text-ink-text-tertiary"
-                  }`}
-                >
-                  <Eye size={12} />
-                  Preview
-                </button>
-                {viewMode === "edit" && (
+                <div role="group" aria-label="View mode" className="flex items-center gap-1">
+                  {viewModes.map(({ mode, label, icon: Icon, title }) => (
+                    <button
+                      key={mode}
+                      onClick={() => setViewMode(mode)}
+                      aria-pressed={viewMode === mode}
+                      title={
+                        mode === "split" && splitCollapsed
+                          ? "Split needs a wider window. Showing the editor."
+                          : title
+                      }
+                      className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
+                        viewMode === mode
+                          ? "bg-ink-bg-secondary text-ink-text-secondary"
+                          : "text-ink-text-faint hover:text-ink-text-tertiary"
+                      }`}
+                    >
+                      <Icon size={12} />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {splitCollapsed && (
+                  <span
+                    data-testid="split-collapsed"
+                    className="text-[11px] text-ink-text-faint"
+                  >
+                    Editor only — widen the window for Split
+                  </span>
+                )}
+                {!panelInline && (
+                  <button
+                    ref={drawerToggleRef}
+                    onClick={() => setDrawerOpen(true)}
+                    aria-expanded={drawerVisible}
+                    aria-controls="side-panel-drawer"
+                    aria-haspopup="dialog"
+                    title={
+                      panelYieldedToSplit
+                        ? "Related notes moved to a drawer to make room for Split"
+                        : "Related notes"
+                    }
+                    className="flex items-center gap-1 px-2 py-1 rounded text-xs text-ink-text-faint hover:text-ink-text-tertiary hover:bg-ink-bg-secondary transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
+                  >
+                    <PanelRight size={12} />
+                    Related
+                  </button>
+                )}
+                {layoutMode !== "preview" && (
                   <>
                     <div className="w-px h-4 bg-ink-border-strong mx-1" />
                     <button
@@ -410,25 +659,61 @@ export default function Layout() {
                 )}
               </div>
 
-              {/* Editor / Preview */}
-              <div className="flex-1 overflow-hidden">
-                {viewMode === "edit" ? (
+              {/* Editor / Split / Preview. One CodeMirror instance stays
+                  mounted in the first slot through every mode and width, so
+                  cursor, undo history and the Find panel survive. Preview
+                  hides it with visibility (keeping its scroll position) and
+                  inert (removing it from focus and the accessibility tree). */}
+              <div
+                ref={setPanes}
+                data-layout={layoutMode}
+                className="relative flex-1 flex overflow-hidden"
+              >
+                <div
+                  data-pane="editor"
+                  inert={layoutMode === "preview"}
+                  aria-hidden={layoutMode === "preview" || undefined}
+                  className={
+                    layoutMode === "preview"
+                      ? "invisible absolute inset-0"
+                      : "min-w-0 flex-1 basis-0"
+                  }
+                >
                   <MarkdownEditor
                     ref={editorRef}
                     key={activeNoteId}
                     noteId={currentNote._id}
                     onChange={handleMarkdownChange}
                   />
-                ) : (
-                  <MarkdownPreview content={currentNote.markdown || ""} />
+                </div>
+                {layoutMode !== "edit" && (
+                  <div
+                    data-pane="preview"
+                    className={`min-w-0 flex-1 basis-0 ${
+                      layoutMode === "split" ? "border-l border-ink-border" : ""
+                    }`}
+                  >
+                    <DeferredMarkdownPreview
+                      key={currentNote._id}
+                      content={currentNote.markdown || ""}
+                    />
+                  </div>
                 )}
               </div>
             </div>
 
-            {/* Related notes panel */}
-            <div className="w-64 border-l border-ink-border hidden lg:block">
-              <RelatedNotes noteId={activeNoteId} onSelect={setActiveNoteId} />
-            </div>
+            {/* Right panel: inline when it fits beside the chosen layout,
+                otherwise in a drawer opened from the toolbar. */}
+            {panelInline && (
+              <div
+                ref={inlinePanelRef}
+                tabIndex={-1}
+                data-testid="side-panel"
+                className="w-64 shrink-0 border-l border-ink-border outline-none"
+              >
+                <RelatedNotes noteId={activeNoteId} onSelect={setActiveNoteId} />
+              </div>
+            )}
           </div>
         ) : (
           /* Empty state */
@@ -454,6 +739,46 @@ export default function Layout() {
         )}
       </div>
 
+      {/* Right panel drawer. Outside the main column so that column, the
+          header and the sidebar can be inert while it is open. */}
+      {drawerVisible && (
+        <div className="fixed inset-0 z-40">
+          <div
+            aria-hidden
+            className="absolute inset-0 bg-black/40"
+            onClick={closeDrawer}
+          />
+          <div
+            ref={drawerRef}
+            id="side-panel-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Related notes"
+            onKeyDown={handleDrawerKeyDown}
+            className="absolute right-0 top-0 flex h-full w-72 max-w-[85vw] flex-col border-l border-ink-border bg-ink-bg-primary shadow-2xl"
+          >
+            <div className="flex justify-end px-2 pt-2">
+              <button
+                onClick={closeDrawer}
+                aria-label="Close related notes"
+                title="Close (Esc)"
+                className="rounded p-1 text-ink-text-faint hover:bg-ink-bg-secondary hover:text-ink-text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <RelatedNotes
+                noteId={activeNoteId}
+                onSelect={(id) => {
+                  closeDrawer();
+                  setActiveNoteId(id);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
       {/* Command Palette */}
       <CommandPalette
         open={commandPaletteOpen}
