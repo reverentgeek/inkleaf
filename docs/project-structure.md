@@ -53,7 +53,7 @@ Route groups:
   provider.
 - `/api/links`: the offline note-link index. `GET /api/notes/:id/links` returns
   a note's outgoing links, grouped backlinks and indexing status.
-  `GET /api/links/unresolved` pages unbound and unavailable references,
+  `GET /api/links/unresolved` pages unbound, unavailable and malformed references,
   `GET /api/links/status` reports progress and `POST /api/links/rebuild`
   reparses every note in the background.
 - `/api/sync`: reports sync status, and `POST /api/sync/now` forces a sync tick.

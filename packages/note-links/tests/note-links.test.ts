@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import * as prettier from "prettier/standalone";
 import * as markdownPlugin from "prettier/plugins/markdown";
 import {
+  mayContainNoteLinkSyntax,
   RangeReplacementError,
   applyRangeReplacements,
   bindOccurrence,
@@ -431,4 +432,69 @@ test("scan reports internal destinations that are not bound", () => {
   // Images and raw HTML are literal content, not malformed links.
   assert.deepEqual(occurrences, []);
   assert.deepEqual(malformed, []);
+});
+
+describe("mayContainNoteLinkSyntax", () => {
+  test("admits every body that has occurrences or malformed destinations", () => {
+    const samples = [
+      "[[Title]]",
+      "[x](inkleaf:note/0123456789abcdef01234567)",
+      "[x](INKLEAF:note/1)",
+      "[x](&#105;nkleaf:note/1)",
+      "[x](&#x49;NKLEAF:note/1)",
+      "<InKleaf:x>",
+      "[x]: inkleaf:note/1\n\n[x]",
+      "[x]( inkleaf:note/1 )",
+      "plain [text](https://example.com) only",
+      "%69nkleaf and [y](%69nkleaf:note/1)",
+    ];
+    for (const markdown of samples) {
+      const scan = scanNoteLinks(markdown);
+      if (scan.occurrences.length || scan.malformed.length)
+        assert.ok(mayContainNoteLinkSyntax(markdown), markdown);
+    }
+    assert.equal(mayContainNoteLinkSyntax("plain [text](https://example.com)"), false);
+  });
+});
+
+describe("malformed labels", () => {
+  const ID = "507f1f77bcf86cd799439011";
+  const cases: [string, string, string][] = [
+    // [markdown, reason, label]
+    ['[bad](inkleaf:note/123 "q](r")', "invalid-target", "bad"],
+    [`[enc](&#105;nkleaf:note/${ID} "a](b")`, "invalid-target", "enc"],
+    ["[bad](<inkleaf:note/12](3>)", "invalid-target", "bad"],
+    ["[a \\] b](inkleaf:note/12)", "invalid-target", "a ] b"],
+    ["[`x](y`](inkleaf:note/12)", "invalid-target", "x](y"],
+    ["[](inkleaf:note/12)", "invalid-target", ""],
+    ["[*em* [in]](INKLEAF:note/1)", "invalid-target", "em [in]"],
+  ];
+  test("come from the label node, never from the destination or title", () => {
+    for (const [markdown, reason, label] of cases) {
+      const [m] = scanNoteLinks(`See ${markdown} end`).malformed;
+      assert.equal(m.reason, reason, markdown);
+      assert.equal(m.label, label, markdown);
+      assert.equal(m.labelStart, 5);
+      const source = `See ${markdown} end`;
+      assert.equal(source.slice(m.labelEnd!, m.labelEnd! + 2), "](", markdown);
+      assert.doesNotMatch(m.label, /nkleaf|[0-9a-f]{24}/i);
+    }
+  });
+  test("cover references, and stay empty for autolinks and definitions", () => {
+    const markdown = `\uFEFF[x \\] y][r] and [r][] and <inkleaf:note/${ID}>\n\n[r]: inkleaf:note/${ID} "t](u"`;
+    const scan = scanNoteLinks(markdown);
+    assert.deepEqual(
+      scan.malformed.map((m) => [
+        m.reason,
+        m.label,
+        m.labelStart === null ? null : markdown.slice(m.labelStart, m.labelEnd!),
+      ]),
+      [
+        ["reference", "x ] y", "x \\] y"],
+        ["reference", "r", "r"],
+        ["autolink", "", null],
+        ["definition", "", null],
+      ],
+    );
+  });
 });

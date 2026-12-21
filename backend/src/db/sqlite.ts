@@ -99,6 +99,22 @@ CREATE TABLE IF NOT EXISTS note_links (
 -- The primary key indexes sources; this one serves backlinks.
 CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(target_id, source_id);
 
+-- Internal destinations that do not form a valid link, such as
+-- [x](inkleaf:note/123) or <inkleaf:note/…>. They stay readable Markdown
+-- and never appear as outgoing links or backlinks, only as needing attention.
+CREATE TABLE IF NOT EXISTS note_link_malformed (
+  source_id    TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  ordinal      INTEGER NOT NULL,           -- position among the source's malformed ranges
+  reason       TEXT NOT NULL,              -- invalid-target, autolink, reference or definition
+  label        TEXT NOT NULL,              -- authored link text, if any
+  start_offset INTEGER NOT NULL,
+  end_offset   INTEGER NOT NULL,
+  context_before TEXT,
+  context_text   TEXT,
+  context_after  TEXT,
+  PRIMARY KEY (source_id, ordinal)
+);
+
 -- Indexing work per source, including notes without links. A row is pending
 -- until the rows above match the note's current markdown. Each enqueue bumps
 -- generation, so a parse captured before a newer write never clears it.
@@ -112,7 +128,12 @@ CREATE TABLE IF NOT EXISTS link_index_state (
   format_version  INTEGER,                 -- LINK_INDEX_FORMAT_VERSION used
   attempts        INTEGER NOT NULL DEFAULT 0,
   retry_at        INTEGER,                 -- epoch ms before which a failed row waits
-  last_error      TEXT                     -- short failure code, never note content
+  last_error      TEXT,                    -- short failure code, never note content
+  -- Equals generation when this body cannot be parsed within the limits.
+  -- Any newer write bumps generation, which makes it eligible again, and so
+  -- does startup recovery under a different parser or format version.
+  too_large_generation INTEGER,
+  too_large_versions   TEXT                -- "parser:format" versions that gave up
 );
 CREATE INDEX IF NOT EXISTS idx_link_index_pending ON link_index_state(retry_at) WHERE pending = 1;
 
@@ -200,7 +221,13 @@ function migrate(database: DatabaseSync): void {
     "context_text",
     "context_after",
   ].filter((column) => !linkCols.has(column));
-  if (missingLinkCols.length || !stateCols.has("format_version")) {
+  const requeue =
+    missingLinkCols.length > 0 || !stateCols.has("format_version");
+  const missingStateCols = [
+    ["too_large_generation", "INTEGER"],
+    ["too_large_versions", "TEXT"],
+  ].filter(([column]) => !stateCols.has(column));
+  if (requeue || missingStateCols.length) {
     // Add the columns and requeue every source together, so an interrupted
     // upgrade never leaves current-looking rows without excerpts.
     database.exec("BEGIN IMMEDIATE");
@@ -211,9 +238,14 @@ function migrate(database: DatabaseSync): void {
         database.exec(
           "ALTER TABLE link_index_state ADD COLUMN format_version INTEGER",
         );
-      database.exec(
-        "UPDATE link_index_state SET pending = 1, generation = generation + 1, indexed_hash = NULL",
-      );
+      for (const [column, type] of missingStateCols)
+        database.exec(
+          `ALTER TABLE link_index_state ADD COLUMN ${column} ${type}`,
+        );
+      if (requeue)
+        database.exec(
+          "UPDATE link_index_state SET pending = 1, generation = generation + 1, indexed_hash = NULL",
+        );
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");

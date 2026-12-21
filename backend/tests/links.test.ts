@@ -145,14 +145,7 @@ const pendingCount = () =>
       .prepare("SELECT COUNT(*) AS c FROM link_index_state WHERE pending = 1")
       .get() as { c: number }
   ).c;
-const inline = async (markdown: string) =>
-  parseNoteLinks(markdown).map((o) => ({
-    ordinal: o.ordinal,
-    targetId: o.targetId,
-    label: o.label,
-    start: o.start,
-    end: o.end,
-  }));
+const inline = async (markdown: string) => links.parseInline(markdown);
 
 function remoteDoc(note: (typeof library)[number], updatedAt = 100) {
   return {
@@ -744,16 +737,16 @@ test("parsing runs off the main thread and a stuck parse times out", async () =>
     const health = await fetch(`http://127.0.0.1:${port}/api/health`);
     assert.equal(health.status, 200);
     assert.equal(settled, false, "Express answered while the parse ran");
-    assert.equal((await parsing).length, 9000);
+    assert.equal((await parsing).occurrences.length, 9000);
 
     const error = await quick.parse(stuckBody).catch((e: unknown) => e);
     assert.ok(error instanceof links.LinkIndexError);
     assert.equal(error.code, "timeout");
     // A fresh worker replaces the stuck one.
     assert.deepEqual(
-      (await quick.parse(`[x](inkleaf:note/${ORCHARD_APPLES})`)).map(
-        (o) => o.targetId,
-      ),
+      (
+        await quick.parse(`[x](inkleaf:note/${ORCHARD_APPLES})`)
+      ).occurrences.map((o) => o.targetId),
       [ORCHARD_APPLES],
     );
   } finally {
@@ -801,9 +794,10 @@ test("the links API validates input and reports index status", async () => {
     assert.equal(body.backlinkOccurrenceCount, 3);
     assert.equal(body.backlinkNextOffset, null);
     const context = body.backlinks[0].occurrences[0].context;
+    // Excerpts show labels: the occurrence's own and its neighbors'.
     assert.equal(context.before, "See ");
-    assert.equal(context.text, `[T](inkleaf:note/${target._id})`);
-    assert.match(context.after, /^ and \[\[Ghost \d\]\] here$/);
+    assert.equal(context.text, "T");
+    assert.match(context.after, /^ and Ghost \d here$/);
 
     for (const query of [
       "?limit=0",
@@ -840,16 +834,55 @@ test("the links API validates input and reports index status", async () => {
       0,
     );
 
+    const broken = await notes.createNote({
+      title: "Broken",
+      markdown: "A [bad](inkleaf:note/xyz) link",
+      tags: [],
+      notebookId: "default",
+    });
+    await links.drainLinkIndex();
+    const malformed = await (
+      await get("/links/unresolved?state=malformed")
+    ).json();
+    assert.equal(malformed.total, 1);
+    assert.deepEqual(malformed.items[0].occurrences[0], {
+      ordinal: 0,
+      kind: "malformed",
+      label: "bad",
+      start: 2,
+      end: 25,
+      targetId: null,
+      reason: "malformed",
+      malformedReason: "invalid-target",
+      context: {
+        before: "A ",
+        text: "[bad](inkleaf:note/xyz)",
+        after: " link",
+      },
+    });
+    const all = await (await get("/links/unresolved")).json();
+    assert.equal(all.total, 4);
+    assert.ok(
+      all.items.some(
+        (g: { source: { id: string } }) => g.source.id === broken._id,
+      ),
+    );
+
     const status = await (await get("/links/status")).json();
     assert.deepEqual(
-      { total: status.total, pending: status.pending, failed: status.failed },
-      { total: 4, pending: 0, failed: 0 },
+      {
+        total: status.total,
+        pending: status.pending,
+        failed: status.failed,
+        tooLarge: status.tooLarge,
+      },
+      { total: 5, pending: 0, failed: 0, tooLarge: 0 },
     );
     const rebuild = await fetch(`http://127.0.0.1:${port}/api/links/rebuild`, {
       method: "POST",
     });
     assert.equal(rebuild.status, 202);
-    assert.equal((await rebuild.json()).queued, 4);
+    assert.equal((await rebuild.json()).queued, 5);
   } finally {
     server.close();
   }
@@ -988,7 +1021,7 @@ test("parse timeouts exclude worker startup, which has its own limit", async () 
     const results = await Promise.all(
       workers.map((w) => w.parse(`[x](inkleaf:note/${ORCHARD_APPLES}) [[y]]`)),
     );
-    for (const rows of results) assert.equal(rows.length, 2);
+    for (const parsed of results) assert.equal(parsed.occurrences.length, 2);
   } finally {
     for (const w of workers) w.terminate();
   }
@@ -1063,8 +1096,13 @@ test("backlinks page by source with occurrence totals", async () => {
     );
     assert.deepEqual(first.backlinks[0].occurrences[2].context, {
       before: "",
-      text: link,
+      text: "Hub",
       after: "",
+    });
+    assert.deepEqual(first.backlinks[0].occurrences[0].context, {
+      before: "",
+      text: "Hub",
+      after: " Hub",
     });
     const rest = await (
       await get(`/notes/${target._id}/links?backlinkLimit=2&backlinkOffset=2`)
@@ -1098,7 +1136,7 @@ test("a store indexed without excerpts gains them on upgrade", async () => {
   await links.drainLinkIndex();
   assert.deepEqual(
     linkRows().map((row) => [row.label, row.context_before, row.context_text]),
-    [["Elsewhere", "See ", "[[Elsewhere]]"]],
+    [["Elsewhere", "See ", "Elsewhere"]],
   );
 });
 
@@ -1167,4 +1205,316 @@ test("a write lock held elsewhere pauses indexing without recording failures", a
   await links.drainLinkIndex();
   assert.equal(state(note._id).pending, 0);
   assert.equal(links.getLinkIndexStatus().pausedUntil, null);
+});
+
+const RAW_LINK = /inkleaf:|\]\(|\[\[|\]\]/i;
+const excerptRows = (table: "note_links" | "note_link_malformed") =>
+  getSqlite()
+    .prepare(
+      `SELECT start_offset, context_before, context_text, context_after FROM ${table} ORDER BY source_id, start_offset`,
+    )
+    .all() as unknown as {
+    start_offset: number;
+    context_before: string;
+    context_text: string;
+    context_after: string;
+  }[];
+
+test("excerpts show neighboring links as labels, dropping links cut at the edge", async () => {
+  open();
+  const a = ORCHARD_APPLES;
+  const lines = [
+    // Several links in one excerpt, all within reach.
+    `See [Alpha](inkleaf:note/${a}) and [[Beta]] near [Gamma](inkleaf:note/${a}) end`,
+    // A long line: the neighbors at both edges fall outside the lookaround.
+    `[Far left](inkleaf:note/${a}) ${"filler ".repeat(70)}[[Middle]]${" filler".repeat(70)} [Far right](inkleaf:note/${a})`,
+    // Links straddling the rendered stretch on each side. Short labels
+    // between them render small, so the cut is visible in the excerpt.
+    `[Edge label](inkleaf:note/${a}) ${`[a](inkleaf:note/${a}) `.repeat(9)}[[Center]]${` [a](inkleaf:note/${a})`.repeat(9)} [Edge right](inkleaf:note/${a})`,
+  ];
+  await notes.createNote({
+    title: "Excerpts",
+    markdown: lines.join("\n"),
+    tags: [],
+    notebookId: "default",
+  });
+  await links.drainLinkIndex();
+  const rows = excerptRows("note_links");
+  for (const row of rows) {
+    for (const part of [
+      row.context_before,
+      row.context_text,
+      row.context_after,
+    ])
+      assert.doesNotMatch(part, RAW_LINK, part);
+  }
+  const at = (label: string) => rows.find((r) => r.context_text === label)!;
+  assert.deepEqual(
+    [at("Beta").context_before, at("Beta").context_after],
+    ["See Alpha and ", " near Gamma end"],
+  );
+  assert.deepEqual(
+    [at("Alpha").context_before, at("Alpha").context_after],
+    ["See ", " and Beta near Gamma end"],
+  );
+  const middle = at("Middle");
+  assert.ok(middle.context_before.startsWith("…filler"));
+  assert.ok(middle.context_after.endsWith("filler…"));
+  const center = at("Center");
+  assert.equal(center.context_before, "…a a a a a a a a a ");
+  assert.equal(center.context_after, " a a a a a a a a a…");
+});
+
+test("malformed labels never leak destinations, titles or IDs", async () => {
+  open();
+  const id = "507f1f77bcf86cd799439011";
+  // [link, label, trailing blocks]
+  const cases: [string, string, string?][] = [
+    ['[bad](inkleaf:note/123 "q](r")', "bad"],
+    [`[enc](&#105;nkleaf:note/${id} "a](b")`, "enc"],
+    ["[bad](<inkleaf:note/12](3>)", "bad"],
+    ["[a \\] b](inkleaf:note/12)", "a ] b"],
+    ["[x \\] y][r]", "x ] y", `\n\n[r]: inkleaf:note/${id} "t](u"`],
+  ];
+  const sources: string[] = [];
+  for (const [markdown, , blocks = ""] of cases)
+    sources.push(
+      (
+        await notes.createNote({
+          title: "Leak",
+          markdown: `See [[Good]] then ${markdown} end${blocks}`,
+          tags: [],
+          notebookId: "default",
+        })
+      )._id,
+    );
+  await links.drainLinkIndex();
+  const LEAK = /nkleaf|[0-9a-f]{24}/i;
+  const malformed = links.listUnresolved("malformed", 50, 0).items;
+  cases.forEach(([, label], i) => {
+    const group = malformed.find((g) => g.source.id === sources[i])!;
+    const [first] = group.occurrences;
+    assert.equal(first.label, label);
+    for (const o of group.occurrences) {
+      assert.doesNotMatch(o.label, LEAK);
+      // The raw range is the excerpt text, for repair; its neighbors are
+      // rendered labels.
+      assert.doesNotMatch(o.context!.before + o.context!.after, LEAK);
+    }
+    const good = links.getNoteLinks(sources[i])!.outgoing[0];
+    assert.equal(good.context!.after, ` then ${label} end`);
+  });
+  for (const row of excerptRows("note_links"))
+    for (const part of [
+      row.context_before,
+      row.context_text,
+      row.context_after,
+    ])
+      assert.doesNotMatch(part, LEAK, part);
+});
+
+test("malformed internal links are listed for attention, never as links", async () => {
+  open();
+  const id = ORCHARD_APPLES;
+  const markdown = [
+    `Good [ok](inkleaf:note/${id}) and [[Title]].`,
+    `Short ID [bad](inkleaf:note/12345) here.`,
+    `Autolink <inkleaf:note/${id}> here.`,
+    `Reference [via ref][r] here.`,
+    "",
+    `[r]: inkleaf:note/${id}`,
+  ].join("\n");
+  const source = await notes.createNote({
+    title: "Malformed",
+    markdown,
+    tags: [],
+    notebookId: "default",
+  });
+  // Only a malformed destination, in another letter case, with no `[[`.
+  const upper = await notes.createNote({
+    title: "Upper",
+    markdown: "Odd [x](INKLEAF:note/abc) link",
+    tags: [],
+    notebookId: "default",
+  });
+  await links.drainLinkIndex();
+
+  const outgoing = links.getNoteLinks(source._id)!.outgoing;
+  assert.deepEqual(
+    outgoing.map((o) => [o.kind, o.label]),
+    [
+      ["bound", "ok"],
+      ["unbound", "Title"],
+    ],
+  );
+  assert.equal(links.getNoteLinks(id), null, "the target is not a local note");
+
+  const page = links.listUnresolved("malformed", 50, 0);
+  assert.equal(page.total, 2);
+  const group = page.items.find((g) => g.source.id === source._id)!;
+  assert.deepEqual(
+    group.occurrences.map((o) => [
+      o.kind,
+      o.reason,
+      o.malformedReason,
+      o.label,
+    ]),
+    [
+      ["malformed", "malformed", "invalid-target", "bad"],
+      ["malformed", "malformed", "autolink", ""],
+      ["malformed", "malformed", "reference", "via ref"],
+      ["malformed", "malformed", "definition", ""],
+    ],
+  );
+  for (const o of group.occurrences) {
+    // Positions locate the raw source, which is what needs repair.
+    assert.equal(o.context!.text, markdown.slice(o.start, o.end));
+    assert.doesNotMatch(o.context!.before + o.context!.after, RAW_LINK);
+  }
+  assert.equal(group.occurrences[0].context!.before, "Short ID ");
+  const upperGroup = page.items.find((g) => g.source.id === upper._id)!;
+  assert.deepEqual(
+    upperGroup.occurrences.map((o) => [o.malformedReason, o.label]),
+    [["invalid-target", "x"]],
+  );
+
+  // `all` includes malformed ranges in document order with the rest.
+  const all = links
+    .listUnresolved("all", 50, 0)
+    .items.find((g) => g.source.id === source._id)!;
+  assert.deepEqual(
+    all.occurrences.map((o) => o.reason),
+    ["missing", "unbound", "malformed", "malformed", "malformed", "malformed"],
+  );
+  // Fixing the text removes the entries; trashing the source hides them.
+  await notes.updateNote(upper._id, { markdown: "Odd x link" });
+  await links.drainLinkIndex();
+  assert.equal(links.listUnresolved("malformed", 50, 0).total, 1);
+  await notes.deleteNote(source._id);
+  assert.equal(links.listUnresolved("malformed", 50, 0).total, 0);
+});
+
+test("a body too large to parse keeps its previous links until it changes", async () => {
+  open();
+  const target = await notes.createNote({
+    title: "Target",
+    markdown: "",
+    tags: [],
+    notebookId: "default",
+  });
+  const link = `[T](inkleaf:note/${target._id})`;
+  const note = await notes.createNote({
+    title: "Big",
+    markdown: `Before ${link}`,
+    tags: [],
+    notebookId: "default",
+  });
+  await links.drainLinkIndex();
+  let calls = 0;
+  links.setLinkParser(async () => {
+    calls++;
+    throw new links.LinkIndexError("timeout");
+  });
+  await notes.updateNote(note._id, { markdown: `After ${link} [[New]]` });
+  await links.drainLinkIndex();
+  assert.equal(calls, 1);
+  const status = links.getNoteLinks(note._id)!.index;
+  assert.equal(status.state, "too_large");
+  assert.equal(status.error, "too-large");
+  assert.deepEqual(
+    links.getNoteLinks(target._id)!.backlinks.map((g) => g.stale),
+    [true],
+    "previous rows stay, marked stale",
+  );
+  const counts = links.getLinkIndexStatus();
+  assert.deepEqual([counts.pending, counts.failed, counts.tooLarge], [0, 0, 1]);
+  // Later passes, restarts and timestamp-only writes do not retry it.
+  await links.drainLinkIndex();
+  links.recoverLinkIndex();
+  await notes.deleteNote(note._id);
+  await notes.restoreNote(note._id);
+  await links.drainLinkIndex();
+  assert.equal(calls, 1);
+
+  // A parser or format upgrade retries it once under the new versions.
+  for (const versions of [
+    `0:${links.LINK_INDEX_FORMAT_VERSION}`,
+    "1:1",
+    null,
+  ]) {
+    getSqlite()
+      .prepare(
+        "UPDATE link_index_state SET too_large_versions = ? WHERE source_id = ?",
+      )
+      .run(versions, note._id);
+    const before: number = calls;
+    assert.equal(links.recoverLinkIndex().enqueued, 1);
+    assert.equal(links.getNoteLinks(note._id)!.index.state, "pending");
+    assert.equal(links.getLinkIndexStatus().tooLarge, 0);
+    await links.drainLinkIndex();
+    assert.equal(calls, before + 1);
+    assert.equal(links.getNoteLinks(note._id)!.index.state, "too_large");
+    assert.equal(links.recoverLinkIndex().enqueued, 0);
+  }
+
+  // A markdown change makes it eligible again.
+  links.setLinkParser(null);
+  await notes.updateNote(note._id, { markdown: `Edited ${link} [[New]]` });
+  await links.drainLinkIndex();
+  assert.equal(links.getNoteLinks(note._id)!.index.state, "current");
+  assert.equal(links.getLinkIndexStatus().tooLarge, 0);
+
+  // A paragraph over the measured bound is skipped without parsing.
+  links.setLinkParser(async () => {
+    calls++;
+    return links.parseInline("");
+  });
+  const giant = "a".repeat(links.MAX_PARAGRAPH_UNITS) + ` ${link}`;
+  const parsedBefore: number = calls;
+  await notes.updateNote(note._id, { markdown: giant });
+  await links.drainLinkIndex();
+  assert.equal(calls, parsedBefore);
+  assert.equal(links.getNoteLinks(note._id)!.index.state, "too_large");
+  // An explicit rebuild retries it.
+  links.rebuildLinkIndex();
+  assert.equal(links.getNoteLinks(note._id)!.index.state, "pending");
+
+  const half = "b".repeat(links.MAX_PARAGRAPH_UNITS / 2 + 1);
+  assert.equal(links.exceedsParseBound(`${half}\n\n${half}`), false);
+  assert.equal(links.exceedsParseBound(`${half}\n${half}`), true);
+});
+
+test("an index from format 1 rebuilds with label excerpts and malformed rows", async () => {
+  open("format-1");
+  const markdown = `See [A](inkleaf:note/${ORCHARD_APPLES}) and [bad](inkleaf:note/1)`;
+  await notes.createNote({
+    title: "S",
+    markdown,
+    tags: [],
+    notebookId: "default",
+  });
+  await links.drainLinkIndex();
+  // Leave the store as the first link index build did.
+  getSqlite().exec(`
+    DROP TABLE note_link_malformed;
+    ALTER TABLE link_index_state DROP COLUMN too_large_generation;
+    ALTER TABLE link_index_state DROP COLUMN too_large_versions;
+    UPDATE link_index_state SET format_version = 1;
+    UPDATE note_links SET context_text = '[A](inkleaf:note/${ORCHARD_APPLES})';
+  `);
+  open("format-1");
+  links.recoverLinkIndex();
+  assert.equal(pendingCount(), 1);
+  await links.drainLinkIndex();
+  assert.deepEqual(
+    linkRows().map((row) => [row.context_text, row.context_after]),
+    [["A", " and bad"]],
+  );
+  assert.deepEqual(
+    links
+      .listUnresolved("malformed", 50, 0)
+      .items[0].occurrences.map((o) => [o.label, o.context!.before]),
+    [["bad", "See A and "]],
+  );
+  assert.equal(links.getLinkIndexStatus().tooLarge, 0);
 });

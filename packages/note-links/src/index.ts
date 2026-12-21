@@ -99,6 +99,14 @@ export interface MalformedNoteLink {
   start: number;
   end: number;
   url: string;
+  /**
+   * Visible link text, normalized like an occurrence label. Empty for
+   * autolinks and definitions, which have none.
+   */
+  label: string;
+  /** Source range of the label between its brackets, or null without one. */
+  labelStart: number | null;
+  labelEnd: number | null;
 }
 
 export interface NoteLinkScan {
@@ -212,12 +220,20 @@ export function scanNoteLinks(markdown: string): NoteLinkScan {
       const url = node.url ?? "";
       if (!isInternalNoteUrl(url)) return;
       if (node.type === "definition") {
-        malformed.push({ reason: "definition", start, end, url });
+        malformed.push({ reason: "definition", start, end, url, ...NO_LABEL });
         return;
       }
       const bound = readBoundLink(source, node, start, end);
       if (typeof bound === "string") {
-        malformed.push({ reason: bound, start, end, url });
+        malformed.push({
+          reason: bound,
+          start,
+          end,
+          url,
+          ...(bound === "autolink"
+            ? NO_LABEL
+            : malformedLabel(source, node, start, end, "](")),
+        });
       } else {
         occurrences.push(bound);
       }
@@ -234,7 +250,7 @@ export function scanNoteLinks(markdown: string): NoteLinkScan {
   // Reference-style links resolve through definitions. Report their uses so
   // a renderer can treat every resolved internal URL as internal.
   if (malformed.some((m) => m.reason === "definition")) {
-    collectInternalReferences(tree, malformed);
+    collectInternalReferences(source, tree, malformed);
   }
 
   occurrences.sort((a, b) => a.start - b.start);
@@ -282,6 +298,20 @@ export function mayContainNoteLinks(markdown: string): boolean {
   return markdown.includes("[[") || markdown.includes(NOTE_LINK_PREFIX);
 }
 
+/**
+ * False only when `scanNoteLinks` cannot report an occurrence or a malformed
+ * internal destination. A malformed destination may use any letter case or
+ * spell the scheme with character references, so any `inkleaf` or `&` with
+ * a reference shape keeps the document in.
+ */
+export function mayContainNoteLinkSyntax(markdown: string): boolean {
+  return (
+    mayContainNoteLinks(markdown) ||
+    /inkleaf/i.test(markdown) ||
+    /&(?:#|[a-z])/i.test(markdown)
+  );
+}
+
 function shift<T extends { start: number; end: number }>(value: T, by: number): T {
   if (!by) return value;
   const out: Record<string, unknown> = { ...value };
@@ -298,7 +328,11 @@ function shift<T extends { start: number; end: number }>(value: T, by: number): 
   return out as T;
 }
 
-function collectInternalReferences(tree: MdNode, malformed: MalformedNoteLink[]) {
+function collectInternalReferences(
+  source: string,
+  tree: MdNode,
+  malformed: MalformedNoteLink[],
+) {
   const definitions = new Map<string, string>();
   const walk = (node: MdNode, fn: (node: MdNode) => void) => {
     fn(node);
@@ -317,8 +351,43 @@ function collectInternalReferences(tree: MdNode, malformed: MalformedNoteLink[])
     const start = n.position?.start.offset;
     const end = n.position?.end.offset;
     if (url !== undefined && isInternalNoteUrl(url) && start !== undefined && end !== undefined)
-      malformed.push({ reason: "reference", start, end, url });
+      malformed.push({
+        reason: "reference",
+        start,
+        end,
+        url,
+        ...malformedLabel(source, n, start, end, "]"),
+      });
   });
+}
+
+const NO_LABEL = { label: "", labelStart: null, labelEnd: null } as const;
+
+/**
+ * The label of a malformed link or reference, located like `readBoundLink`:
+ * from the node's children, closed by the first `close` after the last
+ * child. Never derived from raw text past the label, so a destination or
+ * title can never leak into it.
+ */
+function malformedLabel(
+  source: string,
+  node: MdNode,
+  start: number,
+  end: number,
+  close: "](" | "]",
+): Pick<MalformedNoteLink, "label" | "labelStart" | "labelEnd"> {
+  if (source[start] !== "[") return NO_LABEL;
+  const children = node.children ?? [];
+  const contentEnd = children.length
+    ? (children[children.length - 1].position?.end.offset ?? start + 1)
+    : start + 1;
+  const labelEnd = source.indexOf(close, contentEnd);
+  if (labelEnd < 0 || labelEnd >= end) return NO_LABEL;
+  return {
+    label: normalizeLabel(labelText(node)),
+    labelStart: start + 1,
+    labelEnd,
+  };
 }
 
 function readBoundLink(

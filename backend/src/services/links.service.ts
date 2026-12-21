@@ -9,8 +9,9 @@ import { Worker } from "node:worker_threads";
 import {
   NOTE_LINK_PARSER_VERSION,
   isObjectIdHex,
-  mayContainNoteLinks,
-  parseNoteLinks,
+  mayContainNoteLinkSyntax,
+  scanNoteLinks,
+  type MalformedNoteLinkReason,
 } from "@inkleaf/note-links";
 import { getSqlite, LINK_INDEX_TRIGGERS } from "../db/sqlite.js";
 
@@ -22,8 +23,22 @@ export interface IndexedOccurrence {
   end: number;
 }
 
+export interface IndexedMalformed {
+  ordinal: number;
+  reason: MalformedNoteLinkReason;
+  /** Visible link text from the parser, empty when there is none. */
+  label: string;
+  start: number;
+  end: number;
+}
+
+export interface ParsedLinks {
+  occurrences: IndexedOccurrence[];
+  malformed: IndexedMalformed[];
+}
+
 /** Parses one body. Rejects with a `LinkIndexError` code on failure. */
-export type LinkParser = (markdown: string) => Promise<IndexedOccurrence[]>;
+export type LinkParser = (markdown: string) => Promise<ParsedLinks>;
 
 export type LinkIndexFailure =
   "timeout" | "parse-error" | "worker-exit" | "storage-error";
@@ -46,15 +61,22 @@ const SLICE_MS = 12;
 const POLL_MS = 1_000;
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 60 * 60_000;
+// Displayed characters kept on each side of an excerpt, and the raw source
+// rendered on each side to find them.
 const CONTEXT_RADIUS = 48;
+const CONTEXT_LOOKAROUND = 400;
 const BACKLINK_OCCURRENCES_PER_SOURCE = 20;
 
 /**
  * Version of what this service stores per occurrence beyond the parser's
  * output, such as excerpts. Bump it when that changes, so startup rebuilds
  * the index. Stored in link_index_state.format_version.
+ * 2: excerpts show labels instead of link syntax; malformed ranges stored.
  */
-export const LINK_INDEX_FORMAT_VERSION = 1;
+export const LINK_INDEX_FORMAT_VERSION = 2;
+
+// Versions a too_large marker was recorded under.
+const INDEX_VERSIONS = `${NOTE_LINK_PARSER_VERSION}:${LINK_INDEX_FORMAT_VERSION}`;
 
 export function retryDelay(attempts: number): number {
   return Math.min(RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1), RETRY_MAX_MS);
@@ -70,11 +92,13 @@ export function retryDelay(attempts: number): number {
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require("node:worker_threads");
 import(workerData.parserUrl).then(
-  ({ parseNoteLinks }) => {
+  ({ scanNoteLinks }) => {
     parentPort.on("message", ({ id, markdown }) => {
       try {
-        const rows = parseNoteLinks(markdown).map((o) => [o.ordinal, o.targetId, o.label, o.start, o.end]);
-        parentPort.postMessage({ id, rows });
+        const scan = scanNoteLinks(markdown);
+        const rows = scan.occurrences.map((o) => [o.ordinal, o.targetId, o.label, o.start, o.end]);
+        const malformed = scan.malformed.map((m) => [m.reason, m.label, m.start, m.end]);
+        parentPort.postMessage({ id, rows, malformed });
       } catch {
         parentPort.postMessage({ id, failed: true });
       }
@@ -86,10 +110,17 @@ import(workerData.parserUrl).then(
 `;
 
 type WorkerRow = [number, string | null, string, number, number];
+type WorkerMalformed = [MalformedNoteLinkReason, string, number, number];
 type WorkerMessage =
-  { ready: boolean } | { id: number; rows?: WorkerRow[]; failed?: boolean };
+  | { ready: boolean }
+  | {
+      id: number;
+      rows?: WorkerRow[];
+      malformed?: WorkerMalformed[];
+      failed?: boolean;
+    };
 interface Waiter {
-  resolve: (rows: IndexedOccurrence[]) => void;
+  resolve: (parsed: ParsedLinks) => void;
   reject: (error: LinkIndexError) => void;
   timer: NodeJS.Timeout;
 }
@@ -115,7 +146,7 @@ export class ParseWorker {
   private busy = 0;
   private unavailable = false;
 
-  async parse(markdown: string): Promise<IndexedOccurrence[]> {
+  async parse(markdown: string): Promise<ParsedLinks> {
     const handle = this.ensure();
     if (!handle) return parseInline(markdown);
     // Keep the process alive only while a parse is starting or in flight.
@@ -124,7 +155,7 @@ export class ParseWorker {
     try {
       await handle.ready;
       if (this.current !== handle) throw new LinkIndexError("worker-exit");
-      return await new Promise<IndexedOccurrence[]>((resolve, reject) => {
+      return await new Promise<ParsedLinks>((resolve, reject) => {
         const id = ++this.nextId;
         const timer = setTimeout(() => {
           // The worker is stuck in a synchronous parse. Replace it.
@@ -194,15 +225,26 @@ export class ParseWorker {
         waiter.reject(new LinkIndexError("parse-error"));
         return;
       }
-      waiter.resolve(
-        message.rows.map(([ordinal, targetId, label, start, end]) => ({
-          ordinal,
-          targetId,
-          label,
-          start,
-          end,
-        })),
-      );
+      waiter.resolve({
+        occurrences: message.rows.map(
+          ([ordinal, targetId, label, start, end]) => ({
+            ordinal,
+            targetId,
+            label,
+            start,
+            end,
+          }),
+        ),
+        malformed: (message.malformed ?? []).map(
+          ([reason, label, start, end], ordinal) => ({
+            ordinal,
+            reason,
+            label,
+            start,
+            end,
+          }),
+        ),
+      });
     });
     // Late events from a replaced worker are ignored inside fail().
     worker.on("error", () =>
@@ -238,15 +280,26 @@ export class ParseWorker {
   }
 }
 
-function parseInline(markdown: string): IndexedOccurrence[] {
+/** Same result as the worker, on the calling thread. */
+export function parseInline(markdown: string): ParsedLinks {
   try {
-    return parseNoteLinks(markdown).map((o) => ({
-      ordinal: o.ordinal,
-      targetId: o.targetId,
-      label: o.label,
-      start: o.start,
-      end: o.end,
-    }));
+    const scan = scanNoteLinks(markdown);
+    return {
+      occurrences: scan.occurrences.map((o) => ({
+        ordinal: o.ordinal,
+        targetId: o.targetId,
+        label: o.label,
+        start: o.start,
+        end: o.end,
+      })),
+      malformed: scan.malformed.map((m, ordinal) => ({
+        ordinal,
+        reason: m.reason,
+        label: m.label,
+        start: m.start,
+        end: m.end,
+      })),
+    };
   } catch {
     throw new LinkIndexError("parse-error");
   }
@@ -295,7 +348,7 @@ interface CapturedSource {
 }
 
 export type ProcessResult =
-  "indexed" | "stale" | "failed" | "gone" | "stopped" | "busy";
+  "indexed" | "stale" | "failed" | "too-large" | "gone" | "stopped" | "busy";
 
 // Another connection (an older build sharing the file, a backup tool) holds
 // the write lock. Every statement may wait busy_timeout on the event loop,
@@ -339,27 +392,30 @@ export async function indexSource(id: string): Promise<ProcessResult> {
 
   const hash = sha256(source.markdown);
   // null keeps the existing rows: they already describe this exact body.
-  let occurrences: IndexedOccurrence[] | null;
+  let parsed: ParsedLinks | null;
   if (
     source.parser_version === NOTE_LINK_PARSER_VERSION &&
     source.format_version === LINK_INDEX_FORMAT_VERSION &&
     source.indexed_hash === hash
   ) {
-    occurrences = null;
-  } else if (!mayContainNoteLinks(source.markdown)) {
-    occurrences = [];
+    parsed = null;
+  } else if (!mayContainNoteLinkSyntax(source.markdown)) {
+    parsed = { occurrences: [], malformed: [] };
+  } else if (exceedsParseBound(source.markdown)) {
+    return markTooLarge(id, source.generation);
   } else {
     try {
-      occurrences = await parser(source.markdown);
+      parsed = await parser(source.markdown);
     } catch (error) {
       const code = error instanceof LinkIndexError ? error.code : "parse-error";
       if (code === "stopped" || stopping) return "stopped";
+      if (code === "timeout") return markTooLarge(id, source.generation);
       return recordFailure(id, source.generation, code) ? "failed" : "busy";
     }
   }
 
   try {
-    const committed = commit(id, source, hash, occurrences);
+    const committed = commit(id, source, hash, parsed);
     busyDelay = 0;
     return committed ? "indexed" : "stale";
   } catch (error) {
@@ -383,8 +439,10 @@ function commit(
   id: string,
   source: CapturedSource,
   hash: string,
-  occurrences: IndexedOccurrence[] | null,
+  parsed: ParsedLinks | null,
 ): boolean {
+  // Excerpts are rendered before taking the write lock.
+  const rows = parsed && indexRows(source.markdown, parsed);
   const db = getSqlite();
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -400,33 +458,44 @@ function commit(
       db.exec("ROLLBACK");
       return false;
     }
-    if (occurrences) {
+    if (rows) {
       db.prepare("DELETE FROM note_links WHERE source_id = ?").run(id);
+      db.prepare("DELETE FROM note_link_malformed WHERE source_id = ?").run(id);
       const insert = db.prepare(
         `INSERT INTO note_links (source_id, ordinal, target_id, label, start_offset, end_offset,
            context_before, context_text, context_after)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      for (const o of occurrences) {
-        // Excerpts come from the same body as the offsets.
-        const context = occurrenceContext(source.markdown, o.start, o.end);
+      for (const r of rows.links)
         insert.run(
           id,
-          o.ordinal,
-          o.targetId,
-          o.label,
-          o.start,
-          o.end,
-          context?.before ?? null,
-          context?.text ?? null,
-          context?.after ?? null,
+          r.ordinal,
+          r.targetId,
+          r.label,
+          r.start,
+          r.end,
+          ...r.context,
         );
-      }
+      const insertMalformed = db.prepare(
+        `INSERT INTO note_link_malformed (source_id, ordinal, reason, label, start_offset, end_offset,
+           context_before, context_text, context_after)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const r of rows.malformed)
+        insertMalformed.run(
+          id,
+          r.ordinal,
+          r.reason,
+          r.label,
+          r.start,
+          r.end,
+          ...r.context,
+        );
     }
     db.prepare(
       `UPDATE link_index_state SET pending = 0, indexed_version = ?, indexed_hash = ?,
          parser_version = ?, format_version = ?, attempts = 0, retry_at = NULL,
-         last_error = NULL
+         last_error = NULL, too_large_generation = NULL, too_large_versions = NULL
        WHERE source_id = ? AND generation = ?`,
     ).run(
       current.updated_at,
@@ -443,6 +512,101 @@ function commit(
   }
   revision++;
   return true;
+}
+
+type StoredContext = [string | null, string | null, string | null];
+
+// Rows for one parsed body, with excerpts rendered from that same body.
+function indexRows(markdown: string, parsed: ParsedLinks) {
+  const malformedLabels = parsed.malformed.map(malformedLabel);
+  const spans: ExcerptSpan[] = [
+    ...parsed.occurrences.map((o) => ({
+      start: o.start,
+      end: o.end,
+      display: o.label,
+    })),
+    ...parsed.malformed.map((m, i) => ({
+      start: m.start,
+      end: m.end,
+      display: malformedLabels[i],
+    })),
+  ].sort((a, b) => a.start - b.start);
+  const stored = (context: OccurrenceContext | null): StoredContext => [
+    context?.before ?? null,
+    context?.text ?? null,
+    context?.after ?? null,
+  ];
+  return {
+    links: parsed.occurrences.map((o) => ({
+      ...o,
+      context: stored(
+        occurrenceContext(markdown, o.start, o.end, { spans, text: o.label }),
+      ),
+    })),
+    // A malformed range keeps its raw source as the excerpt text: that text
+    // is what needs repair. Neighboring links still render as labels.
+    malformed: parsed.malformed.map((m, i) => ({
+      ...m,
+      label: malformedLabels[i],
+      context: stored(occurrenceContext(markdown, m.start, m.end, { spans })),
+    })),
+  };
+}
+
+// Labels come from the parser, so a destination or title never leaks in.
+// Long ones are capped like excerpt text.
+function malformedLabel(m: IndexedMalformed): string {
+  const label = collapse(m.label);
+  return label.length > 160
+    ? label.slice(0, keepPairs(label, 159)) + "…"
+    : label;
+}
+
+// micromark is superlinear in the inline content of one paragraph. Measured
+// on an M-series Mac: a 0.5 MB paragraph dense with brackets or emphasis
+// takes 1.5-3 s, 1 MB about 13 s, so roughly 2 MB would exceed the parse
+// timeout. Plain text without inline syntax parses quickly at any size, but
+// a single paragraph that large is not worth the risk. Bodies with no
+// paragraph over this bound are parsed; the timeout still applies.
+export const MAX_PARAGRAPH_UNITS = 2_000_000;
+
+/** True when one blank-line-separated block exceeds MAX_PARAGRAPH_UNITS. */
+export function exceedsParseBound(markdown: string): boolean {
+  if (markdown.length <= MAX_PARAGRAPH_UNITS) return false;
+  const blankLine = /\n[ \t]*\r?\n/g;
+  let start = 0;
+  for (let match; (match = blankLine.exec(markdown));) {
+    if (match.index - start > MAX_PARAGRAPH_UNITS) return true;
+    start = match.index + match[0].length;
+  }
+  return markdown.length - start > MAX_PARAGRAPH_UNITS;
+}
+
+// Stops retrying this exact body: it keeps its previous rows and becomes
+// eligible again when a newer write bumps the generation, or on a rebuild.
+function markTooLarge(id: string, generation: number): ProcessResult {
+  try {
+    const changed = getSqlite()
+      .prepare(
+        `UPDATE link_index_state SET too_large_generation = generation, too_large_versions = ?,
+           last_error = 'too-large', retry_at = NULL
+         WHERE source_id = ? AND generation = ? AND pending = 1`,
+      )
+      .run(INDEX_VERSIONS, id, generation).changes;
+    if (changed) {
+      revision++;
+      console.warn(
+        `Links: note ${id} is too large to index; keeping its previous links`,
+      );
+    }
+    return "too-large";
+  } catch (error) {
+    if (isBusyError(error)) {
+      noteBusy();
+      return "busy";
+    }
+    return "failed";
+  }
 }
 
 // Keeps the previous rows readable and delays this source so a malformed or
@@ -488,6 +652,7 @@ function dueSources(limit: number): string[] {
       .prepare(
         `SELECT s.source_id AS id FROM link_index_state s JOIN notes n ON n.id = s.source_id
          WHERE s.pending = 1 AND (s.retry_at IS NULL OR s.retry_at <= ?)
+           AND s.too_large_generation IS NOT s.generation
          ORDER BY s.attempts, n.updated_at DESC LIMIT ?`,
       )
       .all(Date.now(), limit) as unknown as { id: string }[]
@@ -606,6 +771,13 @@ export function recoverLinkIndex(): RecoveryReport {
       Number(
         db
           .prepare(
+            "DELETE FROM note_link_malformed WHERE source_id NOT IN (SELECT id FROM notes)",
+          )
+          .run().changes,
+      ) +
+      Number(
+        db
+          .prepare(
             "DELETE FROM link_index_state WHERE source_id NOT IN (SELECT id FROM notes)",
           )
           .run().changes,
@@ -627,9 +799,26 @@ export function recoverLinkIndex(): RecoveryReport {
         )
         .run(NOTE_LINK_PARSER_VERSION, LINK_INDEX_FORMAT_VERSION).changes,
     );
+    // A body that was too large for an older parser or format gets another
+    // try: the new version may parse it within the limits.
+    const retried = Number(
+      db
+        .prepare(
+          `UPDATE link_index_state SET generation = generation + 1, attempts = 0,
+             retry_at = NULL, last_error = NULL, too_large_generation = NULL,
+             too_large_versions = NULL
+           WHERE pending = 1 AND too_large_generation IS generation
+             AND too_large_versions IS NOT ?`,
+        )
+        .run(INDEX_VERSIONS).changes,
+    );
     db.exec("COMMIT");
-    if (added + outdated + removedOrphans) revision++;
-    return { missingTriggers, enqueued: added + outdated, removedOrphans };
+    if (added + outdated + retried + removedOrphans) revision++;
+    return {
+      missingTriggers,
+      enqueued: added + outdated + retried,
+      removedOrphans,
+    };
   } catch (error) {
     rollback(db);
     throw error;
@@ -718,18 +907,30 @@ export interface LinkIndexStatus {
   /** Set while another connection holds the write lock. */
   pausedUntil: string | null;
   total: number;
+  /** Waiting to be indexed, excluding `tooLarge`. */
   pending: number;
+  /** Pending sources waiting to retry after a failure. */
   failed: number;
+  /** Sources skipped until their markdown changes. */
+  tooLarge: number;
 }
 
 export function getLinkIndexStatus(): LinkIndexStatus {
   const row = getSqlite()
     .prepare(
-      `SELECT COUNT(*) AS total, COALESCE(SUM(pending), 0) AS pending,
-         COALESCE(SUM(pending = 1 AND attempts > 0), 0) AS failed
-       FROM link_index_state s JOIN notes n ON n.id = s.source_id`,
+      `SELECT COUNT(*) AS total,
+         COALESCE(SUM(pending = 1 AND too_large IS 0), 0) AS pending,
+         COALESCE(SUM(pending = 1 AND too_large IS 0 AND attempts > 0), 0) AS failed,
+         COALESCE(SUM(pending = 1 AND too_large IS 1), 0) AS tooLarge
+       FROM (SELECT s.*, s.too_large_generation IS s.generation AS too_large
+             FROM link_index_state s JOIN notes n ON n.id = s.source_id)`,
     )
-    .get() as { total: number; pending: number; failed: number };
+    .get() as {
+    total: number;
+    pending: number;
+    failed: number;
+    tooLarge: number;
+  };
   return {
     parserVersion: NOTE_LINK_PARSER_VERSION,
     formatVersion: LINK_INDEX_FORMAT_VERSION,
@@ -740,12 +941,17 @@ export function getLinkIndexStatus(): LinkIndexStatus {
     total: row.total,
     pending: row.pending,
     failed: row.failed,
+    tooLarge: row.tooLarge,
   };
 }
 
 export interface NoteIndexStatus {
-  /** `current`: rows match the saved body. `failed`: waiting to retry. */
-  state: "current" | "pending" | "failed";
+  /**
+   * `current`: rows match the saved body. `failed`: waiting to retry.
+   * `too_large`: this body exceeds the parse limits; previous rows stay and
+   * indexing resumes after the next markdown change or a rebuild.
+   */
+  state: "current" | "pending" | "failed" | "too_large";
   indexedVersion: string | null;
   parserVersion: number | null;
   attempts: number;
@@ -755,6 +961,8 @@ export interface NoteIndexStatus {
 
 interface StateRow {
   pending: number;
+  generation: number;
+  too_large_generation: number | null;
   indexed_version: number | null;
   parser_version: number | null;
   attempts: number;
@@ -775,9 +983,11 @@ function noteStatus(state: StateRow | undefined): NoteIndexStatus {
   return {
     state: !state.pending
       ? "current"
-      : state.attempts > 0
-        ? "failed"
-        : "pending",
+      : state.too_large_generation === state.generation
+        ? "too_large"
+        : state.attempts > 0
+          ? "failed"
+          : "pending",
     indexedVersion: iso(state.indexed_version),
     parserVersion: state.parser_version,
     attempts: state.attempts,
@@ -807,37 +1017,105 @@ const keepPairs = (text: string, end: number) =>
     : end;
 const collapse = (text: string) => text.replace(/\s+/g, " ");
 
+/** A link-shaped range in the body and the text an excerpt shows for it. */
+export interface ExcerptSpan {
+  start: number;
+  end: number;
+  display: string;
+}
+
+// Renders raw[from, to) with every span fully inside replaced by its display
+// text. A span cut by either edge is dropped, so partial link syntax and raw
+// note IDs never reach an excerpt. `spans` is sorted and non-overlapping.
+function renderWindow(
+  markdown: string,
+  from: number,
+  to: number,
+  spans: readonly ExcerptSpan[],
+): string {
+  // First span that ends after `from`.
+  let lo = 0;
+  let hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].end <= from) lo = mid + 1;
+    else hi = mid;
+  }
+  let out = "";
+  let pos = from;
+  for (let i = lo; i < spans.length && spans[i].start < to; i++) {
+    const span = spans[i];
+    if (span.start > pos) out += markdown.slice(pos, span.start);
+    if (span.start >= from && span.end <= to) out += span.display;
+    pos = Math.max(pos, Math.min(span.end, to));
+  }
+  if (pos < to) out += markdown.slice(pos, to);
+  return collapse(out);
+}
+
 /**
  * A short excerpt around one occurrence, limited to its line. Null when the
- * offsets don't fit the body. Work is bounded by the radius, even inside a
- * giant paragraph, and the token text is capped for long labels.
+ * offsets don't fit the body. Work is bounded by the lookaround, even inside
+ * a giant paragraph. Other link-shaped `spans` in the window render as their
+ * display text. `text` replaces the occurrence's raw source, for example
+ * with its label. Both are capped without splitting a character.
  */
 export function occurrenceContext(
   markdown: string,
   start: number,
   end: number,
+  options: { spans?: readonly ExcerptSpan[]; text?: string } = {},
 ): OccurrenceContext | null {
   if (start < 0 || end < start || end > markdown.length) return null;
-  let from = Math.max(0, start - CONTEXT_RADIUS);
+  const spans = options.spans ?? [];
+  // Render a bounded stretch of the line on each side, then keep about
+  // CONTEXT_RADIUS displayed characters, so a neighbor's long destination
+  // does not crowd out its label.
+  let from = Math.max(0, start - CONTEXT_LOOKAROUND);
   const newlineBefore = markdown.slice(from, start).lastIndexOf("\n");
-  const atLineStart = newlineBefore >= 0;
-  if (atLineStart) from += newlineBefore + 1;
-  let to = Math.min(markdown.length, end + CONTEXT_RADIUS);
-  const newlineAfter = markdown.slice(end, to).indexOf("\n");
-  const atLineEnd = newlineAfter >= 0 || to === markdown.length;
-  if (newlineAfter >= 0) to = end + newlineAfter;
+  if (newlineBefore >= 0) from += newlineBefore + 1;
   if (from > 0 && isLowSurrogate(markdown.charCodeAt(from))) from--;
+  let to = Math.min(markdown.length, end + CONTEXT_LOOKAROUND);
+  const newlineAfter = markdown.slice(end, to).indexOf("\n");
+  if (newlineAfter >= 0) to = end + newlineAfter;
   if (to < markdown.length && isLowSurrogate(markdown.charCodeAt(to))) to++;
-  let text = collapse(
-    markdown.slice(start, keepPairs(markdown, Math.min(end, start + 400))),
-  );
+
+  let before = renderWindow(markdown, from, start, spans).trimStart();
+  let clippedBefore = from > 0 && newlineBefore < 0;
+  if (before.length > CONTEXT_RADIUS) {
+    let cut = before.length - CONTEXT_RADIUS;
+    // Start at a word boundary when one is near.
+    const space = before.indexOf(" ", cut);
+    if (before[cut - 1] !== " " && space >= 0 && space - cut <= 16)
+      cut = space + 1;
+    if (isLowSurrogate(before.charCodeAt(cut))) cut++;
+    before = before.slice(cut).trimStart();
+    clippedBefore = true;
+  }
+  let after = renderWindow(markdown, end, to, spans).trimEnd();
+  let clippedAfter = to < markdown.length && newlineAfter < 0;
+  if (after.length > CONTEXT_RADIUS) {
+    let cut = CONTEXT_RADIUS;
+    // End at a word boundary when one is near.
+    const space = after.lastIndexOf(" ", cut);
+    if (after[cut] !== " " && space > 0 && cut - space <= 16) cut = space;
+    after = after.slice(0, keepPairs(after, cut)).trimEnd();
+    clippedAfter = true;
+  }
+  let text =
+    options.text !== undefined
+      ? collapse(options.text)
+      : collapse(
+          markdown.slice(
+            start,
+            keepPairs(markdown, Math.min(end, start + 400)),
+          ),
+        );
   if (text.length > 160) text = text.slice(0, keepPairs(text, 159)) + "…";
   return {
-    before:
-      (from > 0 && !atLineStart ? "…" : "") +
-      collapse(markdown.slice(from, start)).trimStart(),
+    before: (clippedBefore ? "…" : "") + before,
     text,
-    after: collapse(markdown.slice(end, to)).trimEnd() + (atLineEnd ? "" : "…"),
+    after: after + (clippedAfter ? "…" : ""),
   };
 }
 
@@ -1062,6 +1340,7 @@ export const UNRESOLVED_STATES = [
   "unbound",
   "missing",
   "trashed",
+  "malformed",
 ] as const;
 export type UnresolvedState = (typeof UNRESOLVED_STATES)[number];
 export type UnresolvedReason = Exclude<UnresolvedState, "all">;
@@ -1078,14 +1357,18 @@ export interface UnresolvedGroup {
     stale: boolean;
   };
   count: number;
+  /** In document order. */
   occurrences: {
+    /** Position among the source's occurrences, or among its malformed ranges. */
     ordinal: number;
-    kind: "bound" | "unbound";
+    kind: "bound" | "unbound" | "malformed";
     label: string;
     start: number;
     end: number;
     targetId: string | null;
     reason: UnresolvedReason;
+    /** Why a `malformed` range does not bind, otherwise null. */
+    malformedReason: MalformedNoteLinkReason | null;
     context: OccurrenceContext | null;
   }[];
 }
@@ -1100,18 +1383,26 @@ export interface UnresolvedPage {
   index: LinkIndexStatus;
 }
 
-// Unbound references plus bound references whose target is absent (purged,
-// pending purge or not yet synced) or in Trash, from active sources only.
+// Unbound references, bound references whose target is absent (purged,
+// pending purge or not yet synced) or in Trash, and malformed internal
+// destinations, from active sources only.
 const UNRESOLVED_CTE = `
 WITH flagged AS (
   SELECT l.source_id, l.ordinal, l.target_id, l.label, l.start_offset, l.end_offset,
     l.context_before, l.context_text, l.context_after, s.title AS source_title, s.updated_at AS source_updated,
     CASE WHEN l.target_id IS NULL THEN 'unbound'
          WHEN t.id IS NULL OR t.purge_pending = 1 THEN 'missing'
-         WHEN t.deleted = 1 THEN 'trashed' END AS reason
+         WHEN t.deleted = 1 THEN 'trashed' END AS reason,
+    NULL AS malformed_reason
   FROM note_links l
   JOIN notes s ON s.id = l.source_id AND s.deleted = 0 AND s.purge_pending = 0
   LEFT JOIN notes t ON t.id = l.target_id
+  UNION ALL
+  SELECT m.source_id, m.ordinal, NULL, m.label, m.start_offset, m.end_offset,
+    m.context_before, m.context_text, m.context_after, s.title, s.updated_at,
+    'malformed', m.reason
+  FROM note_link_malformed m
+  JOIN notes s ON s.id = m.source_id AND s.deleted = 0 AND s.purge_pending = 0
 ), matching AS (
   SELECT * FROM flagged WHERE reason IS NOT NULL AND (? = 'all' OR reason = ?)
 )`;
@@ -1141,21 +1432,22 @@ export function listUnresolved(
     count: number;
   }[];
   // One pass for the whole page rather than one per source.
-  const bySource = new Map<
-    string,
-    (LinkRow & { reason: UnresolvedReason })[]
-  >();
+  type UnresolvedRow = LinkRow & {
+    reason: UnresolvedReason;
+    malformed_reason: MalformedNoteLinkReason | null;
+  };
+  const bySource = new Map<string, UnresolvedRow[]>();
   if (sources.length) {
     const rows = db
       .prepare(
         `${UNRESOLVED_CTE} SELECT * FROM matching
-         WHERE source_id IN (SELECT value FROM json_each(?)) ORDER BY source_id, ordinal`,
+         WHERE source_id IN (SELECT value FROM json_each(?)) ORDER BY source_id, start_offset`,
       )
       .all(
         state,
         state,
         JSON.stringify(sources.map((s) => s.source_id)),
-      ) as unknown as (LinkRow & { reason: UnresolvedReason })[];
+      ) as unknown as UnresolvedRow[];
     for (const row of rows) {
       const list = bySource.get(row.source_id) ?? [];
       list.push(row);
@@ -1182,12 +1474,18 @@ export function listUnresolved(
       count: source.count,
       occurrences: rows.map((row) => ({
         ordinal: row.ordinal,
-        kind: row.target_id ? "bound" : "unbound",
+        kind:
+          row.reason === "malformed"
+            ? "malformed"
+            : row.target_id
+              ? "bound"
+              : "unbound",
         label: row.label,
         start: row.start_offset,
         end: row.end_offset,
         targetId: row.target_id,
         reason: row.reason,
+        malformedReason: row.malformed_reason,
         context: storedContext(row),
       })),
     };
