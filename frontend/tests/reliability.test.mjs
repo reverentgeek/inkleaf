@@ -261,9 +261,12 @@ test("fast typing, cursor, find and undo survive save acknowledgements", async (
   assert.ok(await page.locator(".cm-search").isVisible());
   await page.keyboard.press("Escape");
   await editor.focus();
+  // Adjacent typing may still be grouped for undo after a fast autosave.
+  // Move one character from the retained cursor to start a distinct edit.
+  await editor.press("ArrowRight");
   await page.keyboard.type("!");
   await page.getByText("Saved locally", { exact: true }).waitFor();
-  assert.equal(await editor.innerText(), "I" + burst + "!nitial body");
+  assert.equal(await editor.innerText(), "I" + burst + "n!itial body");
   await editor.press(mod + "+z");
   assert.equal(await editor.innerText(), expected);
   await page.getByText("Saved locally", { exact: true }).waitFor();
