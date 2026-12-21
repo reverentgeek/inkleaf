@@ -19,7 +19,7 @@ async function eventually(
 }
 
 test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
-  await withAtlas(async (notes, uri, name) => {
+  await withAtlas(async (notes, uri, name, db) => {
     Object.assign(process.env, {
       MONGODB_URI: uri,
       MONGODB_DB: name,
@@ -166,9 +166,9 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
       };
       await eventually("Atlas search indexes", indexesReady);
       await t.test("upgrade an embedding-only index in place", async () => {
-        await ensureVectorIndex(notes);
+        await ensureVectorIndex(notes, db);
         await eventually("updated vector index", () => indexesReady(true));
-        await ensureVectorIndex(notes);
+        await ensureVectorIndex(notes, db);
       });
 
       await syncNow();

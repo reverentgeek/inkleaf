@@ -1,5 +1,5 @@
 import test from "node:test";
-import type { Collection } from "mongodb";
+import type { Collection, Db } from "mongodb";
 import assert from "node:assert/strict";
 import {
   ensureVectorIndex,
@@ -37,14 +37,17 @@ function fakeCollection(definition?: Record<string, unknown>) {
     updateSearchIndex: async (name: string, definition: unknown) =>
       calls.push({ name, definition }),
   } as unknown as Collection;
-  return { collection, calls };
+  const db = {
+    command: async (cmd: unknown) => calls.push(cmd),
+  } as unknown as Db;
+  return { collection, calls, db };
 }
 
 const vector = vectorIndexDefinition().fields[0];
 
 test("creates a missing vector index with fields for filtered retrieval", async () => {
-  const { collection, calls } = fakeCollection();
-  await ensureVectorIndex(collection);
+  const { collection, calls, db } = fakeCollection();
+  await ensureVectorIndex(collection, db);
   assert.deepEqual(calls, [
     {
       name: VECTOR_INDEX,
@@ -70,8 +73,8 @@ test("upgrades in place preserving existing options, filters and field order", a
     ],
     storedSource: { exclude: ["secret"] },
   };
-  const { collection, calls } = fakeCollection(original);
-  await ensureVectorIndex(collection);
+  const { collection, calls, db } = fakeCollection(original);
+  await ensureVectorIndex(collection, db);
   assert.deepEqual(calls, [
     {
       name: VECTOR_INDEX,
@@ -88,23 +91,23 @@ test("upgrades in place preserving existing options, filters and field order", a
 });
 
 test("does not update a current index", async () => {
-  const { collection, calls } = fakeCollection(vectorIndexDefinition());
-  await ensureVectorIndex(collection);
+  const { collection, calls, db } = fakeCollection(vectorIndexDefinition());
+  await ensureVectorIndex(collection, db);
   assert.equal(calls.length, 0);
 });
 
 test("rejects a dimension mismatch without changing the index", async () => {
-  const { collection, calls } = fakeCollection({
+  const { collection, calls, db } = fakeCollection({
     fields: [{ ...vector, numDimensions: Number(vector.numDimensions) + 1 }],
   });
-  await assert.rejects(ensureVectorIndex(collection), /pnpm reembed/);
+  await assert.rejects(ensureVectorIndex(collection, db), /pnpm reembed/);
   assert.equal(calls.length, 0);
 });
 
 test("leaves incompatible index definitions intact", async () => {
   for (const fields of [[], [vector, { path: "tags", type: "vector" }]]) {
-    const { collection, calls } = fakeCollection({ fields });
-    await assert.rejects(ensureVectorIndex(collection), /incompatible/);
+    const { collection, calls, db } = fakeCollection({ fields });
+    await assert.rejects(ensureVectorIndex(collection, db), /incompatible/);
     assert.equal(calls.length, 0);
   }
 });

@@ -43,6 +43,10 @@ async function openNote(t, name, pageOptions) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(async () => {
+    // A background poll can still be fulfilling a fetched response when
+    // the assertion completes. Closing its context first disposes that body.
+    // A failed test can also leave a deliberately held route unresolved.
+    await page.unrouteAll({ behavior: t.passed ? "wait" : "ignoreErrors" });
     await page.close();
     assert.deepEqual(errors, []);
   });
