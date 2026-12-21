@@ -1,6 +1,6 @@
 {
   "productName": "Inkleaf",
-  "version": "1.6.3",
+  "version": "1.7.0",
   "identifier": "com.inkleaf.app",
   "build": {
     "beforeDevCommand": "pnpm dev",

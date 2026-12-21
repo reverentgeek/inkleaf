@@ -5,7 +5,7 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 | Version | Status | User outcome | Depends on |
 | --- | --- | --- | --- |
 | [1.6.3](#163-reliable-edits-and-sync) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.6.3) | Recover interrupted edits and trust local save status | 1.6.2 |
-| [1.7.0](#170-revision-history) | In development | Compare and recover saved versions across devices | Reliable version checks in 1.6.3 |
+| [1.7.0](#170-revision-history) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.7.0) | Compare and recover saved versions across devices | Reliable version checks in 1.6.3 |
 | [1.8.0](#180-explain-search-results) | Planned | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
 | [1.9.0](#190-linked-notes-and-library-export) | Planned | Connect notes and move a library safely | History and stable note IDs |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
@@ -39,7 +39,13 @@ Run `pnpm test:release` on macOS with Docker running. Local and CI checks use fr
 2. Sync snapshots to a separate MongoDB `note_revisions` collection. Replicate the latest 50 versions per note to each device. Keep snapshots out of search and embedding jobs. Preserve history in Trash and remove it on permanent deletion.
 3. Show saved versions and timestamps in **History**. Compare Markdown side by side. Restore as a new note by default. Require confirmation and an unchanged version for replacement. See [storage and recovery](save-note.md#revision-history).
 
-**Release when** a pre-upgrade library migrates twice without duplication, recovery works offline, competing edits and stale restores preserve both texts, a fresh device can retrieve history through Atlas Local, retention converges and permanent deletion removes history everywhere. Run the full release checks and review the release notes before tagging.
+**Release checks**
+
+- [x] Open a 1.6.3 library twice without duplicating notes or revisions. Verify offline comparison, copy restoration and guarded replacement, including stale edits and pending drafts.
+- [x] Recover a displaced edit on a fresh device through Atlas Local. Verify a 50-snapshot backlog drains in small batches and a permanent purge removes history across devices.
+- [x] Verify that a rejected history transaction leaves the note synced and its snapshots queued for retry. Simulate missing index permissions and standalone MongoDB.
+
+**Upgrade and rollback.** Follow the [1.7.0 release notes](../CHANGELOG.md#upgrading-from-163) and keep the pre-upgrade backup. Before downgrading, export any earlier versions you need as separate Markdown files. Version 1.6.3 cannot display or sync history. Restoring a backup replaces local changes since the backup and cannot reverse a remote purge.
 
 ## 1.8.0 Explain search results
 

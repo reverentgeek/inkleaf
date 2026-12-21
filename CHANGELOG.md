@@ -1,5 +1,20 @@
 # Inkleaf release notes
 
+## 1.7.0 · Revision history
+
+Open **History** above the editor to compare an earlier version of a note with the last saved version. You can do this offline while the local Express server is running.
+
+- **Restore as copy** creates a separate note. **Replace current note** asks for confirmation and preserves the displaced version. A pending draft or a newer edit blocks replacement.
+- Inkleaf keeps up to 50 snapshots per note, including the title, Markdown, tags and notebook. Ordinary autosaves share a five-minute editing interval. Snapshots stay out of search results and embedding jobs.
+- Atlas sync uploads recent snapshots first in batches of two. A fresh device connected to the same database can recover synced versions. When two devices save different edits at the same timestamp, the editor refreshes its version without treating the timestamp change as a conflicting edit.
+- Moving a note to Trash keeps its history. Permanent deletion and forced reseeding remove the affected notes and their revisions. Keep a separate backup.
+
+### Upgrading from 1.6.3
+
+Stop the backend and back up the SQLite database and any WAL files. Update all devices and run `pnpm install --frozen-lockfile`. SQLite migrates automatically. History starts with changes made after upgrading. No reseeding, re-embedding or Search index rebuild is required.
+
+Cross-device history uploads require MongoDB transactions and read/write access to `note_revisions` in the configured database. If history uploads fail, note content can still sync and snapshots remain queued locally. An offline device can only recover versions it has already stored. See [revision history and storage](docs/save-note.md#revision-history) for details.
+
 ## 1.6.3 · Reliability release
 
 ### Editing and recovery
