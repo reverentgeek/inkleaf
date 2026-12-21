@@ -264,68 +264,70 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
           assert.deepEqual(answer.results[0].matchedBy, ["vector"]);
         },
       );
-      await eventually("vector-only and keyword hits", async () => {
-        const hits = await searchNotes("amber", [tag]);
-        if (hits.length < 2) return false;
-        assert.deepEqual(hits.map((hit) => hit.title).sort(), [
-          "Keyword",
-          "Vector",
-        ]);
-        const keyword = hits.find((hit) => hit.title === "Keyword")!;
-        const vector = hits.find((hit) => hit.title === "Vector")!;
-        assert.deepEqual(vector.matchedBy, ["vector"]);
-        assert.ok(vector.highlights.length);
-        assert.ok(keyword.matchedBy?.includes("text"));
-        assert.ok(
-          keyword.highlights.some((h) => h.texts.some((s) => s.type === "hit")),
-        );
-        return true;
-      });
+      await t.test(
+        "tag-only vector retrieval includes active notes with no deletedAt",
+        async () => {
+          // The index has already reached READY. Exercise the hybrid service
+          // directly so a rejected filter surfaces its MongoDB error in CI.
+          const { hybridSearch } =
+            await import("../../src/services/hybrid-search.service.js");
+          const hits = await hybridSearch("amber", [tag]);
+          assert.ok(hits);
+          assert.deepEqual(hits.map((hit) => hit.title).sort(), [
+            "Keyword",
+            "Vector",
+          ]);
+          const keyword = hits.find((hit) => hit.title === "Keyword")!;
+          const vector = hits.find((hit) => hit.title === "Vector")!;
+          assert.deepEqual(vector.matchedBy, ["vector"]);
+          assert.ok(vector.highlights.length);
+          assert.ok(keyword.matchedBy?.includes("text"));
+          assert.ok(
+            keyword.highlights.some((h) =>
+              h.texts.some((s) => s.type === "hit"),
+            ),
+          );
+        },
+      );
 
       await t.test(
         "explain keyword-only, semantic-only and overlapping ranks with the same date filter",
         async () => {
-          await eventually("all three hybrid demo hits", async () => {
-            const answer = await searchWithContext(
-              "grafting",
-              ["garden.a"],
-              dates,
-            );
-            if (answer.results.length < 3) return false;
-            assert.equal(answer.fallback, undefined);
-            const hits = answer.results;
-            assert.equal(hits.length, 3);
-            assert.deepEqual(
-              hits.find((r) => r.title === "Orchard glossary")?.matchedBy,
-              ["text"],
-            );
-            assert.deepEqual(
-              hits.find((r) => r.title === "Orchard journal")?.matchedBy,
-              ["vector"],
-            );
-            assert.deepEqual(
-              hits.find((r) => r.title === "Orchard tools")?.matchedBy,
-              ["text", "vector"],
-            );
-            for (const hit of hits) {
-              assert.equal(hit.explanation?.engine, "hybrid");
-              const parts = hit.explanation?.contributions;
-              assert.ok(
-                parts?.length && parts.length === hit.matchedBy?.length,
-              );
-              for (const part of parts) {
-                assert.equal(part.weight, part.pipeline === "text" ? 0.4 : 0.6);
-                assert.equal(part.contribution, part.weight / (part.rank + 60));
-              }
-              assert.ok(
-                Math.abs(
-                  parts.reduce((sum, p) => sum + p.contribution, 0) - hit.score,
-                ) < 1e-9,
-              );
-              assert.ok(!("scoreDetails" in hit));
+          const answer = await searchWithContext(
+            "grafting",
+            ["garden.a"],
+            dates,
+          );
+          assert.equal(answer.fallback, undefined);
+          const hits = answer.results;
+          assert.equal(hits.length, 3);
+          assert.deepEqual(
+            hits.find((r) => r.title === "Orchard glossary")?.matchedBy,
+            ["text"],
+          );
+          assert.deepEqual(
+            hits.find((r) => r.title === "Orchard journal")?.matchedBy,
+            ["vector"],
+          );
+          assert.deepEqual(
+            hits.find((r) => r.title === "Orchard tools")?.matchedBy,
+            ["text", "vector"],
+          );
+          for (const hit of hits) {
+            assert.equal(hit.explanation?.engine, "hybrid");
+            const parts = hit.explanation?.contributions;
+            assert.ok(parts?.length && parts.length === hit.matchedBy?.length);
+            for (const part of parts) {
+              assert.equal(part.weight, part.pipeline === "text" ? 0.4 : 0.6);
+              assert.equal(part.contribution, part.weight / (part.rank + 60));
             }
-            return true;
-          });
+            assert.ok(
+              Math.abs(
+                parts.reduce((sum, p) => sum + p.contribution, 0) - hit.score,
+              ) < 1e-9,
+            );
+            assert.ok(!("scoreDetails" in hit));
+          }
           unavailable = true;
           const degraded = await searchWithContext(
             "grafting",

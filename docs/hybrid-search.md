@@ -148,6 +148,7 @@ Returning `null` rather than `[]` is deliberate. It's the signal that says "no e
               index: "notes_vector_index",
               path: "embedding",
               queryVector: embedding,
+              filter,
               numCandidates: CANDIDATES * 5,
               limit: CANDIDATES,
             },
@@ -184,7 +185,11 @@ A few things the constants are doing:
 | `$match: activeNoteFilter(tags, dates)` | Apply trash, tag and date filters in **both** sub-pipelines                            |
 | `scoreDetails: true`        | Per-pipeline ranks for badges and explanations                                                         |
 
-The vector pipeline applies tag, date and trash filters **after** retrieving up to 40 candidates. A narrow filter can leave fewer semantic matches even if qualifying notes exist outside those 40. The text pipeline filters before its limit.
+Inkleaf applies the date, tag and trash criteria **before** choosing up to 40 vector matches. This keeps closer notes outside the requested range from using up the candidate list. The text pipeline also filters before its limit. Both pipelines recheck the stored note with `$match` so an outdated index entry cannot bring back a trashed note.
+
+[MongoDB vector prefilters](https://www.mongodb.com/docs/vector-search/query/aggregation-stages/vector-search-stage/#mongodb-vector-search-filtering) support exact membership tests. To include descendants, [vectorNoteFilter](../backend/src/services/search-filter.ts) looks up distinct tags on matching Atlas notes and keeps only paths matching the requested tags. A note tagged both `garden/spring` and `other` must never expand a search for `garden` to include all notes tagged `other`. This lookup runs only for searches with a tag filter.
+
+For an existing library, [upgrade the vector index](../README.md#step-3-create-the-indexes) before using this version. The index needs `updatedAt`, `deletedAt` and `tags` as filter fields even if the embedding dimensions are unchanged.
 
 Use **MongoDB 8.0 or later** with both indexes for hybrid search. Inkleaf returns the top 20 fused results without exposing pagination. MongoDB permits `$limit` and `$skip` within input pipelines, as described in the [`$rankFusion` reference](https://www.mongodb.com/docs/manual/reference/operator/aggregation/rankfusion/).
 
@@ -299,6 +304,8 @@ GET /api/search?q=grafting&tags=garden.a&modifiedFrom=2025-04-01T00:00:00.000Z&m
 | Orchard journal | Semantic only | Matches the vector and contains no matching term |
 | Orchard tools | Both | Contains “grafting” and has a matching vector |
 | Orchard excluded | Absent | Modified exactly at the exclusive upper bound |
+
+The fixture also inserts 45 closer vectors in each of three groups that fail the date, trash or tag constraint. A date-only search for `grafting` on March 31, 2025 UTC must find **Earlier journal** by vector alone, even though an unfiltered lookup of the 40 nearest vectors misses it. The test starts with an embedding-only index, upgrades it in place and verifies all three filter fields survive a later dimension change.
 
 The fixture checks the sum for each hybrid hit. With the provider disabled or returning HTTP 503, only the glossary and tools appear. Title autocomplete for `Orch` with the same filters returns the three in-range notes.
 

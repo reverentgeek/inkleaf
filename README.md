@@ -155,7 +155,9 @@ One thing that trips up most people, me included: make sure your current IP addr
 pnpm create-indexes
 ```
 
-This creates both the Atlas Search index and the Vector Search index. They take one to five minutes to build, so check the Atlas UI if search comes back suspiciously empty at first.
+This creates missing Atlas Search and Vector Search indexes. Wait for both indexes to show **Ready** in Atlas before using hybrid search.
+
+**Upgrading to 1.8.0** — Run the same command on your existing library. It adds `updatedAt`, `deletedAt` and `tags` to `notes_vector_index` in place so filters apply before vector ranking. Atlas rebuilds the index in the background. Existing embeddings stay intact. You can skip the sample seed step when upgrading.
 
 ### Step 4: Seed some sample data
 

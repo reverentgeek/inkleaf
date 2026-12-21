@@ -50,7 +50,7 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 ## Search
 
 - `GET /api/search` returns one ranked `SearchResult` shape. `search.service.ts` falls back from hybrid retrieval to Atlas text search to SQLite FTS5. Keep engine selection server-side. `GET /api/search/autocomplete` suggests titles. `GET /api/semantic/related/:noteId` provides online-only note similarity and returns 503 with code `OFFLINE` when disconnected.
-- Exclude trash everywhere. Apply `activeNoteFilter(tags, dates)` to text, vector, highlight and autocomplete pipelines. Match literal hierarchical tags and inclusive start, exclusive end instants consistently with SQLite. Filter FTS by `deleted=0` and quote each escaped token before `MATCH` to handle punctuation.
+- Exclude trash everywhere. Apply `activeNoteFilter(tags, dates)` to text, vector, highlight and autocomplete pipelines. Use `vectorNoteFilter` in `$vectorSearch.filter` before the candidate limit. Resolve descendants to literal tag values for vector search and retain the following `$match` to guard against stale indexed data. Match SQLite’s inclusive start and exclusive end instants. Filter FTS by `deleted=0` and quote each escaped token before `MATCH` to handle punctuation.
 - Hybrid retrieval requires MongoDB 8.0+. Keep 40 candidates per retriever for overlap and 20 final results. Inkleaf has no pagination. Fusion inputs select and order documents, including a text `$limit`. Keep `$project` outside the fusion inputs.
 - Read the fused score from `$meta: "score"`. Reciprocal rank fusion sums `weight / (rank + 60)`. Map positive ranks in `scoreDetails` to `matchedBy` badges. Only expose contributions that sum to the fused score within tolerance. A missing vector index can produce text-only hits without throwing. Use fixed `X-Inkleaf-Search-Fallback` codes even for empty results. Keep raw errors and driver details out of responses.
 - Fusion loses `searchHighlights`. Run a second highlighted `$search` in parallel and join on `_id`. For vector-only hits, use `buildHighlight` or `buildExcerpt` in `snippet.ts`. Escape user input in regexes. See [hybrid search](docs/hybrid-search.md).
@@ -61,7 +61,7 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 Verify the target `MONGODB_URI` and `MONGODB_DB` (default `inkleaf`) before running maintenance scripts. Use a disposable database for tests.
 
 - **Destructive** — `pnpm seed` replaces the target notes and their associated revisions with 17 sample notes. It refuses a populated collection unless `--force` or `SEED_FORCE=1` is set. It generates embeddings when the configured provider's key is present.
-- `pnpm create-indexes` creates the collection if needed and ensures the text and vector indexes. Share definitions in `backend/src/db/search-indexes.ts`.
+- `pnpm create-indexes` creates the collection if needed and ensures the text and vector indexes. Share definitions in `backend/src/db/search-indexes.ts`. Upgrade missing vector filter fields in place while preserving existing options and dimensions.
 - `backend/src/services/embeddings.ts` uses Voyage by default (`voyage-4-lite`, 1024 dimensions) or the OpenAI SDK (`text-embedding-3-small`, 1536 dimensions). Voyage uses a bearer key at `https://ai.mongodb.com/v1/embeddings`. Pass `"query"` for search queries and `"document"` for note content. OpenAI ignores the input type.
 
 ### Switching providers
