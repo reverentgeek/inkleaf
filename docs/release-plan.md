@@ -65,6 +65,8 @@ See the [Atlas Local demo queries](hybrid-search.md#search-demo) and the [SQLite
 
 ## 1.9.0 Linked notes and library export
 
+Follow the [detailed 1.9.0 implementation plan](implementation-plan-1.9.0.md) for milestones, link and archive formats, duplicate handling, test fixtures and rollback.
+
 1. Parse wiki links outside code spans and fences. Index outgoing and incoming links locally by stable ID. Offer a picker for duplicate titles and a list of unresolved links. Rebuild the index after imports and sync.
 2. Add favorites and an optional split Markdown preview. Persist these preferences locally. Check narrow windows and large documents.
 3. Extend the Markdown serializer with a versioned library manifest, collision-safe filenames and ID mapping. Preview imports and duplicates before any writes. Preserve links and tags on restore and make inclusion of trash explicit.

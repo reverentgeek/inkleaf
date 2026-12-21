@@ -2,6 +2,10 @@
 
 The [release notes](../CHANGELOG.md) cover changes and upgrade guidance. The [release plan](release-plan.md) separates current implementation from later proposals.
 
+## Next release
+
+The [1.9.0 implementation plan](implementation-plan-1.9.0.md) covers stable note links, offline backlinks, favorites, split preview and portable library export and import. It includes the proposed data formats, implementation order and release tests.
+
 ## How the app works today
 
 Accurate descriptions of code that actually exists:
