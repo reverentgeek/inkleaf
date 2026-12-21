@@ -8,12 +8,36 @@ fn open_external(url: String) -> Result<(), String> {
     open::that(&url).map_err(|e| e.to_string())
 }
 
+// The desktop test replaces the native save dialog. This grants the chosen
+// path exactly as the dialog plugin does after a real selection, so the test
+// exercises the production capability.
+#[cfg(all(feature = "desktop-test", not(debug_assertions)))]
+compile_error!("the desktop-test feature must never be built in release mode");
+
+#[cfg(feature = "desktop-test")]
+#[tauri::command]
+fn desktop_test_allow_file(app: tauri::AppHandle, path: std::path::PathBuf) -> Result<(), String> {
+    use tauri::Manager;
+    use tauri_plugin_fs::FsExt;
+    app.fs_scope().allow_file(&path).map_err(|e| e.to_string())?;
+    app.state::<tauri::scope::Scopes>()
+        .allow_file(&path)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
-        .invoke_handler(tauri::generate_handler![open_external])
+        .plugin(tauri_plugin_fs::init());
+    #[cfg(not(feature = "desktop-test"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![open_external]);
+    #[cfg(feature = "desktop-test")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        open_external,
+        desktop_test_allow_file
+    ]);
+    builder
         .setup(|app| {
             let keyboard_shortcuts = MenuItemBuilder::new("Keyboard Shortcuts")
                 .id("keyboard_shortcuts")
@@ -28,6 +52,10 @@ pub fn run() {
             let export_note = MenuItemBuilder::new("Export as Markdown…")
                 .id("export_note")
                 .accelerator("CmdOrCtrl+S")
+                .build(app)?;
+
+            let export_library = MenuItemBuilder::new("Export Library…")
+                .id("export_library")
                 .build(app)?;
 
             let app_submenu = SubmenuBuilder::new(app, "Inkleaf")
@@ -47,6 +75,8 @@ pub fn run() {
             let file_submenu = SubmenuBuilder::new(app, "File")
                 .item(&import_note)
                 .item(&export_note)
+                .separator()
+                .item(&export_library)
                 .build()?;
 
             let edit_submenu = SubmenuBuilder::new(app, "Edit")
@@ -86,6 +116,8 @@ pub fn run() {
                     let _ = app.emit("menu-import", ());
                 } else if event.id() == export_note.id() {
                     let _ = app.emit("menu-export", ());
+                } else if event.id() == export_library.id() {
+                    let _ = app.emit("menu-export-library", ());
                 }
             });
 

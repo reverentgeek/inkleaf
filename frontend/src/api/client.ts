@@ -1,3 +1,8 @@
+import type {
+  LibraryExportJob,
+  LibraryExportPage,
+} from "@inkleaf/library-archive";
+
 const API_BASE =
   (import.meta.env.VITE_API_URL || "http://localhost:3001") + "/api";
 
@@ -13,6 +18,7 @@ async function response(
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw Object.assign(new Error(err.error || "Request failed"), {
       status: res.status,
+      code: typeof err.code === "string" ? err.code : undefined,
     });
   }
   return res;
@@ -219,6 +225,27 @@ export const api = {
     // note-to-note similarity, which isn't query-driven.
     related: (noteId: string) =>
       request<SemanticResult[]>(`/semantic/related/${noteId}`),
+  },
+
+  // Library archives. The server snapshots saved notes; the webview builds
+  // the ZIP and owns the destination.
+  library: {
+    createExport: (includeTrash: boolean, signal?: AbortSignal) =>
+      request<LibraryExportJob>("/library/exports", {
+        method: "POST",
+        body: JSON.stringify({ includeTrash }),
+        signal,
+      }),
+    exportPage: (id: string, cursor: string, signal?: AbortSignal) =>
+      request<LibraryExportPage>(
+        `/library/exports/${encodeURIComponent(id)}?cursor=${encodeURIComponent(cursor)}`,
+        { signal },
+      ),
+    cancelExport: async (id: string) => {
+      await response(`/library/exports/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    },
   },
 
   sync: {
