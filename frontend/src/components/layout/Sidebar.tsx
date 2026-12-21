@@ -6,6 +6,7 @@ import {
   X,
   Trash2,
   ArrowLeft,
+  Star,
 } from "lucide-react";
 import InkleafLogo from "../InkleafLogo";
 import NoteList from "../notes/NoteList";
@@ -32,6 +33,10 @@ interface SidebarProps {
   onToggleTagExpanded: (path: string) => void;
   tagsSectionOpen: boolean;
   onToggleTagsSection: () => void;
+  favoriteIds: string[];
+  onToggleFavorite: (id: string) => void;
+  // Set while a modal drawer covers the page.
+  inert?: boolean;
 }
 
 export default function Sidebar({
@@ -53,16 +58,33 @@ export default function Sidebar({
   onToggleTagExpanded,
   tagsSectionOpen,
   onToggleTagsSection,
+  favoriteIds,
+  onToggleFavorite,
+  inert = false,
 }: SidebarProps) {
   const tagCount = useMemo(
     () => new Set(notes.flatMap((n) => n.tags)).size,
     [notes],
   );
   const [showEmptyConfirm, setShowEmptyConfirm] = useState(false);
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  // Favorites follow the same tag filter and order as the Notes list.
+  // Trashed or purged IDs simply have no active note to show.
+  const favoriteNotes = useMemo(
+    () => filteredNotes.filter((n) => favoriteSet.has(n._id)),
+    [filteredNotes, favoriteSet],
+  );
+  const hasFavorites = useMemo(
+    () => notes.some((n) => favoriteSet.has(n._id)),
+    [notes, favoriteSet],
+  );
 
   if (sidebarView === "trash") {
     return (
-      <aside className="w-68 h-full flex flex-col border-r border-ink-border bg-ink-bg-primary">
+      <aside
+        inert={inert}
+        className="w-68 h-full flex flex-col border-r border-ink-border bg-ink-bg-primary"
+      >
         {/* Header */}
         <div className="flex items-center gap-2 pl-3 pr-2.5 py-2.5 border-b border-ink-border">
           <button
@@ -114,7 +136,10 @@ export default function Sidebar({
   }
 
   return (
-    <aside className="w-68 h-full flex flex-col border-r border-ink-border bg-ink-bg-primary">
+    <aside
+        inert={inert}
+        className="w-68 h-full flex flex-col border-r border-ink-border bg-ink-bg-primary"
+      >
       {/* Header */}
       <div className="flex items-center justify-between pl-4 pr-2.5 py-2.5 border-b border-ink-border">
         <div className="flex items-center gap-2">
@@ -162,6 +187,38 @@ export default function Sidebar({
         )}
       </div>
 
+      {/* Favorites section */}
+      {hasFavorites && (
+        <section aria-label="Favorites" className="border-b border-ink-border">
+          <div className="flex items-center gap-1.5 pl-3 pr-2.5 pt-2 pb-0.5">
+            <Star size={11} className="text-ink-text-faint" aria-hidden />
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-text-faint">
+              Favorites
+            </span>
+            <span className="text-[11px] tabular-nums text-ink-text-faint">
+              {favoriteNotes.length}
+            </span>
+          </div>
+          <div className="max-h-40 overflow-y-auto">
+            {favoriteNotes.length > 0 ? (
+              <NoteList
+                notes={favoriteNotes}
+                activeNoteId={activeNoteId}
+                onSelect={onSelectNote}
+                onDelete={onDeleteNote}
+                favoriteIds={favoriteSet}
+                onToggleFavorite={onToggleFavorite}
+                grouped={false}
+              />
+            ) : (
+              <p className="px-4 py-2 text-xs text-ink-text-faint">
+                No favorites tagged “{activeTag}”.
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Notes section */}
       <div className="flex items-center gap-1.5 pl-3 pr-2.5 pt-2 pb-0.5">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-text-faint">
@@ -189,6 +246,8 @@ export default function Sidebar({
           onSelect={onSelectNote}
           onDelete={onDeleteNote}
           onClearFilter={() => onSelectTag(null)}
+          favoriteIds={favoriteSet}
+          onToggleFavorite={onToggleFavorite}
         />
       </div>
 

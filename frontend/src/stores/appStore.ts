@@ -1,6 +1,13 @@
 import { create } from "zustand";
 import { readDrafts, changeDraft, type Drafts, type NoteDraft } from "../lib/drafts";
 import type { Note, SyncStatus } from "../api/client";
+import {
+  readPreferences,
+  updatePreferences,
+  PREFERENCES_KEY,
+  type Preferences,
+  type ViewMode,
+} from "../lib/preferences";
 
 type Theme = "light" | "dark";
 
@@ -41,8 +48,16 @@ interface AppState {
   setSidebarOpen: (open: boolean) => void;
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: (open: boolean) => void;
-  viewMode: "edit" | "preview";
-  setViewMode: (mode: "edit" | "preview") => void;
+  // Preferred view mode. Layout may show a single pane when a Split
+  // doesn't fit, without changing this preference.
+  viewMode: ViewMode;
+  setViewMode: (mode: ViewMode) => void;
+
+  // Favorites are stable note IDs kept in device-local preferences.
+  favoriteIds: string[];
+  toggleFavorite: (id: string) => void;
+  // Call only after the backend confirmed a permanent deletion.
+  forgetFavorites: (ids: string[]) => void;
 
   // Tag navigation
   activeTag: string | null;
@@ -73,6 +88,35 @@ function savePreference(key: string, value: string | null) {
     };
   }
 }
+
+// Favorites and view mode share one versioned record. Each change is
+// applied to the latest stored copy, so other windows' edits survive. A
+// failed write keeps the session value and warns, without displacing an
+// actionable toast such as Undo.
+function changePreferences(
+  s: AppState,
+  change: (current: Preferences) => Preferences,
+) {
+  const { preferences, result } = updatePreferences(
+    { favorites: s.favoriteIds, viewMode: s.viewMode },
+    change,
+  );
+  const message =
+    result === "failed"
+      ? "Couldn’t remember favorites or view mode. They’ll reset when you reload."
+      : result === "newer"
+        ? "A newer Inkleaf saved these preferences. Changes apply to this window only."
+        : null;
+  return {
+    favoriteIds: preferences.favorites,
+    viewMode: preferences.viewMode,
+    ...(message && !s.toast?.onAction
+      ? { toast: { id: Date.now(), message } }
+      : {}),
+  };
+}
+
+const initialPreferences: Preferences = readPreferences();
 
 export const useAppStore = create<AppState>((set) => ({
   notes: [],
@@ -146,8 +190,38 @@ export const useAppStore = create<AppState>((set) => ({
   commandPaletteOpen: false,
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 
-  viewMode: "edit",
-  setViewMode: (mode) => set({ viewMode: mode }),
+  viewMode: initialPreferences.viewMode,
+  setViewMode: (mode) =>
+    set((s) => {
+      if (s.viewMode === mode) return s;
+      // Keep this window's mode even if another window stored a different one.
+      const next = changePreferences(s, (p) => ({ ...p, viewMode: mode }));
+      return { ...next, viewMode: mode };
+    }),
+
+  favoriteIds: initialPreferences.favorites,
+  toggleFavorite: (id) =>
+    set((s) => {
+      // Toggle relative to what this window shows, then apply that as an
+      // add or remove on the stored list.
+      const add = !s.favoriteIds.includes(id);
+      const next = changePreferences(s, (p) => ({
+        ...p,
+        favorites: add
+          ? [...p.favorites.filter((f) => f !== id), id]
+          : p.favorites.filter((f) => f !== id),
+      }));
+      return { ...next, viewMode: s.viewMode };
+    }),
+  forgetFavorites: (ids) =>
+    set((s) => {
+      const gone = new Set(ids);
+      const next = changePreferences(s, (p) => ({
+        ...p,
+        favorites: p.favorites.filter((id) => !gone.has(id)),
+      }));
+      return { ...next, viewMode: s.viewMode };
+    }),
 
   activeTag: localStorage.getItem("inkleaf-active-tag"),
   setActiveTag: (tag) => set({
@@ -174,3 +248,13 @@ export const useAppStore = create<AppState>((set) => ({
   syncStatus: null,
   setSyncStatus: (status) => set({ syncStatus: status }),
 }));
+
+// Another window changed favorites. Adopt them, but keep this window's
+// view mode so a layout never switches under the user.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== PREFERENCES_KEY && event.key !== null) return;
+    const latest = readPreferences(true);
+    if (latest) useAppStore.setState({ favoriteIds: latest.favorites });
+  });
+}

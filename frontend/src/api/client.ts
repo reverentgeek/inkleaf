@@ -156,7 +156,8 @@ export const api = {
       request<{ success: boolean }>(`/notes/${id}`, { method: "DELETE" }),
     trash: () => request<Note[]>("/notes/trash"),
     emptyTrash: () =>
-      request<{ success: boolean; purged: number }>("/notes/trash", {
+      // `ids` lists exactly the notes this request marked for purge.
+      request<{ success: boolean; purged: number; ids: string[] }>("/notes/trash", {
         method: "DELETE",
       }),
     restore: (id: string) =>
