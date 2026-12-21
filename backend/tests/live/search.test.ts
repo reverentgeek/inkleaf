@@ -43,6 +43,7 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
       VECTOR_INDEX,
       searchIndexDefinition,
       vectorIndexDefinition,
+      ensureVectorIndex,
     } = await import("../../src/db/search-indexes.js");
     assert.equal(config.dbName, name);
     const tag = "parent.a";
@@ -81,7 +82,27 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
         createdAt: dates.from,
         updatedAt: dates.from,
       };
+      // Each disqualifying group alone can exhaust the old unfiltered top 40.
+      const closer = Array.from({ length: 45 }, (_, i) => ({
+        ...demo,
+        title: "Distractor " + i,
+        markdown: "Irrelevant neighbor",
+        embedding: [1, 0, 0],
+      }));
+      const previousDay = new Date("2025-03-31T00:00:00Z");
       const demoIds = await notes.insertMany([
+        ...closer.map((doc) => ({ ...doc, updatedAt: dates.before })),
+        ...closer.map((doc) => ({ ...doc, deletedAt: dates.from })),
+        ...closer.map((doc) => ({ ...doc, tags: ["other"] })),
+        {
+          ...demo,
+          title: "Earlier journal",
+          markdown: "Joining two fruit trees",
+          updatedAt: previousDay,
+          createdAt: previousDay,
+          deletedAt: null,
+          embedding: [0.7, 0.3, 0],
+        },
         { ...demo, title: "Orchard glossary", markdown: "grafting terms" },
         {
           ...demo,
@@ -93,7 +114,9 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
           ...demo,
           title: "Orchard journal",
           markdown: "Joining two fruit trees",
-          embedding: [1, 0, 0],
+          tags: ["garden.a/spring", "other"],
+          deletedAt: null,
+          embedding: [0.7, 0.3, 0],
         },
         {
           ...demo,
@@ -110,21 +133,43 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
       await notes.createSearchIndex({
         name: VECTOR_INDEX,
         type: "vectorSearch",
-        definition: vectorIndexDefinition(),
+        // Upgrade the original embedding-only definition in place.
+        definition: {
+          fields: vectorIndexDefinition().fields.filter(
+            (f) => f.type === "vector",
+          ),
+        },
       });
-      const indexesReady = async () => {
+      const indexesReady = async (requireFilters = false) => {
         const indexes = (await notes.listSearchIndexes().toArray()) as Array<{
           name: string;
           status: string;
           queryable: boolean;
+          latestDefinition?: { fields?: { path: string; type: string }[] };
         }>;
         if (indexes.some((index) => index.status === "FAILED"))
           assert.fail("Atlas index build failed");
-        return [SEARCH_INDEX, VECTOR_INDEX].every((name) =>
-          indexes.some((index) => index.name === name && index.queryable),
+        const vector = indexes.find((index) => index.name === VECTOR_INDEX);
+        if (!vector?.queryable || vector.status !== "READY") return false;
+        if (
+          requireFilters &&
+          !["updatedAt", "deletedAt", "tags"].every((path) =>
+            vector.latestDefinition?.fields?.some(
+              (f) => f.path === path && f.type === "filter",
+            ),
+          )
+        )
+          return false;
+        return indexes.some(
+          (index) => index.name === SEARCH_INDEX && index.queryable,
         );
       };
       await eventually("Atlas search indexes", indexesReady);
+      await t.test("upgrade an embedding-only index in place", async () => {
+        await ensureVectorIndex(notes);
+        await eventually("updated vector index", () => indexesReady(true));
+        await ensureVectorIndex(notes);
+      });
 
       await syncNow();
       assert.ok(
@@ -186,6 +231,37 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
           if (unavailable)
             return new Response("sensitive provider error", { status: 503 });
           return Response.json({ data: [{ embedding: [1, 0, 0] }] });
+        },
+      );
+      await t.test(
+        "a date-only search finds a semantic match beyond the unfiltered top 40",
+        async () => {
+          const nearest = await notes
+            .aggregate([
+              {
+                $vectorSearch: {
+                  index: VECTOR_INDEX,
+                  path: "embedding",
+                  queryVector: [1, 0, 0],
+                  numCandidates: 200,
+                  limit: 40,
+                },
+              },
+              { $project: { title: 1 } },
+            ])
+            .toArray();
+          assert.equal(nearest.length, 40);
+          assert.ok(nearest.every((doc) => doc.title !== "Earlier journal"));
+          const answer = await searchWithContext("grafting", undefined, {
+            from: previousDay,
+            before: dates.from,
+          });
+          assert.equal(answer.fallback, undefined);
+          assert.deepEqual(
+            answer.results.map((r) => r.title),
+            ["Earlier journal"],
+          );
+          assert.deepEqual(answer.results[0].matchedBy, ["vector"]);
         },
       );
       await eventually("vector-only and keyword hits", async () => {
@@ -328,7 +404,9 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
               (note) => note.embedding?.length === 4,
             ),
           );
-          await eventually("rebuilt vector and text indexes", indexesReady);
+          await eventually("rebuilt vector and text indexes", () =>
+            indexesReady(true),
+          );
         },
       );
     } finally {

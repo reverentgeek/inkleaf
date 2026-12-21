@@ -1,10 +1,8 @@
 import { MongoClient } from "mongodb";
 import { config } from "../src/config.js";
 import {
-  SEARCH_INDEX,
-  VECTOR_INDEX,
-  searchIndexDefinition,
-  vectorIndexDefinition,
+  ensureSearchIndex,
+  ensureVectorIndex,
 } from "../src/db/search-indexes.js";
 
 const uri = config.mongodbUri;
@@ -21,7 +19,9 @@ async function main() {
   try {
     await client.connect();
     const db = client.db(dbName);
-    console.log(`Creating search indexes in MongoDB namespace '${dbName}.notes'...`);
+    console.log(
+      `Creating search indexes in MongoDB namespace '${dbName}.notes'...`,
+    );
 
     // Ensure the collection exists (required before creating search indexes)
     const collections = await db.listCollections({ name: "notes" }).toArray();
@@ -30,52 +30,15 @@ async function main() {
       console.log("Created 'notes' collection");
     }
 
-    // Create Atlas Search index
-    console.log(`Creating Atlas Search index '${SEARCH_INDEX}'...`);
-    try {
-      await db.command({
-        createSearchIndexes: "notes",
-        indexes: [{ name: SEARCH_INDEX, definition: searchIndexDefinition }],
-      });
-      console.log(
-        "Atlas Search index created. It may take 1-5 minutes to build.",
-      );
-    } catch (err: any) {
-      if (err.codeName === "IndexAlreadyExists") {
-        console.log("Atlas Search index already exists.");
-      } else {
-        throw err;
-      }
-    }
-
-    // Create Vector Search index
+    const notes = db.collection("notes");
+    await ensureSearchIndex(notes);
     console.log(
-      `Creating Vector Search index '${VECTOR_INDEX}' ` +
+      `Ensuring Vector Search index ` +
         `(${config.embeddingDimensions} dims, provider: ${config.embeddingProvider})...`,
     );
-    try {
-      await db.command({
-        createSearchIndexes: "notes",
-        indexes: [
-          {
-            name: VECTOR_INDEX,
-            type: "vectorSearch",
-            definition: vectorIndexDefinition(),
-          },
-        ],
-      });
-      console.log(
-        "Vector Search index created. It may take 1-5 minutes to build.",
-      );
-    } catch (err: any) {
-      if (err.codeName === "IndexAlreadyExists") {
-        console.log("Vector Search index already exists.");
-      } else {
-        throw err;
-      }
-    }
+    await ensureVectorIndex(notes);
 
-    console.log("\nDone! Indexes are building in the background.");
+    console.log("\nAny index changes build in the background.");
     console.log("Check Atlas UI to verify index status.");
   } finally {
     await client.close();

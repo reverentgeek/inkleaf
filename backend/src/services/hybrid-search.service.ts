@@ -12,7 +12,11 @@
 // which are joined back onto the fused ranking by _id. Documents only the vector
 // retriever found get a synthesized snippet (services/snippet.ts).
 import { explainRanking } from "./ranking.js";
-import { activeNoteFilter, type ModifiedRange } from "./search-filter.js";
+import {
+  activeNoteFilter,
+  vectorNoteFilter,
+  type ModifiedRange,
+} from "./search-filter.js";
 import { getDb } from "../db/connection.js";
 import { config } from "../config.js";
 import { generateEmbedding } from "./embeddings.js";
@@ -78,6 +82,9 @@ export async function hybridSearch(
   const db = getDb();
   const notes = db.collection("notes");
 
+  const filter = await vectorNoteFilter(tags, dates, (active) =>
+    notes.distinct("tags", active),
+  );
   const weights = {
     text: config.hybridTextWeight,
     vector: config.hybridVectorWeight,
@@ -100,10 +107,13 @@ export async function hybridSearch(
                   index: "notes_vector_index",
                   path: "embedding",
                   queryVector: embedding,
+                  // Select the nearest eligible notes before the candidate cap.
+                  filter,
                   numCandidates: CANDIDATES * 5,
                   limit: CANDIDATES,
                 },
               },
+              // Recheck the live rows while Atlas indexes catch up to edits.
               { $match: activeNoteFilter(tags, dates) },
             ],
           },

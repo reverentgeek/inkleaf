@@ -39,10 +39,7 @@ export const searchIndexDefinition = {
         type: "string",
         analyzer: "lucene.standard",
       },
-      tags: [
-        { type: "string", analyzer: "lucene.keyword" },
-        { type: "token" },
-      ],
+      tags: [{ type: "string", analyzer: "lucene.keyword" }, { type: "token" }],
     },
   },
 };
@@ -57,8 +54,81 @@ export function vectorIndexDefinition() {
         numDimensions: config.embeddingDimensions,
         similarity: "cosine",
       },
+      { type: "filter", path: "updatedAt" },
+      { type: "filter", path: "deletedAt" },
+      { type: "filter", path: "tags" },
     ],
   };
+}
+
+// Create or upgrade the vector index in place. Existing non-vector fields are
+// retained; an embedding dimension change belongs to `pnpm reembed`.
+export async function ensureVectorIndex<T extends Document>(
+  collection: Collection<T>,
+): Promise<void> {
+  const indexes = (await collection.listSearchIndexes().toArray()) as {
+    name?: string;
+    definition?: Record<string, unknown>;
+    latestDefinition?: Record<string, unknown>;
+  }[];
+  const existing = indexes.find((index) => index.name === VECTOR_INDEX);
+  const desired = vectorIndexDefinition();
+  if (!existing) {
+    await collection.createSearchIndex({
+      name: VECTOR_INDEX,
+      type: "vectorSearch",
+      definition: desired,
+    });
+    console.log(`Creating Vector Search index '${VECTOR_INDEX}'...`);
+    return;
+  }
+
+  const definition = (existing.latestDefinition ??
+    existing.definition ??
+    {}) as {
+    fields?: Array<Record<string, unknown>>;
+    [key: string]: unknown;
+  };
+  const fields = definition.fields ?? [];
+  const oldVector = fields.find((field) => field.path === "embedding");
+  if (
+    oldVector?.type !== "vector" ||
+    oldVector.similarity !== "cosine" ||
+    typeof oldVector.numDimensions !== "number"
+  ) {
+    throw new Error(
+      `Vector index '${VECTOR_INDEX}' has a missing or incompatible embedding field. Inspect the definition before upgrading.`,
+    );
+  }
+  const dimensions = oldVector.numDimensions;
+  if (dimensions !== config.embeddingDimensions) {
+    throw new Error(
+      `Vector index '${VECTOR_INDEX}' uses ${dimensions} dimensions, but the configured provider uses ${config.embeddingDimensions}. Run 'pnpm reembed' to change dimensions safely.`,
+    );
+  }
+
+  const requiredFilters = desired.fields.filter(
+    (field) => field.type === "filter",
+  );
+  const missingFilters = requiredFilters.filter((required) => {
+    const present = fields.find((field) => field.path === required.path);
+    if (present && present.type !== "filter") {
+      throw new Error(
+        `Vector index '${VECTOR_INDEX}' has an incompatible '${required.path}' field. Inspect it before upgrading.`,
+      );
+    }
+    return !present;
+  });
+  if (missingFilters.length === 0) {
+    console.log(`Vector Search index '${VECTOR_INDEX}' already current.`);
+    return;
+  }
+  const mergedDefinition = {
+    ...definition,
+    fields: [...fields, ...missingFilters],
+  };
+  await collection.updateSearchIndex(VECTOR_INDEX, mergedDefinition);
+  console.log(`Upgrading Vector Search index '${VECTOR_INDEX}' in place...`);
 }
 
 export async function hasSearchIndex<T extends Document>(
