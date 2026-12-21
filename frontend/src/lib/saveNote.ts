@@ -43,6 +43,7 @@ export async function flushNote(id: string) {
       state.setDraft(id, {
         note: latest.note,
         state: status === 409 || status === 404 ? "conflict" : "error",
+        tooLarge: status === 413,
         error: err instanceof Error ? err.message : "Save failed",
       });
     }

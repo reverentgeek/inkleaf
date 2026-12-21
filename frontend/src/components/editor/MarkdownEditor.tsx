@@ -1,5 +1,15 @@
-import { useCallback, useRef, useImperativeHandle, forwardRef } from "react";
-import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useImperativeHandle,
+  forwardRef,
+} from "react";
+import {
+  ExternalChange,
+  Transaction,
+  useCodeMirror,
+} from "@uiw/react-codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView } from "@codemirror/view";
@@ -40,7 +50,7 @@ const cmdClickOpen = EditorView.domEventHandlers({
 });
 
 interface MarkdownEditorProps {
-  value: string;
+  noteId: string;
   onChange: (value: string) => void;
 }
 
@@ -83,14 +93,66 @@ const editorBasicSetup = {
   highlightActiveLine: true,
 };
 
+// Preserve selections and undo history outside the changed range.
+function changedRange(oldText: string, next: string) {
+  let prefixLen = 0;
+  const minLen = Math.min(oldText.length, next.length);
+  while (prefixLen < minLen && oldText[prefixLen] === next[prefixLen]) {
+    prefixLen++;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < minLen - prefixLen &&
+    oldText[oldText.length - 1 - suffix] === next[next.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const from = prefixLen;
+  const to = oldText.length - suffix;
+  const insert = next.slice(prefixLen, next.length - suffix);
+  return { from, to, insert };
+}
+
 const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
-  function MarkdownEditor({ value, onChange }, ref) {
+  function MarkdownEditor({ noteId, onChange }, ref) {
     const storeTheme = useAppStore((s) => s.theme);
-    const editorRef = useRef<ReactCodeMirrorRef>(null);
-    const isFormatting = useRef(false);
+    // The parent keys this component by note ID. Leave value unset so
+    // the wrapper can never replay a delayed React render over typing.
+    const { view, setContainer } = useCodeMirror({
+      onChange,
+      extensions: editorExtensions,
+      theme: storeTheme === "dark" ? oneDark : "light",
+      basicSetup: editorBasicSetup,
+    });
+    const initialized = useRef<EditorView | null>(null);
+    const savedBody = useAppStore((s) =>
+      s.drafts[noteId]
+        ? undefined
+        : s.notes.find((n) => n._id === noteId)?.markdown,
+    );
+    useLayoutEffect(() => {
+      if (!view) return;
+      // Seed a new editor from a recovered or pending draft. Once mounted,
+      // only a clean snapshot (including a discard) may change its text.
+      const draft = useAppStore.getState().drafts[noteId];
+      if (draft && initialized.current === view) return;
+      initialized.current = view;
+      const body = draft?.note.markdown ?? savedBody;
+      if (body === undefined) return;
+      const current = view.state.doc.toString();
+      if (current === body) return;
+      view.dispatch({
+        changes: changedRange(current, body),
+        annotations: [
+          ExternalChange.of(true),
+          Transaction.addToHistory.of(false),
+        ],
+      });
+    }, [view, noteId, savedBody]);
 
     const formatContent = useCallback(async () => {
-      const view = editorRef.current?.view;
       if (!view) return;
 
       const oldText = view.state.doc.toString();
@@ -114,7 +176,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       if (formatted === oldText) return;
 
       // If the user typed while prettier was running, discard the result
-      if (view.state.doc.toString() !== oldText) return;
+      if (!view.dom.isConnected || view.state.doc.toString() !== oldText) return;
 
       // Save cursor line/column so we can restore after formatting.
       // Line/column survives table reformatting (prettier pads cells but
@@ -123,29 +185,6 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       const cursorLine = view.state.doc.lineAt(cursor);
       const lineNum = cursorLine.number; // 1-based
       const col = cursor - cursorLine.from;
-
-      // Compute minimal change region
-      let prefixLen = 0;
-      const minLen = Math.min(oldText.length, formatted.length);
-      while (prefixLen < minLen && oldText[prefixLen] === formatted[prefixLen]) {
-        prefixLen++;
-      }
-
-      let oldSuffix = 0;
-      let newSuffix = 0;
-      while (
-        oldSuffix < oldText.length - prefixLen &&
-        newSuffix < formatted.length - prefixLen &&
-        oldText[oldText.length - 1 - oldSuffix] ===
-          formatted[formatted.length - 1 - newSuffix]
-      ) {
-        oldSuffix++;
-        newSuffix++;
-      }
-
-      const from = prefixLen;
-      const to = oldText.length - oldSuffix;
-      const insert = formatted.slice(prefixLen, formatted.length - newSuffix);
 
       // Map cursor to the same line/column in the formatted text
       const formattedLines = formatted.split("\n");
@@ -156,41 +195,17 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       }
       newCursor += Math.min(col, formattedLines[targetLineIdx].length);
 
-      isFormatting.current = true;
+      // A format is an ordinary local edit and flows through onChange once.
       view.dispatch({
-        changes: { from, to, insert },
+        changes: changedRange(oldText, formatted),
         selection: { anchor: newCursor },
       });
-      isFormatting.current = false;
+    }, [view]);
 
-      // Sync formatted content to parent so it persists to SQLite
-      onChange(formatted);
-    }, [onChange]);
-
-    useImperativeHandle(ref, () => ({ format: formatContent }), [formatContent]);
-
-    const handleChange = useCallback(
-      (val: string) => {
-        if (isFormatting.current) return;
-
-        // Keep the parent draft current before the editor can unmount (preview,
-        // note switch, or formatting). Network persistence is debounced upstream.
-        onChange(val);
-      },
-      [onChange],
-    );
-
-    return (
-      <CodeMirror
-        ref={editorRef}
-        value={value}
-        onChange={handleChange}
-        extensions={editorExtensions}
-        theme={storeTheme === "dark" ? oneDark : "light"}
-        className="h-full"
-        basicSetup={editorBasicSetup}
-      />
-    );
+    useImperativeHandle(ref, () => ({ format: formatContent }), [
+      formatContent,
+    ]);
+    return <div ref={setContainer} className="h-full" />;
   },
 );
 

@@ -213,3 +213,179 @@ test("reload before the timer fires keeps the unsent draft", async (t) => {
   await page.getByText("Saved locally", { exact: true }).waitFor();
   assert.equal((await notes(path)).markdown, "Unsent text");
 });
+
+test("full browser storage cannot hide a created note or stop SQLite saves", async (t) => {
+  const { page, title, editor } = await openNote(t, "Storage quota");
+  const count = (await notes()).length;
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("Full", "QuotaExceededError");
+    };
+  });
+  await page.getByTitle("New Note (Cmd+N)").click();
+  await page.getByText(/Couldn’t remember this preference/).waitFor();
+  assert.equal(await title.inputValue(), "Untitled");
+  assert.equal((await notes()).length, count + 1);
+  await title.fill("Visible despite quota");
+  await editor.fill("Saved without recovery storage");
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  const all = await notes();
+  assert.equal(all.length, count + 1);
+  assert.equal(
+    all.find((n) => n.title === "Visible despite quota").markdown,
+    "Saved without recovery storage",
+  );
+  await page
+    .locator("[data-note-row]")
+    .filter({ hasText: "Storage quota" })
+    .click();
+  assert.equal(await title.inputValue(), "Storage quota");
+});
+
+test("fast typing, cursor, find and undo survive save acknowledgements", async (t) => {
+  const { page, editor, path } = await openNote(t, "Typing burst");
+  const mod = (await page.evaluate(() => navigator.platform.includes("Mac")))
+    ? "Meta"
+    : "Control";
+  await editor.focus();
+  await editor.press("Home");
+  await editor.press("ArrowRight");
+  const burst = "abcdefghijklmnopqrstuvwxyz".repeat(3);
+  await page.keyboard.type(burst);
+  await editor.press(mod + "+f");
+  await page.locator(".cm-search").waitFor();
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  const expected = "I" + burst + "nitial body";
+  assert.equal(await editor.innerText(), expected);
+  assert.equal((await notes(path)).markdown, expected);
+  assert.ok(await page.locator(".cm-search").isVisible());
+  await page.keyboard.press("Escape");
+  await editor.focus();
+  await page.keyboard.type("!");
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  assert.equal(await editor.innerText(), "I" + burst + "!nitial body");
+  await editor.press(mod + "+z");
+  assert.equal(await editor.innerText(), expected);
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  assert.equal((await notes(path)).markdown, expected);
+});
+
+test("a slow list read merges remote changes with saves, creates and trash in one request", async (t) => {
+  const toTrash = await notes("", "POST", { title: "Trash during refresh" });
+  const gone = await notes("", "POST", { title: "Removed elsewhere" });
+  const { page, title, path } = await openNote(t, "Concurrent list");
+  const remote = await notes("", "POST", {
+    title: "Arrived from another device",
+  });
+  await notes("/" + gone._id, "DELETE");
+  const held = Promise.withResolvers();
+  let reads = 0;
+  await page.route("**/api/notes", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    reads++;
+    const snapshot = await notes();
+    if (reads === 1) await held.promise;
+    await route.fulfill({ json: snapshot });
+  });
+  await page.route("**/api/sync/now", (route) =>
+    route.fulfill({ json: { online: false, revision: 1 } }),
+  );
+  const started = page.waitForRequest("**/api/notes");
+  await page.locator('header button[title*="click to sync now"]').click();
+  await started;
+  await title.fill("Newer local acknowledgement");
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  const card = (name) =>
+    page.locator("[data-note-row]").filter({ hasText: name });
+  await card(toTrash.title).getByTitle("Move to trash").click();
+  await card(toTrash.title).waitFor({ state: "detached" });
+  const created = page.waitForResponse(
+    (r) => r.url().endsWith("/api/notes") && r.request().method() === "POST",
+  );
+  await page.getByTitle("New Note (Cmd+N)").click();
+  const added = await (await created).json();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[placeholder="Note title"]').value === "Untitled",
+  );
+  held.resolve();
+  await card(remote.title).waitFor();
+  assert.equal(reads, 1);
+  assert.equal(await card(gone.title).count(), 0);
+  assert.equal(await card(toTrash.title).count(), 0);
+  assert.equal(await card("Newer local acknowledgement").count(), 1);
+  assert.equal((await notes(path)).title, "Newer local acknowledgement");
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem("inkleaf-active-note")),
+    added._id,
+  );
+  assert.equal(await title.inputValue(), added.title);
+});
+
+test("a recovered draft with a lost acknowledgement can be discarded without a duplicate", async (t) => {
+  const { page, title, path } = await openNote(t, "Lost acknowledgement");
+  const count = (await notes()).length;
+  await page.route(
+    "**/api/notes" + path,
+    async (route) => {
+      const response = await route.fetch({ url: base + "/api/notes" + path });
+      assert.equal(response.status(), 200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await title.fill("Committed before crash");
+  await page.getByText("Save failed", { exact: true }).waitFor();
+  await page.reload();
+  await page.getByText("Recovered draft").waitFor();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByText("Note changed elsewhere").waitFor();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByText("Note changed elsewhere").waitFor();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Discard draft", exact: true })
+    .click();
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  assert.equal(await title.inputValue(), "Committed before crash");
+  assert.equal((await notes()).length, count);
+  assert.equal(
+    await page.evaluate(
+      (id) => localStorage.getItem("inkleaf-draft:" + id),
+      path.slice(1),
+    ),
+    null,
+  );
+  await page.reload();
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+});
+
+test("discard after a 413 restores the saved body and unblocks Trash", async (t) => {
+  const { page, editor, path } = await openNote(t, "Too large");
+  // Produce a genuine Express 413 with a single oversized paste.
+  page.setDefaultTimeout(15000);
+  const rejected = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/notes" + path) && r.request().method() === "PUT",
+  );
+  await editor.focus();
+  await page.keyboard.insertText("x".repeat(5 * 1024 * 1024));
+  assert.equal((await rejected).status(), 413);
+  await page.getByText(/Too large to save/).waitFor();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Discard draft", exact: true })
+    .click();
+  await editor.getByText("Initial body").waitFor();
+  await page
+    .locator("[data-note-row]")
+    .filter({ hasText: "Too large" })
+    .getByTitle("Move to trash")
+    .click();
+  await page.getByText(/moved to Trash/).waitFor();
+  assert.equal(
+    (await notes("/trash")).find((n) => n._id === path.slice(1)).markdown,
+    "Initial body",
+  );
+});

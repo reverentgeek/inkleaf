@@ -8,6 +8,7 @@ import TagInput from "../tags/TagInput";
 import RelatedNotes from "../notes/RelatedNotes";
 import CommandPalette from "../search/CommandPalette";
 import Toast from "../Toast";
+import type { NoteDraft } from "../../lib/drafts";
 import { retrySave } from "../../lib/saveNote";
 import { useNotes } from "../../hooks/useNotes";
 import { useSyncStatus } from "../../hooks/useSyncStatus";
@@ -44,6 +45,7 @@ export default function Layout() {
     createNote,
     updateNote,
     saveDraftAsCopy,
+    discardDraft,
     drafts,
     deleteNote,
     restoreNote,
@@ -164,6 +166,7 @@ export default function Layout() {
   );
 
   const isTrashed = !!currentNote?.deletedAt;
+  const [discardTarget, setDiscardTarget] = useState<NoteDraft | null>(null);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
 
   const handleEmptyTrash = useCallback(() => {
@@ -279,7 +282,7 @@ export default function Layout() {
               </div>
 
               {/* View mode toggle + format */}
-              <div className="flex items-center gap-1 px-6 pb-2">
+              <div className="flex flex-wrap items-center gap-1 px-6 pb-2">
                 <button
                   onClick={() => setViewMode("edit")}
                   className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors ${
@@ -318,18 +321,24 @@ export default function Layout() {
                 <span role="status" title={draft?.error}
                   className={`ml-auto text-xs ${draft && draft.state !== "saving" ? "text-ink-danger-light" : "text-ink-text-muted"}`}>
                   {!draft ? "Saved locally" : {
-                    saving: "Saving…", conflict: "Note changed elsewhere",
-                    error: "Save failed", recovered: "Recovered draft",
+                    saving: "Saving…",
+                    conflict: "Note changed elsewhere",
+                    error: draft.tooLarge ? "Too large to save (5 MB limit)" : "Save failed",
+                    recovered: "Recovered draft",
                   }[draft.state]}
                 </span>
                 {draft && draft.state !== "saving" && (
                   <>
-                    {draft.state !== "conflict" && (
+                    {draft.state !== "conflict" && !draft.tooLarge && (
                       <button className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
                         onClick={() => void retrySave(currentNote._id)}>Retry</button>
                     )}
-                    <button className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
-                      onClick={() => void saveDraftAsCopy(currentNote._id)}>Save as copy</button>
+                    {!draft.tooLarge && (
+                      <button className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
+                        onClick={() => void saveDraftAsCopy(currentNote._id)}>Save as copy</button>
+                    )}
+                    <button className="px-2 py-1 text-xs text-ink-danger-light hover:underline"
+                      onClick={() => setDiscardTarget(draft)}>Discard</button>
                   </>
                 )}
               </div>
@@ -340,7 +349,7 @@ export default function Layout() {
                   <MarkdownEditor
                     ref={editorRef}
                     key={activeNoteId}
-                    value={currentNote.markdown || ""}
+                    noteId={currentNote._id}
                     onChange={handleMarkdownChange}
                   />
                 ) : (
@@ -390,6 +399,18 @@ export default function Layout() {
 
       {/* Undo / status toast */}
       <Toast />
+
+      <ConfirmDialog
+        open={!!discardTarget}
+        title="Discard draft?"
+        message="This removes your unsaved changes and the recovery copy. Any saved version stays intact. This cannot be undone."
+        confirmLabel="Discard draft"
+        onConfirm={() => {
+          if (discardTarget) discardDraft(discardTarget);
+          setDiscardTarget(null);
+        }}
+        onCancel={() => setDiscardTarget(null)}
+      />
 
       <ConfirmDialog
         open={showPurgeConfirm}

@@ -17,6 +17,7 @@ interface AppState {
   setNotes: (notes: Note[]) => void;
   drafts: Drafts;
   setDraft: (id: string, draft: NoteDraft | null) => void;
+  discardDraft: (draft: NoteDraft) => void;
   acknowledgeSave: (saved: Note, submitted: NoteDraft) => void;
   addNote: (note: Note, recovered?: NoteDraft) => void;
   trashNotes: Note[];
@@ -56,11 +57,39 @@ interface AppState {
   setSyncStatus: (status: SyncStatus) => void;
 }
 
+// Preference storage is best-effort. Return a warning as part of the same
+// state transition so a quota error cannot undo a successful SQLite write.
+function savePreference(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    return {};
+  } catch {
+    return {
+      toast: {
+        id: Date.now(),
+        message: "Couldn’t remember this preference. Check browser storage.",
+      },
+    };
+  }
+}
+
 export const useAppStore = create<AppState>((set) => ({
   notes: [],
   setNotes: (notes) => set({ notes }),
   drafts: readDrafts(),
   setDraft: (id, draft) => set((s) => changeDraft(s.drafts, id, draft)),
+  discardDraft: (draft) => set((s) => {
+    const id = draft.note._id;
+    // A confirmation only applies to the draft the user saw.
+    if (draft.state === "saving" || s.drafts[id] !== draft) return s;
+    const orphan = s.activeNoteId === id &&
+      !s.notes.some((n) => n._id === id) && !s.trashNotes.some((n) => n._id === id);
+    return {
+      ...changeDraft(s.drafts, id, null),
+      ...(orphan ? { activeNoteId: null, ...savePreference("inkleaf-active-note", null) } : {}),
+    };
+  }),
   acknowledgeSave: (saved, submitted) => set((s) => {
     const id = saved._id;
     const current = s.drafts[id];
@@ -79,11 +108,14 @@ export const useAppStore = create<AppState>((set) => ({
     const id = recovered?.note._id;
     const unchanged = recovered && id && s.drafts[id] === recovered;
     const select = !recovered || (unchanged && s.activeNoteId === id);
-    if (select) localStorage.setItem("inkleaf-active-note", note._id);
     return {
       ...(unchanged ? changeDraft(s.drafts, id, null) : {}),
       notes: [note, ...s.notes.filter((n) => n._id !== note._id)],
-      ...(select ? { activeNoteId: note._id, sidebarView: "notes" as const } : {}),
+      ...(select ? {
+        activeNoteId: note._id,
+        sidebarView: "notes" as const,
+        ...savePreference("inkleaf-active-note", note._id),
+      } : {}),
     };
   }),
   trashNotes: [],
@@ -97,18 +129,16 @@ export const useAppStore = create<AppState>((set) => ({
   dismissToast: () => set({ toast: null }),
 
   activeNoteId: localStorage.getItem("inkleaf-active-note"),
-  setActiveNoteId: (id) => {
-    if (id) localStorage.setItem("inkleaf-active-note", id);
-    else localStorage.removeItem("inkleaf-active-note");
-    set({ activeNoteId: id });
-  },
+  setActiveNoteId: (id) => set({
+    activeNoteId: id,
+    ...savePreference("inkleaf-active-note", id),
+  }),
 
   theme: (localStorage.getItem("inkleaf-theme") as Theme) || "dark",
   toggleTheme: () =>
     set((s) => {
       const next = s.theme === "dark" ? "light" : "dark";
-      localStorage.setItem("inkleaf-theme", next);
-      return { theme: next };
+      return { theme: next, ...savePreference("inkleaf-theme", next) };
     }),
 
   sidebarOpen: true,
@@ -120,27 +150,25 @@ export const useAppStore = create<AppState>((set) => ({
   setViewMode: (mode) => set({ viewMode: mode }),
 
   activeTag: localStorage.getItem("inkleaf-active-tag"),
-  setActiveTag: (tag) => {
-    if (tag) localStorage.setItem("inkleaf-active-tag", tag);
-    else localStorage.removeItem("inkleaf-active-tag");
-    localStorage.removeItem("inkleaf-active-note");
-    set({ activeTag: tag, activeNoteId: null });
-  },
+  setActiveTag: (tag) => set({
+    activeTag: tag,
+    activeNoteId: null,
+    ...savePreference("inkleaf-active-tag", tag),
+    ...savePreference("inkleaf-active-note", null),
+  }),
   expandedTagPaths: JSON.parse(localStorage.getItem("inkleaf-expanded-tags") || "[]"),
   toggleTagExpanded: (path) =>
     set((s) => {
       const next = s.expandedTagPaths.includes(path)
         ? s.expandedTagPaths.filter((p) => p !== path)
         : [...s.expandedTagPaths, path];
-      localStorage.setItem("inkleaf-expanded-tags", JSON.stringify(next));
-      return { expandedTagPaths: next };
+      return { expandedTagPaths: next, ...savePreference("inkleaf-expanded-tags", JSON.stringify(next)) };
     }),
   tagsSectionOpen: localStorage.getItem("inkleaf-tags-open") !== "false",
   toggleTagsSection: () =>
     set((s) => {
       const next = !s.tagsSectionOpen;
-      localStorage.setItem("inkleaf-tags-open", String(next));
-      return { tagsSectionOpen: next };
+      return { tagsSectionOpen: next, ...savePreference("inkleaf-tags-open", String(next)) };
     }),
 
   syncStatus: null,

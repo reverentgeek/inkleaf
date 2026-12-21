@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { api } from "../api/client";
 import { useAppStore } from "../stores/appStore";
+import type { NoteDraft } from "../lib/drafts";
 import { editNote, flushNote } from "../lib/saveNote";
 
 export function useNotes() {
@@ -35,21 +36,37 @@ export function useNotes() {
       : s.syncStatus?.revision,
   );
   const requestNumber = useRef(0);
+  const trashRequestNumber = useRef(0);
 
   const fetchNotes = useCallback(async () => {
     try {
       const request = ++requestNumber.current;
-      // Retry a list read that raced a local write. Dropping it outright can
-      // hide other devices' updates until an unrelated revision arrives.
-      while (request === requestNumber.current) {
-        const before = useAppStore.getState().notes;
-        const data = await api.notes.list();
-        if (request !== requestNumber.current) return;
-        if (before === useAppStore.getState().notes) {
-          setNotes(data);
-          return;
+      const before = useAppStore.getState().notes;
+      const data = await api.notes.list();
+      if (request !== requestNumber.current) return;
+
+      const latest = useAppStore.getState().notes;
+      if (before === latest) {
+        setNotes(data);
+        return;
+      }
+
+      // Reapply only local changes made during this GET. Unchanged rows
+      // missing from the response were removed remotely. Drafts stay in
+      // their separate overlay, even when the saved snapshot changes.
+      const merged = new Map(data.map((note) => [note._id, note]));
+      const prior = new Map(before.map((note) => [note._id, note]));
+      for (const note of latest) {
+        const changed = prior.get(note._id) !== note;
+        prior.delete(note._id);
+        const incoming = merged.get(note._id);
+        if (changed && (!incoming || note.updatedAt > incoming.updatedAt)) {
+          merged.set(note._id, note);
         }
       }
+      // IDs left over were trashed locally while the GET was in flight.
+      for (const id of prior.keys()) merged.delete(id);
+      setNotes([...merged.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
     } catch (err) {
       console.error("Failed to fetch notes:", err);
     }
@@ -57,8 +74,9 @@ export function useNotes() {
 
   const fetchTrash = useCallback(async () => {
     try {
+      const request = ++trashRequestNumber.current;
       const data = await api.notes.trash();
-      setTrashNotes(data);
+      if (request === trashRequestNumber.current) setTrashNotes(data);
     } catch (err) {
       console.error("Failed to fetch trash:", err);
     }
@@ -114,6 +132,14 @@ export function useNotes() {
     },
     [addNote, fetchNotes, showToast],
   );
+
+  const discardDraft = useCallback((draft: NoteDraft) => {
+    useAppStore.getState().discardDraft(draft);
+    // The cached snapshot may predate a conflict or a lost PUT response.
+    // Discard works offline too. No create, update or delete is issued.
+    void fetchNotes();
+    void fetchTrash();
+  }, [fetchNotes, fetchTrash]);
 
   // Restore a trashed note back to the active list.
   const restoreNote = useCallback(
@@ -200,6 +226,7 @@ export function useNotes() {
     createNote,
     updateNote: editNote,
     saveDraftAsCopy,
+    discardDraft,
     drafts,
     deleteNote,
     restoreNote,

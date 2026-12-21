@@ -33,7 +33,7 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 
 - Keep acknowledged SQLite notes separate from drafts in Zustand. Update dependent fields in one `set()` call, as in `acknowledgeSave`. Capture title, Markdown and tags together on each edit. Persist a recovery copy per note in `localStorage` via `frontend/src/lib/drafts.ts`. If storage fills up, warn and continue saving to SQLite.
 - In `frontend/src/lib/saveNote.ts`, debounce writes for 400 ms and serialize them per note ID. Read the latest draft after the previous write settles. Send the base revision as `expectedUpdatedAt`. Compare it inside the SQL update and advance `updatedAt` monotonically. An acknowledgement must preserve newer edits made during the request.
-- **Saved locally** means SQLite acknowledged the write. Show Atlas status separately. Offer **Retry** for recovered or failed drafts. Preserve stale (409) and missing-note (404) drafts for **Save as copy**. Never replay a recovered draft over newer content automatically.
+- **Saved locally** means SQLite acknowledged the write. Show Atlas status separately. Offer **Retry** for recovered or retryable drafts. A confirmed **Discard** clears only the selected draft. Keep it available for conflicts and oversized requests. Preserve stale (409) and missing-note (404) drafts for **Save as copy**. Never replay a recovered draft over newer content automatically.
 - Use the active draft for preview and export. Flush pending edits before trashing and stop if a draft remains. Keep CodeMirror mounted across saves to preserve cursor, history and search state. See [the save walkthrough](docs/save-note.md).
 
 ## Trash and sync
@@ -43,7 +43,7 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 - Before reconciliation, compare the credential-redacted URI and database name with `sync_state.remote_identity`. A missing or changed identity marks existing rows dirty for a full push. This prevents an empty new remote from erasing the local library.
 - Resolve competing edits by `updatedAt`. A newer remote version wins even over a stale deletion. Guard remote writes with the observed version and local acknowledgements with the pushed version. Use `updateOne` with `$set` to preserve Atlas-only embeddings. Include all recoverable fields even when a note's first push is to Trash. Only `purge_pending` rows may trigger `deleteOne`.
 - Pull remote IDs and timestamps, then fetch missing or newer bodies. A global time cutoff misses late offline edits. Reconcile absent remote IDs as permanent deletions of **clean** local rows, including trash. Guard SQL writes against concurrent edits. Preserve local content when repairing legacy deletion markers.
-- Process `embedding_pending` only for clean, active notes. Check the version and deletion state before writing the vector and before clearing pending work. Keep failed work queued.
+- Process `embedding_pending` only for clean, active notes. Check remote and local versions and deletion state before calling the provider. Recheck before writing the vector and clearing pending work. Keep failed work queued.
 
 ## Search
 

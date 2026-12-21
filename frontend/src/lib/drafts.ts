@@ -5,6 +5,7 @@ export interface NoteDraft {
   note: Note;
   state: "saving" | "error" | "conflict" | "recovered";
   error?: string;
+  tooLarge?: boolean;
 }
 
 export type Drafts = Record<string, NoteDraft>;
