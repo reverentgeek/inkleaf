@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { MongoClient, type Collection } from "mongodb";
+import { MongoClient, type Collection, type Db } from "mongodb";
 import type { Note } from "../../src/types/index.js";
 
 // The runner supplies only Docker's ephemeral port. A direct loopback
@@ -7,13 +7,20 @@ import type { Note } from "../../src/types/index.js";
 export function atlasLocalUri(env: NodeJS.ProcessEnv): string {
   const port = env.INKLEAF_TEST_ATLAS_PORT;
   if (!port || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) {
-    throw new Error("Missing or invalid Atlas Local port. Run pnpm test:atlas.");
+    throw new Error(
+      "Missing or invalid Atlas Local port. Run pnpm test:atlas.",
+    );
   }
   return `mongodb://127.0.0.1:${port}/?directConnection=true`;
 }
 
 export async function withAtlas(
-  run: (notes: Collection<Note>, uri: string, name: string) => Promise<void>,
+  run: (
+    notes: Collection<Note>,
+    uri: string,
+    name: string,
+    db: Db,
+  ) => Promise<void>,
 ) {
   const uri = atlasLocalUri(process.env);
   const name = "inkleaf_test_" + randomUUID().replaceAll("-", "");
@@ -28,7 +35,12 @@ export async function withAtlas(
     await db.command({ create: "notes" });
     const notes = db.collection<Note>("notes");
     try {
-      await run(notes, uri, name);
+      await db.command({ create: "note_revisions" });
+      try {
+        await run(notes, uri, name, db);
+      } finally {
+        await db.collection("note_revisions").drop();
+      }
     } finally {
       await notes.drop();
     }

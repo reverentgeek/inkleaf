@@ -10,6 +10,8 @@ export interface Note {
   updatedAt: Date;
   deletedAt?: Date | null;
   embedding?: number[];
+  historyVersion?: string;
+  historyManagedAt?: Date;
 }
 
 // Wire shape of a note as the frontend consumes it (string _id, ISO dates).

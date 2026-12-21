@@ -389,3 +389,58 @@ test("discard after a 413 restores the saved body and unblocks Trash", async (t)
     "Initial body",
   );
 });
+
+async function openHistory(t, name) {
+  const view = await openNote(t, name);
+  const { page, editor } = view;
+  await editor.fill("Second saved version");
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Revision history" });
+  await dialog.getByRole("button").filter({ hasText: name }).click();
+  await dialog.getByText("Initial body", { exact: true }).waitFor();
+  await dialog.getByText("Second saved version", { exact: true }).waitFor();
+  return { ...view, dialog };
+}
+
+test("history compares saved versions offline and restores a separate copy", async (t) => {
+  const { dialog, editor, path } = await openHistory(t, "History copy");
+  await dialog.getByRole("button", { name: "Restore as copy" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await editor.getByText("Initial body").waitFor();
+  assert.equal((await notes(path)).markdown, "Second saved version");
+  const copies = (await notes()).filter(
+    (n) => n.title === "History copy" && n._id !== path.slice(1),
+  );
+  assert.equal(copies.length, 1);
+  assert.equal(copies[0].markdown, "Initial body");
+});
+
+test("confirmed replacement preserves the displaced version", async (t) => {
+  const { editor, dialog, path } = await openHistory(t, "History replace");
+  await dialog.getByRole("button", { name: "Replace current note" }).click();
+  assert.equal((await notes(path)).markdown, "Second saved version");
+  await dialog.getByRole("button", { name: "Replace note" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await editor.getByText("Initial body").waitFor();
+  assert.equal((await notes(path)).markdown, "Initial body");
+  const [prior] = await notes(path + "/revisions");
+  assert.equal(
+    (await notes(path + "/revisions/" + prior.id)).markdown,
+    "Second saved version",
+  );
+});
+
+test("an edit during comparison blocks replacement but allows a copy", async (t) => {
+  const { dialog, path } = await openHistory(t, "History conflict");
+  await dialog.getByRole("button", { name: "Replace current note" }).click();
+  await notes(path, "PUT", { markdown: "A different device" });
+  await dialog.getByRole("button", { name: "Replace note" }).click();
+  await dialog
+    .getByRole("alert")
+    .filter({ hasText: /note changed/ })
+    .waitFor();
+  await dialog.getByRole("button", { name: "Restore as copy" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal((await notes(path)).markdown, "A different device");
+});

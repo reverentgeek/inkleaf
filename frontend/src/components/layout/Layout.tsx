@@ -8,6 +8,7 @@ import TagInput from "../tags/TagInput";
 import RelatedNotes from "../notes/RelatedNotes";
 import CommandPalette from "../search/CommandPalette";
 import Toast from "../Toast";
+import type { Note } from "../../api/client";
 import type { NoteDraft } from "../../lib/drafts";
 import { retrySave } from "../../lib/saveNote";
 import { useNotes } from "../../hooks/useNotes";
@@ -16,6 +17,7 @@ import { useAppStore } from "../../stores/appStore";
 import { Eye, Edit3, WrapText, RotateCcw, Trash2 } from "lucide-react";
 import InkleafLogo from "../InkleafLogo";
 import ConfirmDialog from "../ConfirmDialog";
+import RevisionHistory from "../notes/RevisionHistory";
 
 export default function Layout() {
   const {
@@ -110,6 +112,11 @@ export default function Layout() {
 
   const currentNote = activeNote;
   const draft = currentNote ? drafts[currentNote._id] : undefined;
+  const savedCurrentNote = useAppStore((s) =>
+    currentNote
+      ? s.notes.find((note) => note._id === currentNote._id)
+      : undefined,
+  );
 
   const handleTitleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -168,6 +175,36 @@ export default function Layout() {
   const isTrashed = !!currentNote?.deletedAt;
   const [discardTarget, setDiscardTarget] = useState<NoteDraft | null>(null);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  const [historyId, setHistoryId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setHistoryId(null);
+  }, [activeNoteId]);
+
+  const handleHistoryCopy = useCallback(
+    (note: Note) => {
+      const state = useAppStore.getState();
+      if (state.activeNoteId === historyId) state.addNote(note);
+      else
+        state.setNotes([
+          note,
+          ...state.notes.filter((item) => item._id !== note._id),
+        ]);
+    },
+    [historyId],
+  );
+  const handleHistoryReplace = useCallback(
+    (note: Note, expectedUpdatedAt: string) => {
+      const state = useAppStore.getState();
+      const current = state.notes.find((item) => item._id === note._id);
+      if (current?.updatedAt !== expectedUpdatedAt) return;
+      state.setNotes([
+        note,
+        ...state.notes.filter((item) => item._id !== note._id),
+      ]);
+    },
+    [],
+  );
 
   const handleEmptyTrash = useCallback(() => {
     emptyTrash();
@@ -283,6 +320,17 @@ export default function Layout() {
 
               {/* View mode toggle + format */}
               <div className="flex flex-wrap items-center gap-1 px-6 pb-2">
+                {savedCurrentNote && (
+                  <button
+                    aria-label="History"
+                    title="Revision history"
+                    onClick={() => setHistoryId(savedCurrentNote._id)}
+                    className="flex items-center gap-1 rounded px-2 py-1 text-xs text-ink-text-faint hover:bg-ink-bg-secondary hover:text-ink-text-tertiary"
+                  >
+                    <RotateCcw size={12} />
+                    History
+                  </button>
+                )}
                 <button
                   onClick={() => setViewMode("edit")}
                   className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors ${
@@ -318,27 +366,46 @@ export default function Layout() {
                     </button>
                   </>
                 )}
-                <span role="status" title={draft?.error}
-                  className={`ml-auto text-xs ${draft && draft.state !== "saving" ? "text-ink-danger-light" : "text-ink-text-muted"}`}>
-                  {!draft ? "Saved locally" : {
-                    saving: "Saving…",
-                    conflict: "Note changed elsewhere",
-                    error: draft.tooLarge ? "Too large to save (5 MB limit)" : "Save failed",
-                    recovered: "Recovered draft",
-                  }[draft.state]}
+                <span
+                  role="status"
+                  title={draft?.error}
+                  className={`ml-auto text-xs ${draft && draft.state !== "saving" ? "text-ink-danger-light" : "text-ink-text-muted"}`}
+                >
+                  {!draft
+                    ? "Saved locally"
+                    : {
+                        saving: "Saving…",
+                        conflict: "Note changed elsewhere",
+                        error: draft.tooLarge
+                          ? "Too large to save (5 MB limit)"
+                          : "Save failed",
+                        recovered: "Recovered draft",
+                      }[draft.state]}
                 </span>
                 {draft && draft.state !== "saving" && (
                   <>
                     {draft.state !== "conflict" && !draft.tooLarge && (
-                      <button className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
-                        onClick={() => void retrySave(currentNote._id)}>Retry</button>
+                      <button
+                        className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
+                        onClick={() => void retrySave(currentNote._id)}
+                      >
+                        Retry
+                      </button>
                     )}
                     {!draft.tooLarge && (
-                      <button className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
-                        onClick={() => void saveDraftAsCopy(currentNote._id)}>Save as copy</button>
+                      <button
+                        className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
+                        onClick={() => void saveDraftAsCopy(currentNote._id)}
+                      >
+                        Save as copy
+                      </button>
                     )}
-                    <button className="px-2 py-1 text-xs text-ink-danger-light hover:underline"
-                      onClick={() => setDiscardTarget(draft)}>Discard</button>
+                    <button
+                      className="px-2 py-1 text-xs text-ink-danger-light hover:underline"
+                      onClick={() => setDiscardTarget(draft)}
+                    >
+                      Discard
+                    </button>
                   </>
                 )}
               </div>
@@ -360,10 +427,7 @@ export default function Layout() {
 
             {/* Related notes panel */}
             <div className="w-64 border-l border-ink-border hidden lg:block">
-              <RelatedNotes
-                noteId={activeNoteId}
-                onSelect={setActiveNoteId}
-              />
+              <RelatedNotes noteId={activeNoteId} onSelect={setActiveNoteId} />
             </div>
           </div>
         ) : (
@@ -399,6 +463,17 @@ export default function Layout() {
 
       {/* Undo / status toast */}
       <Toast />
+
+      {savedCurrentNote && historyId === savedCurrentNote._id && (
+        <RevisionHistory
+          key={historyId}
+          note={savedCurrentNote}
+          draft={draft}
+          onClose={() => setHistoryId(null)}
+          onCopy={handleHistoryCopy}
+          onReplace={handleHistoryReplace}
+        />
+      )}
 
       <ConfirmDialog
         open={!!discardTarget}

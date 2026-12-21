@@ -1,4 +1,5 @@
-const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:3001") + "/api";
+const API_BASE =
+  (import.meta.env.VITE_API_URL || "http://localhost:3001") + "/api";
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -7,7 +8,9 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw Object.assign(new Error(err.error || "Request failed"), { status: res.status });
+    throw Object.assign(new Error(err.error || "Request failed"), {
+      status: res.status,
+    });
   }
   return res.json();
 }
@@ -22,6 +25,20 @@ export interface Note {
   updatedAt: string;
   // Set (ISO string) while the note is in the trash; null/absent when active.
   deletedAt?: string | null;
+}
+
+export interface NoteRevisionSummary {
+  id: string;
+  updatedAt: string;
+  capturedAt: string;
+  source: "edit" | "sync" | "restore";
+  title: string;
+}
+
+export interface NoteRevision extends NoteRevisionSummary {
+  markdown: string;
+  tags: string[];
+  notebookId: string;
 }
 
 export interface SearchHighlight {
@@ -97,6 +114,30 @@ export const api = {
       request<{ success: boolean }>(`/notes/${id}/permanent`, {
         method: "DELETE",
       }),
+    revisions: (id: string) =>
+      request<NoteRevisionSummary[]>(
+        `/notes/${encodeURIComponent(id)}/revisions`,
+      ),
+    revision: (id: string, revisionId: string) =>
+      request<NoteRevision>(
+        `/notes/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revisionId)}`,
+      ),
+    restoreRevision: (
+      id: string,
+      revisionId: string,
+      mode: "copy" | "replace",
+      expectedUpdatedAt?: string,
+    ) =>
+      request<Note>(
+        `/notes/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revisionId)}/restore`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            mode,
+            ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+          }),
+        },
+      ),
   },
 
   search: {

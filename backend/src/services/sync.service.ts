@@ -3,7 +3,12 @@
 // on updatedAt. Runs on an interval and immediately (debounced) after every
 // local write. All Atlas connectivity awareness lives here — the rest of the
 // app just asks isOnline().
-import { ObjectId, type Collection } from "mongodb";
+import {
+  ObjectId,
+  type ClientSession,
+  type Collection,
+  type Db,
+} from "mongodb";
 import { config } from "../config.js";
 import { connectToDatabase } from "../db/connection.js";
 import {
@@ -13,6 +18,14 @@ import {
   setSyncState,
   type NoteRow,
 } from "../db/sqlite.js";
+import { captureRevision } from "./revisions.service.js";
+import {
+  ensureRevisionIndex,
+  pendingRevisions,
+  pullRevisions,
+  pushPendingRevisions,
+  writeWithRevisions,
+} from "./revision-sync.service.js";
 import { generateEmbedding, prepareTextForEmbedding } from "./embeddings.js";
 import type { Note, SyncStatus } from "../types/index.js";
 
@@ -34,7 +47,11 @@ export function isOnline(): boolean {
 export function getSyncStatus(): SyncStatus {
   const sqlite = getSqlite();
   const pendingPush = (
-    sqlite.prepare("SELECT COUNT(*) AS c FROM notes WHERE dirty = 1").get() as {
+    sqlite
+      .prepare(
+        "SELECT COUNT(*) AS c FROM notes WHERE dirty = 1 OR EXISTS (SELECT 1 FROM note_revisions WHERE note_id = notes.id AND dirty = 1)",
+      )
+      .get() as {
       c: number;
     }
   ).c;
@@ -92,8 +109,10 @@ async function tick(force = false): Promise<void> {
     ensureRemoteIdentity();
 
     const collection = db.collection<Note>("notes");
-    await pushDirtyNotes(collection);
-    const applied = await pullRemoteChanges(collection);
+    await ensureRevisionIndex(db);
+    await pushDirtyNotes(collection, db);
+    const applied = await pullRemoteChanges(collection, db);
+    await pushPendingRevisions(db);
     if (applied > 0) revision++;
     await pushPendingEmbeddings(collection);
 
@@ -139,15 +158,27 @@ function ensureRemoteIdentity(): void {
     console.log(
       `Sync: remote changed${stored ? ` (${stored} -> ${current})` : ""}; re-pushing ${c} local notes`,
     );
-    sqlite.exec(
-      "UPDATE notes SET dirty = 1, embedding_pending = (deleted = 0)",
-    );
+    sqlite.exec(`
+      UPDATE notes SET dirty = 1, embedding_pending = (deleted = 0),
+        history_version = NULL, synced_version = NULL;
+      UPDATE note_revisions SET dirty = 1;
+    `);
   }
   setSyncState("remote_identity", current);
 }
 
+function contentChanged(a: NoteRow, b: NoteRow) {
+  return (
+    a.title !== b.title ||
+    a.markdown !== b.markdown ||
+    a.tags !== b.tags ||
+    a.notebook_id !== b.notebook_id
+  );
+}
+
 export async function pushDirtyNotes(
   collection: Collection<Note>,
+  db?: Db,
 ): Promise<void> {
   const sqlite = getSqlite();
   const rows = sqlite
@@ -176,45 +207,109 @@ export async function pushDirtyNotes(
       const version = remote
         ? { _id, updatedAt: remote.updatedAt }
         : { _id, updatedAt: { $exists: false } };
-      if (row.purge_pending) {
-        if (remote) {
-          const result = await collection.deleteOne(version);
-          if (!result.deletedCount) continue;
+      // A different device may have pushed an edit we never pulled. Save
+      // that version too, before replacing it with our newer offline work.
+      if (
+        remote &&
+        !row.purge_pending &&
+        remote.updatedAt.getTime() !== row.synced_version
+      ) {
+        const prior = await collection.findOne(version, {
+          projection: { embedding: 0 },
+        });
+        if (!prior) continue;
+        if (
+          prior.title != null &&
+          typeof prior.markdown === "string" &&
+          Array.isArray(prior.tags)
+        ) {
+          const previous: NoteRow = {
+            ...row,
+            title: prior.title,
+            markdown: prior.markdown,
+            tags: JSON.stringify(
+              prior.tags.filter((tag) => typeof tag === "string"),
+            ),
+            notebook_id: prior.notebookId ?? "default",
+            updated_at: prior.updatedAt.getTime(),
+          };
+          if (contentChanged(previous, row)) {
+            captureRevision(previous, "sync");
+            // Equal timestamps would otherwise leave the other device unable
+            // to see which version won. Advance our guarded write once.
+            if (row.updated_at === previous.updated_at) {
+              const bump = sqlite
+                .prepare(
+                  "UPDATE notes SET updated_at = updated_at + 1 WHERE id = ? AND updated_at = ?",
+                )
+                .run(row.id, row.updated_at);
+              if (!bump.changes) continue;
+              row.updated_at++;
+            }
+          }
         }
+      }
+
+      const ids = pendingRevisions(row.id);
+      const write = async (
+        session?: ClientSession,
+        historyVersion?: string,
+      ) => {
+        if (row.purge_pending) {
+          if (!remote)
+            return !(await collection.findOne(
+              { _id },
+              { session, projection: { _id: 1 } },
+            ));
+          return (
+            (await collection.deleteOne(version, { session })).deletedCount ===
+            1
+          );
+        }
+        // Trash can be the first push. Keep recoverable fields and preserve
+        // Atlas-only fields such as embeddings and prior history tokens.
+        const result = await collection.updateOne(
+          version,
+          {
+            $set: {
+              title: row.title,
+              markdown: row.markdown,
+              tags: parseTags(row.tags),
+              notebookId: row.notebook_id,
+              createdAt: new Date(row.created_at),
+              updatedAt: new Date(row.updated_at),
+              deletedAt: row.deleted
+                ? new Date(row.deleted_at ?? row.updated_at)
+                : null,
+              historyManagedAt: new Date(row.updated_at),
+              ...(historyVersion ? { historyVersion } : {}),
+            },
+          },
+          { upsert: !remote, session },
+        );
+        return !!(result.matchedCount || result.upsertedCount);
+      };
+      const committed =
+        db && (row.purge_pending || ids.length)
+          ? await writeWithRevisions(db, row, ids, write)
+          : await write();
+      if (!committed) continue;
+
+      if (row.purge_pending) {
         sqlite
           .prepare(
             "DELETE FROM notes WHERE id = ? AND purge_pending = 1 AND updated_at = ?",
           )
           .run(row.id, row.updated_at);
-        continue;
+      } else {
+        // Remember our own pushed version even if a local edit raced it.
+        sqlite
+          .prepare(
+            `UPDATE notes SET synced_version = ?,
+          dirty = CASE WHEN updated_at = ? THEN 0 ELSE dirty END WHERE id = ?`,
+          )
+          .run(row.updated_at, row.updated_at, row.id);
       }
-
-      // Trash can be the first push of a note. Keep all recoverable fields
-      // on every write and leave Atlas-only fields such as embedding intact.
-      const result = await collection.updateOne(
-        version,
-        {
-          $set: {
-            title: row.title,
-            markdown: row.markdown,
-            tags: parseTags(row.tags),
-            notebookId: row.notebook_id,
-            createdAt: new Date(row.created_at),
-            updatedAt: new Date(row.updated_at),
-            deletedAt: row.deleted
-              ? new Date(row.deleted_at ?? row.updated_at)
-              : null,
-          },
-        },
-        { upsert: !remote },
-      );
-      if (!result.matchedCount && !result.upsertedCount) continue;
-
-      // The updated_at guard avoids clearing dirty if a newer local edit
-      // landed while this push was in flight.
-      sqlite
-        .prepare("UPDATE notes SET dirty = 0 WHERE id = ? AND updated_at = ?")
-        .run(row.id, row.updated_at);
     } catch (err) {
       // Leave the row dirty; it will be retried next tick.
       console.error(`Sync: push failed for note ${row.id}:`, err);
@@ -252,7 +347,8 @@ export async function pushPendingEmbeddings(
         remote.updatedAt.getTime() !== row.updated_at ||
         remote.deletedAt != null ||
         !stillPending.get(row.id, row.updated_at)
-      ) continue;
+      )
+        continue;
 
       const text = prepareTextForEmbedding(
         row.title,
@@ -288,13 +384,14 @@ export async function pushPendingEmbeddings(
 // Returns the number of local rows actually changed (upserts + deletes).
 export async function pullRemoteChanges(
   collection: Collection<Note>,
+  db?: Db,
 ): Promise<number> {
   const sqlite = getSqlite();
 
   // Scan IDs and versions so delayed writes from offline devices and
   // backdated reseeds are detected without downloading unchanged note bodies.
   const remoteHeads = await collection
-    .find({}, { projection: { _id: 1, updatedAt: 1 } })
+    .find({}, { projection: { _id: 1, updatedAt: 1, historyVersion: 1 } })
     .toArray();
   const remoteIds = new Set(remoteHeads.map((d) => d._id.toHexString()));
 
@@ -330,8 +427,8 @@ export async function pullRemoteChanges(
   }
 
   const upsertStmt = sqlite.prepare(
-    `INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at, deleted, deleted_at, dirty, purge_pending, embedding_pending)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0)
+    `INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at, deleted, deleted_at, dirty, purge_pending, embedding_pending, synced_version)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?)
      ON CONFLICT(id) DO UPDATE SET
        title = excluded.title,
        markdown = excluded.markdown,
@@ -339,6 +436,8 @@ export async function pullRemoteChanges(
        notebook_id = excluded.notebook_id,
        created_at = excluded.created_at,
        updated_at = excluded.updated_at,
+       synced_version = excluded.updated_at,
+       edit_window_start = NULL,
        deleted = excluded.deleted,
        deleted_at = excluded.deleted_at,
        dirty = 0, purge_pending = 0, embedding_pending = 0
@@ -382,20 +481,59 @@ export async function pullRemoteChanges(
       continue;
     }
 
-    applied += Number(
-      upsertStmt.run(
+    const tags = JSON.stringify(
+      doc.tags.filter((tag) => typeof tag === "string"),
+    );
+    const notebook =
+      typeof doc.notebookId === "string" ? doc.notebookId : "default";
+    sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      const local = currentRow.get(id) as unknown as NoteRow | undefined;
+      const changed = upsertStmt.run(
         id,
         doc.title,
         doc.markdown,
-        JSON.stringify(doc.tags.filter((tag) => typeof tag === "string")),
-        typeof doc.notebookId === "string" ? doc.notebookId : "default",
+        tags,
+        notebook,
         createdAt,
         remoteUpdated,
         deletedAtMs === null ? 0 : 1,
         deletedAtMs,
-      ).changes,
-    );
+        remoteUpdated,
+      ).changes;
+      // Updated peers already snapshot the start of an editing interval.
+      // Don't let a passive second device turn each autosave into history.
+      // A losing local edit or an older client still needs a snapshot here.
+      if (
+        changed &&
+        local &&
+        (local.synced_version !== local.updated_at ||
+          !(doc.historyManagedAt instanceof Date) ||
+          doc.historyManagedAt.getTime() !== remoteUpdated) &&
+        contentChanged(local, {
+          ...local,
+          title: doc.title,
+          markdown: doc.markdown,
+          tags,
+          notebook_id: notebook,
+        })
+      ) {
+        captureRevision(local, "sync");
+      }
+      sqlite.exec("COMMIT");
+      applied += Number(changed);
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
   }
 
+  if (db) {
+    for (const head of remoteHeads) {
+      if (typeof head.historyVersion === "string") {
+        applied += await pullRevisions(db, head._id, head.historyVersion);
+      }
+    }
+  }
   return applied;
 }

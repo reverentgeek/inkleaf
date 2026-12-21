@@ -2,23 +2,24 @@
 // Every write marks the row dirty and nudges the sync engine, which pushes
 // changes to MongoDB Atlas in the background when a connection is available.
 import { ObjectId } from "mongodb";
-import { getSqlite, rowToNote, type NoteRow } from "../db/sqlite.js";
+import { getSqlite, parseTags, rowToNote, type NoteRow } from "../db/sqlite.js";
 import { requestSync } from "./sync.service.js";
 import type { NoteDTO } from "../types/index.js";
+import { captureRevision, getRevision } from "./revisions.service.js";
 
 export async function listNotes(notebookId?: string): Promise<NoteDTO[]> {
   const db = getSqlite();
-  const rows = (
-    notebookId
-      ? db
-          .prepare(
-            "SELECT * FROM notes WHERE deleted = 0 AND notebook_id = ? ORDER BY updated_at DESC",
-          )
-          .all(notebookId)
-      : db
-          .prepare("SELECT * FROM notes WHERE deleted = 0 ORDER BY updated_at DESC")
-          .all()
-  ) as unknown as NoteRow[];
+  const rows = (notebookId
+    ? db
+        .prepare(
+          "SELECT * FROM notes WHERE deleted = 0 AND notebook_id = ? ORDER BY updated_at DESC",
+        )
+        .all(notebookId)
+    : db
+        .prepare(
+          "SELECT * FROM notes WHERE deleted = 0 ORDER BY updated_at DESC",
+        )
+        .all()) as unknown as NoteRow[];
   return rows.map(rowToNote);
 }
 
@@ -61,6 +62,7 @@ export async function updateNote(
   id: string,
   data: Partial<Pick<NoteDTO, "title" | "markdown" | "tags" | "notebookId">>,
   expectedUpdatedAt?: string,
+  source: "edit" | "restore" = "edit",
 ): Promise<NoteDTO | "conflict" | null> {
   const db = getSqlite();
   const existing = db
@@ -73,26 +75,79 @@ export async function updateNote(
     data.markdown !== undefined ||
     data.tags !== undefined;
 
-  const result = db.prepare(
-    `UPDATE notes SET
+  const nextTitle = data.title ?? existing.title;
+  const nextMarkdown = data.markdown ?? existing.markdown;
+  const nextTags =
+    data.tags !== undefined ? JSON.stringify(data.tags) : existing.tags;
+  const nextNotebook = data.notebookId ?? existing.notebook_id;
+  const differs =
+    nextTitle !== existing.title ||
+    nextMarkdown !== existing.markdown ||
+    nextTags !== existing.tags ||
+    nextNotebook !== existing.notebook_id;
+  const now = Date.now();
+  const start = existing.edit_window_start;
+  // Editing intervals are local. Pulling a new note version or explicitly
+  // restoring one always starts a fresh interval, even on a fast handoff.
+  const snapshot =
+    differs &&
+    (source === "restore" ||
+      start === null ||
+      now < start ||
+      now - start >= 5 * 60_000);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (snapshot) captureRevision(existing, source, now);
+    const result = db
+      .prepare(
+        `UPDATE notes SET
        title = ?, markdown = ?, tags = ?, notebook_id = ?,
-       updated_at = max(updated_at + 1, ?), dirty = 1,
+       updated_at = max(updated_at + 1, ?), dirty = 1, edit_window_start = ?,
        embedding_pending = CASE WHEN ? THEN 1 ELSE embedding_pending END
      WHERE id = ? AND deleted = 0 AND updated_at = ?`,
-  ).run(
-    data.title ?? existing.title,
-    data.markdown ?? existing.markdown,
-    data.tags !== undefined ? JSON.stringify(data.tags) : existing.tags,
-    data.notebookId ?? existing.notebook_id,
-    Date.now(),
-    contentChanged ? 1 : 0,
-    id,
-    expectedUpdatedAt ? Date.parse(expectedUpdatedAt) : existing.updated_at,
-  );
-  if (!result.changes) return "conflict";
+      )
+      .run(
+        nextTitle,
+        nextMarkdown,
+        nextTags,
+        nextNotebook,
+        now,
+        source === "restore" ? null : snapshot ? now : start,
+        contentChanged ? 1 : 0,
+        id,
+        expectedUpdatedAt ? Date.parse(expectedUpdatedAt) : existing.updated_at,
+      );
+    if (!result.changes) {
+      db.exec("ROLLBACK");
+      return "conflict";
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 
   requestSync();
   return getNoteById(id);
+}
+
+export async function restoreRevision(
+  id: string,
+  revisionId: string,
+  mode: "copy" | "replace",
+  expectedUpdatedAt?: string,
+) {
+  const revision = getRevision(id, revisionId);
+  if (!revision) return null;
+  const data = {
+    title: revision.title,
+    markdown: revision.markdown,
+    tags: parseTags(revision.tags),
+    notebookId: revision.notebook_id,
+  };
+  if (mode === "copy") return createNote(data);
+  if (!expectedUpdatedAt) return "conflict";
+  return updateNote(id, data, expectedUpdatedAt, "restore");
 }
 
 export async function deleteNote(id: string): Promise<boolean> {

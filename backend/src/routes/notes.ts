@@ -2,6 +2,8 @@ import { Router, Request, Response } from "express";
 import type { Router as IRouter } from "express";
 import { z } from "zod";
 import * as notesService from "../services/notes.service.js";
+import { parseTags } from "../db/sqlite.js";
+import * as revisionsService from "../services/revisions.service.js";
 
 const router: IRouter = Router();
 
@@ -43,6 +45,69 @@ router.get("/:id", async (req: Request, res: Response) => {
   }
   res.json(note);
 });
+
+router.get("/:id/revisions", async (req: Request, res: Response) => {
+  if (!(await notesService.getNoteById(req.params.id as string))) {
+    res.status(404).json({ error: "Note not found" });
+    return;
+  }
+  res.json(
+    revisionsService
+      .listRevisions(req.params.id as string)
+      .map(revisionsService.revisionSummary),
+  );
+});
+
+router.get("/:id/revisions/:revisionId", (req: Request, res: Response) => {
+  const revision = revisionsService.getRevision(
+    req.params.id as string,
+    req.params.revisionId as string,
+  );
+  if (!revision) {
+    res.status(404).json({ error: "Revision not found" });
+    return;
+  }
+  res.json({
+    ...revisionsService.revisionSummary(revision),
+    markdown: revision.markdown,
+    tags: parseTags(revision.tags),
+    notebookId: revision.notebook_id,
+  });
+});
+
+router.post(
+  "/:id/revisions/:revisionId/restore",
+  async (req: Request, res: Response) => {
+    const input = z
+      .object({
+        mode: z.enum(["copy", "replace"]).default("copy"),
+        expectedUpdatedAt: z.iso.datetime().optional(),
+      })
+      .safeParse(req.body);
+    if (
+      !input.success ||
+      (input.data.mode === "replace" && !input.data.expectedUpdatedAt)
+    ) {
+      res.status(400).json({ error: "Invalid revision restore" });
+      return;
+    }
+    const note = await notesService.restoreRevision(
+      req.params.id as string,
+      req.params.revisionId as string,
+      input.data.mode,
+      input.data.expectedUpdatedAt,
+    );
+    if (note === "conflict") {
+      res.status(409).json({ error: "The note changed since you opened it." });
+      return;
+    }
+    if (!note) {
+      res.status(404).json({ error: "Revision or note not found" });
+      return;
+    }
+    res.json(note);
+  },
+);
 
 router.post("/", async (req: Request, res: Response) => {
   const input = fields.safeParse(req.body);

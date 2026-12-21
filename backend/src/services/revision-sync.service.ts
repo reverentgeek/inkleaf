@@ -1,0 +1,211 @@
+import { ObjectId, type ClientSession, type Db } from "mongodb";
+import { getSqlite, parseTags, type NoteRow } from "../db/sqlite.js";
+import {
+  revisionId,
+  REVISION_LIMIT,
+  trimRevisions,
+  type RevisionRow,
+} from "./revisions.service.js";
+
+interface RemoteRevision {
+  _id: string;
+  noteId: ObjectId;
+  updatedAt: Date;
+  capturedAt: Date;
+  source: RevisionRow["source"];
+  title: string;
+  markdown: string;
+  tags: string[];
+  notebookId: string;
+}
+
+const revisions = (db: Db) => db.collection<RemoteRevision>("note_revisions");
+const order = { updatedAt: -1, _id: -1 } as const;
+const initialized = new WeakSet<Db>();
+
+export async function ensureRevisionIndex(db: Db) {
+  if (initialized.has(db)) return;
+  await revisions(db).createIndex({ noteId: 1, ...order });
+  initialized.add(db);
+}
+
+// Snapshot the queue before awaiting the network. A newer local edit must never
+// be acknowledged by a write that only covered its predecessor.
+export function pendingRevisions(noteId: string): string[] {
+  return (
+    getSqlite()
+      .prepare("SELECT id FROM note_revisions WHERE note_id = ? AND dirty = 1")
+      .all(noteId) as { id: string }[]
+  ).map(({ id }) => id);
+}
+
+type WriteNote = (
+  session?: ClientSession,
+  historyVersion?: string,
+) => Promise<boolean>;
+
+// The note is the serialization point for competing changes to its history.
+// If its version guard fails, no revisions are written. A concurrent purge
+// and a history-only upload cannot leave orphaned documents behind.
+export async function writeWithRevisions(
+  db: Db,
+  row: NoteRow,
+  ids: string[],
+  write: WriteNote,
+): Promise<boolean> {
+  const noteId = new ObjectId(row.id);
+  const history = revisions(db);
+  const sqlite = getSqlite();
+  const read = sqlite.prepare(
+    "SELECT * FROM note_revisions WHERE note_id = ? AND id = ?",
+  );
+  const committed = await db.client.withSession((session) =>
+    session.withTransaction(async () => {
+      const token = new ObjectId().toHexString();
+      if (!(await write(session, token))) return false;
+      if (row.purge_pending) {
+        await history.deleteMany({ noteId }, { session });
+        return true;
+      }
+
+      // Read and send one body at a time. Fifty large notes can exceed the
+      // driver's message limit and needlessly inflate the server's heap.
+      for (const id of ids) {
+        const r = read.get(row.id, id) as unknown as RevisionRow | undefined;
+        if (!r) continue; // superseded locally by the retention limit
+        await history.updateOne(
+          { _id: id, noteId },
+          {
+            $setOnInsert: {
+              source: r.source,
+              updatedAt: new Date(r.updated_at),
+              capturedAt: new Date(r.captured_at),
+              title: r.title,
+              markdown: r.markdown,
+              tags: parseTags(r.tags),
+              notebookId: r.notebook_id,
+            },
+          },
+          { upsert: true, session },
+        );
+      }
+      const expired = await history
+        .find({ noteId }, { projection: { _id: 1 }, session })
+        .sort(order)
+        .skip(REVISION_LIMIT)
+        .toArray();
+      if (expired.length) {
+        await history.deleteMany(
+          { noteId, _id: { $in: expired.map((r) => r._id) } },
+          { session },
+        );
+      }
+      return true;
+    }),
+  );
+  if (committed) {
+    const ack = sqlite.prepare(
+      "UPDATE note_revisions SET dirty = 0 WHERE note_id = ? AND id = ?",
+    );
+    for (const id of ids) ack.run(row.id, id);
+  }
+  return committed;
+}
+
+// A conflict or a legacy client can leave new snapshots without a dirty
+// note. Publish those without touching the winning content or updatedAt.
+export async function pushPendingRevisions(db: Db) {
+  const sqlite = getSqlite();
+  const rows = sqlite
+    .prepare(
+      `SELECT n.* FROM notes n WHERE n.dirty = 0 AND
+    EXISTS (SELECT 1 FROM note_revisions r WHERE r.note_id = n.id AND r.dirty = 1)`,
+    )
+    .all() as unknown as NoteRow[];
+  for (const row of rows) {
+    await writeWithRevisions(
+      db,
+      row,
+      pendingRevisions(row.id),
+      async (session, historyVersion) => {
+        const result = await db
+          .collection("notes")
+          .updateOne(
+            { _id: new ObjectId(row.id), updatedAt: new Date(row.updated_at) },
+            { $set: { historyVersion } },
+            { session },
+          );
+        return result.matchedCount === 1;
+      },
+    );
+  }
+}
+
+function validateRevision(r: RemoteRevision, id: string): void {
+  if (
+    !(r.updatedAt instanceof Date) ||
+    !Number.isFinite(r.updatedAt.getTime()) ||
+    !(r.capturedAt instanceof Date) ||
+    !Number.isFinite(r.capturedAt.getTime()) ||
+    !["edit", "sync", "restore"].includes(r.source) ||
+    typeof r.title !== "string" ||
+    typeof r.markdown !== "string" ||
+    typeof r.notebookId !== "string" ||
+    !Array.isArray(r.tags) ||
+    !r.tags.every((tag) => typeof tag === "string") ||
+    r._id !==
+      revisionId({
+        id,
+        updated_at: r.updatedAt.getTime(),
+        title: r.title,
+        markdown: r.markdown,
+        tags: JSON.stringify(r.tags),
+        notebook_id: r.notebookId,
+      })
+  )
+    throw new Error("Invalid Atlas note revision");
+}
+
+// The token travels in the existing projection of note heads. Unchanged
+// histories cost no extra reads. Never hold a SQLite transaction over I/O.
+export async function pullRevisions(db: Db, noteId: ObjectId, token: string) {
+  const sqlite = getSqlite();
+  const id = noteId.toHexString();
+  const local = sqlite
+    .prepare("SELECT history_version FROM notes WHERE id = ?")
+    .get(id);
+  if (!local || local.history_version === token) return 0;
+  const known = (
+    sqlite
+      .prepare("SELECT id FROM note_revisions WHERE note_id = ?")
+      .all(id) as { id: string }[]
+  ).map((r) => r.id);
+  const insert = sqlite.prepare(`INSERT OR IGNORE INTO note_revisions
+    (id, note_id, updated_at, captured_at, source, title, markdown, tags, notebook_id, dirty)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`);
+  let applied = 0;
+  for await (const r of revisions(db)
+    .find({ noteId, _id: { $nin: known } })
+    .sort(order)
+    .limit(REVISION_LIMIT)) {
+    validateRevision(r, id);
+    applied += Number(
+      insert.run(
+        r._id,
+        id,
+        r.updatedAt.getTime(),
+        r.capturedAt.getTime(),
+        r.source,
+        r.title,
+        r.markdown,
+        JSON.stringify(r.tags),
+        r.notebookId,
+      ).changes,
+    );
+    trimRevisions(id);
+  }
+  sqlite
+    .prepare("UPDATE notes SET history_version = ? WHERE id = ?")
+    .run(token, id);
+  return applied;
+}

@@ -11,6 +11,7 @@ let db: DatabaseSync | null = null;
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS notes (
   id          TEXT PRIMARY KEY,            -- ObjectId hex string
@@ -24,7 +25,10 @@ CREATE TABLE IF NOT EXISTS notes (
   deleted_at  INTEGER,                     -- epoch ms the note was trashed (NULL when active)
   dirty       INTEGER NOT NULL DEFAULT 0,  -- local change awaiting push
   purge_pending INTEGER NOT NULL DEFAULT 0, -- 1 = permanent delete awaiting remote removal
-  embedding_pending INTEGER NOT NULL DEFAULT 0
+  embedding_pending INTEGER NOT NULL DEFAULT 0,
+  edit_window_start INTEGER,
+  synced_version INTEGER,
+  history_version TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at DESC);
 
@@ -55,6 +59,20 @@ CREATE TABLE IF NOT EXISTS sync_state (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS note_revisions (
+  id TEXT PRIMARY KEY,
+  note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  updated_at INTEGER NOT NULL,
+  captured_at INTEGER NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('edit','sync','restore')),
+  title TEXT NOT NULL,
+  markdown TEXT NOT NULL,
+  tags TEXT NOT NULL,
+  notebook_id TEXT NOT NULL,
+  dirty INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_note_revisions_note_order ON note_revisions(note_id, updated_at DESC, id DESC);
 `;
 
 export function getSqlite(): DatabaseSync {
@@ -86,6 +104,12 @@ function migrate(database: DatabaseSync): void {
       "ALTER TABLE notes ADD COLUMN purge_pending INTEGER NOT NULL DEFAULT 0",
     );
   }
+  if (!cols.has("edit_window_start"))
+    database.exec("ALTER TABLE notes ADD COLUMN edit_window_start INTEGER");
+  if (!cols.has("synced_version"))
+    database.exec("ALTER TABLE notes ADD COLUMN synced_version INTEGER");
+  if (!cols.has("history_version"))
+    database.exec("ALTER TABLE notes ADD COLUMN history_version TEXT");
 }
 
 export function closeSqlite(): void {
@@ -108,13 +132,18 @@ export interface NoteRow {
   dirty: number;
   purge_pending: number;
   embedding_pending: number;
+  edit_window_start: number | null;
+  synced_version: number | null;
+  history_version: string | null;
 }
 
 // Older clients allowed arbitrary JSON in tags. Keep valid entries readable.
 export function parseTags(value: string): string[] {
   try {
     const tags: unknown = JSON.parse(value);
-    return Array.isArray(tags) ? tags.filter((tag) => typeof tag === "string") : [];
+    return Array.isArray(tags)
+      ? tags.filter((tag) => typeof tag === "string")
+      : [];
   } catch {
     return [];
   }
