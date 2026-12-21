@@ -36,7 +36,7 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
     const { closeSqlite } = await import("../../src/db/sqlite.js");
     const { syncNow, isOnline } =
       await import("../../src/services/sync.service.js");
-    const { searchNotes } =
+    const { searchNotes, searchWithContext, autocompleteNotes } =
       await import("../../src/services/search.service.js");
     const {
       SEARCH_INDEX,
@@ -69,6 +69,38 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
           title: "Wrong tag",
           markdown: "amber excluded",
           tags: ["parentXa/child"],
+        },
+      ]);
+      const dates = {
+        from: new Date("2025-04-01T00:00:00Z"),
+        before: new Date("2025-04-02T00:00:00Z"),
+      };
+      const demo = {
+        notebookId: "default",
+        tags: ["garden.a/spring"],
+        createdAt: dates.from,
+        updatedAt: dates.from,
+      };
+      const demoIds = await notes.insertMany([
+        { ...demo, title: "Orchard glossary", markdown: "grafting terms" },
+        {
+          ...demo,
+          title: "Orchard tools",
+          markdown: "grafting knife",
+          embedding: [0.8, 0.2, 0],
+        },
+        {
+          ...demo,
+          title: "Orchard journal",
+          markdown: "Joining two fruit trees",
+          embedding: [1, 0, 0],
+        },
+        {
+          ...demo,
+          title: "Orchard excluded",
+          markdown: "grafting",
+          updatedAt: dates.before,
+          embedding: [1, 0, 0],
         },
       ]);
       await notes.createSearchIndex({
@@ -116,15 +148,43 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
         );
       });
 
+      await eventually("filtered Atlas text and autocomplete", async () => {
+        const answer = await searchWithContext("grafting", ["garden.a"], dates);
+        if (answer.results.length < 2) return false;
+        assert.equal(answer.fallback, "no-provider");
+        assert.deepEqual(answer.results.map((r) => r.title).sort(), [
+          "Orchard glossary",
+          "Orchard tools",
+        ]);
+        assert.ok(
+          answer.results.every((r) => r.explanation?.engine === "atlas"),
+        );
+        const suggestions = await autocompleteNotes(
+          "Orch",
+          ["garden.a"],
+          dates,
+        );
+        if (suggestions.length < 3) return false;
+        assert.deepEqual(suggestions.map((r) => r.title).sort(), [
+          "Orchard glossary",
+          "Orchard journal",
+          "Orchard tools",
+        ]);
+        return true;
+      });
+
       // Route the real query embedding request to a deterministic vector.
       // No embedding service, provider key or paid inference is needed.
       Object.assign(config, { voyageApiKey: "synthetic-test-key" });
+      let unavailable = false;
       t.mock.method(
         globalThis,
         "fetch",
         async (input: string, init: RequestInit) => {
           assert.equal(input, "https://ai.mongodb.com/v1/embeddings");
           assert.equal(JSON.parse(String(init.body)).input_type, "query");
+          if (unavailable)
+            return new Response("sensitive provider error", { status: 503 });
           return Response.json({ data: [{ embedding: [1, 0, 0] }] });
         },
       );
@@ -146,6 +206,72 @@ test("Atlas text, hybrid retrieval and disconnected fallback", async (t) => {
         return true;
       });
 
+      await t.test(
+        "explain keyword-only, semantic-only and overlapping ranks with the same date filter",
+        async () => {
+          await eventually("all three hybrid demo hits", async () => {
+            const answer = await searchWithContext(
+              "grafting",
+              ["garden.a"],
+              dates,
+            );
+            if (answer.results.length < 3) return false;
+            assert.equal(answer.fallback, undefined);
+            const hits = answer.results;
+            assert.equal(hits.length, 3);
+            assert.deepEqual(
+              hits.find((r) => r.title === "Orchard glossary")?.matchedBy,
+              ["text"],
+            );
+            assert.deepEqual(
+              hits.find((r) => r.title === "Orchard journal")?.matchedBy,
+              ["vector"],
+            );
+            assert.deepEqual(
+              hits.find((r) => r.title === "Orchard tools")?.matchedBy,
+              ["text", "vector"],
+            );
+            for (const hit of hits) {
+              assert.equal(hit.explanation?.engine, "hybrid");
+              const parts = hit.explanation?.contributions;
+              assert.ok(
+                parts?.length && parts.length === hit.matchedBy?.length,
+              );
+              for (const part of parts) {
+                assert.equal(part.weight, part.pipeline === "text" ? 0.4 : 0.6);
+                assert.equal(part.contribution, part.weight / (part.rank + 60));
+              }
+              assert.ok(
+                Math.abs(
+                  parts.reduce((sum, p) => sum + p.contribution, 0) - hit.score,
+                ) < 1e-9,
+              );
+              assert.ok(!("scoreDetails" in hit));
+            }
+            return true;
+          });
+          unavailable = true;
+          const degraded = await searchWithContext(
+            "grafting",
+            ["garden.a"],
+            dates,
+          );
+          assert.equal(degraded.fallback, "hybrid-unavailable");
+          assert.equal(degraded.results.length, 2);
+          assert.ok(
+            degraded.results.every((r) => r.explanation?.engine === "atlas"),
+          );
+          assert.doesNotMatch(
+            JSON.stringify(degraded),
+            /synthetic-test-key|sensitive provider error/,
+          );
+        },
+      );
+
+      // Preserve the original all-vector fixture for the dimension migration.
+      await notes.deleteMany({
+        _id: { $in: Object.values(demoIds.insertedIds) },
+      });
       await closeConnection();
       Object.assign(config, { mongodbUri: "" });
       await syncNow();

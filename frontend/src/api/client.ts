@@ -1,7 +1,10 @@
 const API_BASE =
   (import.meta.env.VITE_API_URL || "http://localhost:3001") + "/api";
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function response(
+  path: string,
+  options?: RequestInit,
+): Promise<Response> {
   const res = await fetch(`${API_BASE}${path}`, {
     headers: { "Content-Type": "application/json" },
     ...options,
@@ -12,8 +15,45 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       status: res.status,
     });
   }
-  return res.json();
+  return res;
 }
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  return (await response(path, options)).json();
+}
+
+export interface SearchFilters {
+  tags?: string;
+  from?: string;
+  through?: string;
+}
+
+// Date controls use local calendar days. Advance the calendar instead of
+// adding 24 hours so daylight saving transitions include the whole last day.
+function searchParams(q: string, filters: SearchFilters) {
+  const params = new URLSearchParams({ q });
+  if (filters.tags?.trim()) params.set("tags", filters.tags.trim());
+  if (filters.from) {
+    params.set(
+      "modifiedFrom",
+      new Date(filters.from + "T00:00:00").toISOString(),
+    );
+  }
+  if (filters.through) {
+    const before = new Date(filters.through + "T00:00:00");
+    before.setDate(before.getDate() + 1);
+    params.set("modifiedBefore", before.toISOString());
+  }
+  return params;
+}
+
+// Only these public status codes can become user-facing diagnostics.
+const fallbackMessages = new Map([
+  ["offline", "Offline · Searching local notes by keyword"],
+  ["no-provider", "Keyword search · Semantic search isn’t configured"],
+  ["hybrid-unavailable", "Keyword search · Semantic search is unavailable"],
+  ["atlas-unavailable", "Local keyword search · Atlas Search is unavailable"],
+]);
 
 export interface Note {
   _id: string;
@@ -46,7 +86,18 @@ export interface SearchHighlight {
   texts: Array<{ value: string; type: "hit" | "text" }>;
 }
 
+export interface SearchExplanation {
+  engine: "hybrid" | "atlas" | "local";
+  contributions?: Array<{
+    pipeline: "text" | "vector";
+    rank: number;
+    weight: number;
+    contribution: number;
+  }>;
+}
+
 export interface SearchResult {
+  explanation?: SearchExplanation;
   _id: string;
   title: string;
   markdown: string;
@@ -141,14 +192,24 @@ export const api = {
   },
 
   search: {
-    query: (q: string, tags?: string, signal?: AbortSignal) =>
-      request<SearchResult[]>(
-        `/search?q=${encodeURIComponent(q)}${tags ? `&tags=${encodeURIComponent(tags)}` : ""}`,
-        { signal },
-      ),
-    autocomplete: (q: string, signal?: AbortSignal) =>
+    query: async (q: string, filters: SearchFilters, signal?: AbortSignal) => {
+      const res = await response(`/search?${searchParams(q, filters)}`, {
+        signal,
+      });
+      return {
+        results: (await res.json()) as SearchResult[],
+        fallbackMessage: fallbackMessages.get(
+          res.headers.get("X-Inkleaf-Search-Fallback") ?? "",
+        ),
+      };
+    },
+    autocomplete: async (
+      q: string,
+      filters: SearchFilters,
+      signal?: AbortSignal,
+    ) =>
       request<AutocompleteResult[]>(
-        `/search/autocomplete?q=${encodeURIComponent(q)}`,
+        `/search/autocomplete?${searchParams(q, filters)}`,
         { signal },
       ),
   },

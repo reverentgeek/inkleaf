@@ -10,6 +10,7 @@ export const app = express();
 
 app.use(
   cors({
+    exposedHeaders: ["X-Inkleaf-Search-Fallback"],
     origin: [
       "http://localhost:5173",
       "tauri://localhost",

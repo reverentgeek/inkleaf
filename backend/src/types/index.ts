@@ -37,7 +37,18 @@ export interface SyncStatus {
   revision: number;
 }
 
+export interface SearchExplanation {
+  engine: "hybrid" | "atlas" | "local";
+  contributions?: Array<{
+    pipeline: "text" | "vector";
+    rank: number;
+    weight: number;
+    contribution: number;
+  }>;
+}
+
 export interface SearchResult {
+  explanation?: SearchExplanation;
   _id: ObjectId | string;
   title: string;
   markdown: string;

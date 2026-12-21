@@ -1,4 +1,4 @@
-import { activeNoteFilter } from "./search-filter.js";
+import { activeNoteFilter, type ModifiedRange } from "./search-filter.js";
 import { getDb } from "../db/connection.js";
 import { isOnline } from "./sync.service.js";
 import { localSearch, localAutocomplete } from "./local-search.service.js";
@@ -6,48 +6,69 @@ import { hybridSearch } from "./hybrid-search.service.js";
 import { isEmbeddingConfigured } from "./embeddings.js";
 import type { SearchResult, AutocompleteResult } from "../types/index.js";
 
-/**
- * The one search entry point, degrading in three steps:
- *
- *   1. hybrid ($rankFusion over Atlas Search + Vector Search) — online, with an
- *      embedding provider configured
- *   2. text-only Atlas Search — online, but no embedding available
- *   3. local FTS5 over SQLite — offline
- *
- * Every step returns the same wire shape, so the frontend never branches on
- * which engine answered.
- */
-export async function searchNotes(
+type Fallback =
+  "offline" | "no-provider" | "hybrid-unavailable" | "atlas-unavailable";
+
+interface SearchResponse {
+  results: SearchResult[];
+  fallback?: Fallback;
+}
+
+// The reason belongs to the whole query, including queries with no hits.
+// Never forward exception messages, provider responses or connection details.
+export async function searchWithContext(
   query: string,
   tags?: string[],
-): Promise<SearchResult[]> {
-  // Offline → local FTS5 over the SQLite store (same response shape).
-  if (!isOnline()) return localSearch(query, tags);
+  dates?: ModifiedRange,
+): Promise<SearchResponse> {
+  const local = (fallback: Fallback): SearchResponse => ({
+    results: localSearch(query, tags, dates).map((hit) => ({
+      ...hit,
+      explanation: { engine: "local" },
+    })),
+    fallback,
+  });
+  if (!isOnline()) return local("offline");
 
-  if (isEmbeddingConfigured()) {
+  const configured = isEmbeddingConfigured();
+  if (configured) {
     try {
-      const results = await hybridSearch(query, tags);
-      // null means the embedding call came back empty — fall through to text.
-      if (results) return results;
-    } catch (err) {
-      // Cluster below MongoDB 8.0, embedding provider outage, missing vector
-      // index. Text search still works, so degrade instead of failing.
-      console.warn("Hybrid search failed, falling back to text search:", err);
+      const results = await hybridSearch(query, tags, dates);
+      if (results) return { results };
+    } catch {
+      console.warn(
+        "Hybrid search unavailable. Retrying with Atlas text search.",
+      );
     }
   }
 
   try {
-    return await atlasSearch(query, tags);
-  } catch (err) {
-    // Covers going offline between sync ticks.
-    console.warn("Atlas Search failed, falling back to local search:", err);
-    return localSearch(query, tags);
+    const hits = await atlasSearch(query, tags, dates);
+    return {
+      results: hits.map((hit) => ({
+        ...hit,
+        explanation: { engine: "atlas" },
+      })),
+      fallback: configured ? "hybrid-unavailable" : "no-provider",
+    };
+  } catch {
+    console.warn("Atlas Search unavailable. Retrying with SQLite.");
+    return local("atlas-unavailable");
   }
+}
+
+export async function searchNotes(
+  query: string,
+  tags?: string[],
+  dates?: ModifiedRange,
+): Promise<SearchResult[]> {
+  return (await searchWithContext(query, tags, dates)).results;
 }
 
 async function atlasSearch(
   query: string,
   tags?: string[],
+  dates?: ModifiedRange,
 ): Promise<SearchResult[]> {
   const db = getDb();
 
@@ -73,7 +94,7 @@ async function atlasSearch(
     },
     // Exclude trashed notes (soft-deleted docs remain in Atlas with deletedAt
     // set; `null` also matches docs that never had the field).
-    { $match: activeNoteFilter(tags) },
+    { $match: activeNoteFilter(tags, dates) },
     {
       $project: {
         title: 1,
@@ -86,26 +107,27 @@ async function atlasSearch(
     { $limit: 20 },
   ];
 
-  return db
-    .collection("notes")
-    .aggregate<SearchResult>(pipeline)
-    .toArray();
+  return db.collection("notes").aggregate<SearchResult>(pipeline).toArray();
 }
 
 export async function autocompleteNotes(
   query: string,
+  tags?: string[],
+  dates?: ModifiedRange,
 ): Promise<AutocompleteResult[]> {
-  if (!isOnline()) return localAutocomplete(query);
+  if (!isOnline()) return localAutocomplete(query, tags, dates);
   try {
-    return await atlasAutocomplete(query);
-  } catch (err) {
-    console.warn("Atlas autocomplete failed, falling back to local:", err);
-    return localAutocomplete(query);
+    return await atlasAutocomplete(query, tags, dates);
+  } catch {
+    console.warn("Atlas autocomplete unavailable. Retrying with SQLite.");
+    return localAutocomplete(query, tags, dates);
   }
 }
 
 async function atlasAutocomplete(
   query: string,
+  tags?: string[],
+  dates?: ModifiedRange,
 ): Promise<AutocompleteResult[]> {
   const db = getDb();
 
@@ -119,7 +141,7 @@ async function atlasAutocomplete(
         },
       },
     },
-    { $match: { deletedAt: null } },
+    { $match: activeNoteFilter(tags, dates) },
     {
       $project: {
         title: 1,

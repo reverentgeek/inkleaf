@@ -11,7 +11,8 @@
 // text retriever runs a second time on its own purely to harvest highlights,
 // which are joined back onto the fused ranking by _id. Documents only the vector
 // retriever found get a synthesized snippet (services/snippet.ts).
-import { activeNoteFilter } from "./search-filter.js";
+import { explainRanking } from "./ranking.js";
+import { activeNoteFilter, type ModifiedRange } from "./search-filter.js";
 import { getDb } from "../db/connection.js";
 import { config } from "../config.js";
 import { generateEmbedding } from "./embeddings.js";
@@ -59,20 +60,6 @@ function buildSearchStage(
   };
 }
 
-// Which retrievers surfaced this document, read out of $rankFusion's
-// scoreDetails. A pipeline the document didn't appear in reports no rank (or a
-// non-positive one), so ranks are the provenance signal.
-function matchedBy(doc: FusedDoc): SearchResult["matchedBy"] {
-  const matched: SearchResult["matchedBy"] = [];
-  for (const detail of doc.scoreDetails?.details ?? []) {
-    const name = detail.inputPipelineName;
-    if ((name === "text" || name === "vector") && (detail.rank ?? 0) > 0) {
-      matched.push(name);
-    }
-  }
-  return matched;
-}
-
 /**
  * Fuse Atlas Search and Vector Search results for `query`.
  *
@@ -83,6 +70,7 @@ function matchedBy(doc: FusedDoc): SearchResult["matchedBy"] {
 export async function hybridSearch(
   query: string,
   tags?: string[],
+  dates?: ModifiedRange,
 ): Promise<SearchResult[] | null> {
   const embedding = await generateEmbedding(query, "query");
   if (!embedding) return null;
@@ -90,6 +78,10 @@ export async function hybridSearch(
   const db = getDb();
   const notes = db.collection("notes");
 
+  const weights = {
+    text: config.hybridTextWeight,
+    vector: config.hybridVectorWeight,
+  };
   const fusionPipeline = [
     {
       $rankFusion: {
@@ -99,7 +91,7 @@ export async function hybridSearch(
               buildSearchStage(query, false),
               // Trashed notes stay in Atlas with deletedAt set; `null` also
               // matches docs that never had the field.
-              { $match: activeNoteFilter(tags) },
+              { $match: activeNoteFilter(tags, dates) },
               { $limit: CANDIDATES },
             ],
             vector: [
@@ -112,16 +104,11 @@ export async function hybridSearch(
                   limit: CANDIDATES,
                 },
               },
-              { $match: activeNoteFilter(tags) },
+              { $match: activeNoteFilter(tags, dates) },
             ],
           },
         },
-        combination: {
-          weights: {
-            text: config.hybridTextWeight,
-            vector: config.hybridVectorWeight,
-          },
-        },
+        combination: { weights },
         scoreDetails: true,
       },
     },
@@ -139,7 +126,7 @@ export async function hybridSearch(
 
   const highlightPipeline = [
     buildSearchStage(query, true),
-    { $match: activeNoteFilter(tags) },
+    { $match: activeNoteFilter(tags, dates) },
     {
       $project: {
         highlights: { $meta: "searchHighlights" },
@@ -179,7 +166,7 @@ export async function hybridSearch(
       tags: doc.tags,
       score: doc.score,
       highlights,
-      matchedBy: matchedBy(doc),
+      ...explainRanking(doc.scoreDetails?.details, weights, doc.score),
     };
   });
 }

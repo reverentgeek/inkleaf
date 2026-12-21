@@ -1,9 +1,18 @@
 import { useEffect, useState } from "react";
-import { api, type SearchResult, type AutocompleteResult } from "../api/client";
+import {
+  api,
+  type SearchResult,
+  type SearchFilters,
+  type AutocompleteResult,
+} from "../api/client";
 
 // Each query owns both requests. Cleanup also invalidates completions that
 // arrived while the next query was still waiting for its debounce timer.
-export function useSearch(query: string) {
+export function useSearch(
+  query: string,
+  { tags, from, through }: SearchFilters = {},
+) {
+  const [fallbackMessage, setFallbackMessage] = useState<string>();
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [autocompleteResults, setAutocompleteResults] = useState<
     AutocompleteResult[]
@@ -15,16 +24,20 @@ export function useSearch(query: string) {
     setSearchResults([]);
     setAutocompleteResults([]);
     setFailed(false);
+    setFallbackMessage(undefined);
     setIsSearching(!!query.trim());
     if (!query.trim()) return;
 
     const controller = new AbortController();
     const { signal } = controller;
     const timer = setTimeout(() => {
+      const filters = { tags, from, through };
       api.search
-        .query(query, undefined, signal)
-        .then((results) => {
-          if (!signal.aborted) setSearchResults(results);
+        .query(query, filters, signal)
+        .then(({ results, fallbackMessage }) => {
+          if (signal.aborted) return;
+          setSearchResults(results);
+          setFallbackMessage(fallbackMessage);
         })
         .catch(() => {
           if (!signal.aborted) setFailed(true);
@@ -33,7 +46,7 @@ export function useSearch(query: string) {
           if (!signal.aborted) setIsSearching(false);
         });
       api.search
-        .autocomplete(query, signal)
+        .autocomplete(query, filters, signal)
         .then((results) => {
           if (!signal.aborted) setAutocompleteResults(results);
         })
@@ -44,7 +57,13 @@ export function useSearch(query: string) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query]);
+  }, [query, tags, from, through]);
 
-  return { searchResults, autocompleteResults, isSearching, failed };
+  return {
+    searchResults,
+    autocompleteResults,
+    isSearching,
+    failed,
+    fallbackMessage,
+  };
 }

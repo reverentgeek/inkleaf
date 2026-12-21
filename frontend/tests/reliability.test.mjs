@@ -34,12 +34,12 @@ async function notes(path = "", method = "GET", data) {
   return response.json();
 }
 
-async function openNote(t, name) {
+async function openNote(t, name, pageOptions) {
   const note = await notes("", "POST", {
     title: name,
     markdown: "Initial body",
   });
-  const page = await browser.newPage();
+  const page = await browser.newPage(pageOptions);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(async () => {
@@ -473,4 +473,151 @@ test("a failed draft blocks replacement and survives restoring a copy", async (t
     .click();
   await editor.getByText("Keep my unfinished draft").waitFor();
   assert.equal((await notes(path)).markdown, "Second saved version");
+});
+
+test("a keyboard user can inspect hybrid ranks without opening the note", async (t) => {
+  const { page, path, title } = await openNote(t, "Inspect ranking");
+  const target = await notes("", "POST", { title: "Orchard field notes" });
+  await page.reload();
+  await page.getByText(target.title, { exact: true }).waitFor();
+  const contributions = [
+    { pipeline: "text", rank: 2, weight: 0.4, contribution: 0.4 / 62 },
+    { pipeline: "vector", rank: 1, weight: 0.6, contribution: 0.6 / 61 },
+  ];
+  await page.route("**/api/search?q=grafting", (route) =>
+    route.fulfill({
+      json: [
+        {
+          ...target,
+          highlights: [],
+          matchedBy: ["text", "vector"],
+          score: 0.4 / 62 + 0.6 / 61,
+          explanation: { engine: "hybrid", contributions },
+        },
+      ],
+    }),
+  );
+  await page.getByRole("button", { name: /Search/ }).click();
+  const input = page.getByPlaceholder("Search notes", { exact: false });
+  await input.fill("grafting");
+  const why = page.getByRole("button", { name: /Why this result/ });
+  await why.waitFor();
+  await input.press("Tab");
+  await page.keyboard.press("Tab");
+  assert.ok(await why.evaluate((button) => button === document.activeElement));
+  await page.keyboard.press("Enter");
+  await page.getByText("Keyword · rank 2").waitFor();
+  await page.getByText("Semantic · rank 1").waitFor();
+  await page.getByText((0.4 / 62 + 0.6 / 61).toFixed(6)).waitFor();
+  assert.equal(await title.inputValue(), (await notes(path)).title);
+  await page.keyboard.press("Space");
+  assert.equal(await why.getAttribute("aria-expanded"), "false");
+  await input.press("ArrowDown");
+  await input.press("Enter");
+  await page.waitForFunction(
+    (name) =>
+      document.querySelector('[placeholder="Note title"]').value === name,
+    target.title,
+  );
+});
+
+test("saved searches restore tags and local date bounds on results and suggestions", async (t) => {
+  const { page } = await openNote(t, "Calendar filter", {
+    timezoneId: "Pacific/Auckland",
+  });
+  const { getSqlite } = await import("../../backend/dist/db/sqlite.js");
+  for (const [title, tag, date] of [
+    ["Treeplan A", "garden.a/tree", "2025-09-27T12:00:00Z"],
+    ["Treeplan B", "gardenXa", "2025-09-27T12:00:00Z"],
+    ["Treeplan C", "garden.a", "2025-09-28T11:00:00Z"],
+  ]) {
+    const item = await notes("", "POST", { title, tags: [tag] });
+    getSqlite()
+      .prepare("UPDATE notes SET updated_at = ? WHERE id = ?")
+      .run(Date.parse(date), item._id);
+  }
+  const open = async () => {
+    await page.getByRole("button", { name: /Search/ }).click();
+    await page.getByTestId("search-filters-toggle").click();
+  };
+  await open();
+  const input = page.getByPlaceholder("Search notes", { exact: false });
+  await input.fill("Treeplan");
+  await page.getByTestId("search-filter-tags").fill("garden.a");
+  await page.getByTestId("search-filter-from").fill("2025-09-28");
+  const through = page.getByTestId("search-filter-through");
+  await through.fill("2025-09-27");
+  await page.getByRole("alert").waitFor();
+  const requestFor = (pathname) =>
+    page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === pathname &&
+        url.searchParams.get("modifiedBefore") === "2025-09-28T11:00:00.000Z"
+      );
+    });
+  const calls = Promise.all([
+    requestFor("/api/search"),
+    requestFor("/api/search/autocomplete"),
+  ]);
+  await through.fill("2025-09-28");
+  for (const request of await calls) {
+    const params = new URL(request.url()).searchParams;
+    assert.equal(params.get("modifiedFrom"), "2025-09-27T12:00:00.000Z");
+    assert.equal(params.get("tags"), "garden.a");
+  }
+  await page.getByRole("option", { name: /Treeplan A/ }).waitFor();
+  await page.getByRole("button", { name: "Treeplan A", exact: true }).waitFor();
+  assert.equal(await page.getByRole("option").count(), 1);
+  await page.getByTestId("saved-query-name").fill("Spring garden");
+  await page.getByTestId("saved-query-name").press("Enter");
+  await page.getByTitle("Apply Spring garden").waitFor();
+  await page.reload();
+  await open();
+  await page.getByTitle("Apply Spring garden").click();
+  await page.getByRole("option", { name: /Treeplan A/ }).waitFor();
+  assert.equal(await input.inputValue(), "Treeplan");
+  assert.equal(await through.inputValue(), "2025-09-28");
+  assert.equal(
+    await page.getByTestId("search-filter-tags").inputValue(),
+    "garden.a",
+  );
+  await page.getByTestId("search-filter-clear").click();
+  await page.getByRole("option", { name: /Treeplan C/ }).waitFor();
+  assert.equal(await page.getByRole("option").count(), 3);
+  await page.getByRole("button", { name: "Delete Spring garden" }).click();
+  await through.press("Escape");
+  await page.getByTestId("command-palette").waitFor({ state: "hidden" });
+  await page.reload();
+  await open();
+  assert.equal(await page.getByTitle("Apply Spring garden").count(), 0);
+});
+
+test("offline explanations and empty fallback work when saved-search storage is full", async (t) => {
+  const { page } = await openNote(t, "Marigold");
+  await page.evaluate(() => {
+    localStorage.setItem("inkleaf-saved-searches", "invalid-json");
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "inkleaf-saved-searches")
+        throw new DOMException("full", "QuotaExceededError");
+      set.call(this, key, value);
+    };
+  });
+  await page.getByRole("button", { name: /Search/ }).click();
+  const input = page.getByPlaceholder("Search notes", { exact: false });
+  await input.fill("Marigold");
+  await page.getByRole("button", { name: /Why this result/ }).click();
+  await page.getByText(/SQLite ranks keyword/).waitFor();
+  await page.getByTestId("search-filters-toggle").click();
+  await page.getByTestId("saved-query-name").fill("Flowers");
+  await page.getByTestId("saved-query-save").click();
+  await page.getByText(/storage is full or unavailable/).waitFor();
+  assert.equal(await page.getByTitle("Apply Flowers").count(), 0);
+  await input.fill("absolutelynomatches");
+  await page.getByText("No results found").waitFor();
+  await page
+    .getByTestId("search-fallback-message")
+    .filter({ hasText: /Offline/ })
+    .waitFor();
 });
