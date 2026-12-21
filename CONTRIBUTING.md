@@ -54,26 +54,18 @@ The **Inkleaf checks** workflow runs on pushes and pull requests. It runs `pnpm 
 | --- | --- |
 | `pnpm test` | Version consistency, API, maintenance scripts, three temporary SQLite stores syncing against a simulated remote, and Chromium using the built frontend |
 | `pnpm test:desktop` | Two launches of the macOS Tauri app, switching notes before autosave, preview and export during an Express outage, crash recovery, Retry and SQLite readback |
-| `pnpm test:atlas` | Multi-device sync, text and hybrid search, SQLite fallback, and interrupted re-embedding. Reads `INKLEAF_TEST_MONGODB_URI` from the shell or root `.env` |
-| `pnpm test:release` | All three suites on macOS. **Uses the cluster in the root `.env`** when `INKLEAF_TEST_MONGODB_URI` is unset |
+| `pnpm test:atlas` | Multi-device sync, text and hybrid search, SQLite fallback, and interrupted re-embedding on a fresh Atlas Local instance. Requires Docker and Bash |
+| `pnpm test:release` | All three suites on macOS. Runs the isolated Atlas Local checks first |
 
 The desktop test needs a macOS graphical session and the Tauri build tools. It builds a separate debug binary with locked Rust dependencies and a temporary frontend bundle. A test picker supplies the export path. The webview, native file write, Express and SQLite are real. The runner stops only the processes it started. It removes its temporary files on exit.
 
 ### Atlas integration tests
 
-The **Atlas Local integration** workflow starts a fresh [MongoDB Atlas Local service](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-docker/#run-the-image-with-github-actions) on the Linux runner for every push, pull request, manual run and Monday at 10:18 UTC. It uses the runner’s loopback interface, requires no repository secrets and makes no connection to your hosted Atlas cluster. GitHub removes the service at job completion. The same tests run against hosted Atlas during the local release rehearsal.
+Start a local Docker engine and run `pnpm test:atlas` from the repository root. No Atlas credentials, IP access list changes or embedding keys are needed. The **Atlas Local integration** workflow runs the same command on pushes, pull requests, manual runs and Mondays at 10:18 UTC.
 
-To reproduce CI on a machine with Docker, start the service on an unused loopback port and wait for it to become healthy. From the repository root run
+The runner starts a pinned [MongoDB Atlas Local image](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-docker/) with a dynamically assigned port on `127.0.0.1`. It waits for the database and search service to become healthy and removes the container on exit. Each test owns a random database and uses synthetic vectors. The integration tests and the re-embedding subprocess skip the root `.env`. The runner discards inherited database and provider credentials.
 
-```bash
-docker run --detach --rm --name inkleaf-atlas-test --publish 127.0.0.1:27018:27017 mongodb/mongodb-atlas-local:8.2.11
-docker inspect --format '{{.State.Health.Status}}' inkleaf-atlas-test
-# Once healthy
-INKLEAF_TEST_MONGODB_URI='mongodb://127.0.0.1:27018/?directConnection=true' pnpm test:atlas
-docker stop inkleaf-atlas-test
-```
-
-For hosted Atlas, run `pnpm test:release` from an approved network. Use a cluster with MongoDB Search, Vector Search and `$rankFusion` and an account that can create and drop collections and manage search indexes in disposable databases. Each test creates its own `inkleaf_test_<random hex>.notes` collection, ignores `MONGODB_DB`, and drops only the collection it created. Synthetic vectors replace paid provider requests. Hosted tests still use cluster resources. A forced termination can interrupt cleanup. Check the exact disposable namespace printed by the run before removing leftover data.
+Both `pnpm test:atlas` and `pnpm test:release` stop if Docker or Atlas Local is unavailable. There is no hosted fallback. You can still run `pnpm test` and `pnpm test:desktop` independently without Docker.
 
 Include regression tests with bug fixes where practical. Describe any additional manual checks in the pull request, especially for changes to native dialogs or provider APIs.
 

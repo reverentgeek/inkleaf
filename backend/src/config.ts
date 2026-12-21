@@ -1,7 +1,10 @@
 import dotenv from "dotenv";
 import { resolve } from "path";
 
-dotenv.config({ path: resolve(import.meta.dirname, "../../.env") });
+// Keep application credentials out of the Atlas Local tests and their CLI subprocesses.
+if (process.env.NODE_ENV !== "test") {
+  dotenv.config({ path: resolve(import.meta.dirname, "../../.env") });
+}
 
 // Embedding provider selection. "openai" or "voyage" (MongoDB's Voyage AI, default).
 const embeddingProvider = (

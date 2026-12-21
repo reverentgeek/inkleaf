@@ -19,7 +19,7 @@ pnpm test:desktop # real Tauri recovery test on macOS
 
 Push and PR checks run both suites without hosted Atlas or provider keys. A separate Linux job runs the integration suite against a disposable Atlas Local service on loopback. Keep hosted credentials out of CI. The desktop runner compiles a separate locked Rust build, launches it twice and uses temporary files. The browser suite uses isolated Express and in-memory SQLite.
 
-**Integration tests write to the configured MongoDB instance.** `pnpm test:atlas` requires `INKLEAF_TEST_MONGODB_URI` in the shell or the root `.env`. On macOS, `pnpm test:release` runs all suites and uses the root `.env` cluster if the test URI is unset. Preserve random database names, exclusive creation and cleanup of owned collections only. See [test setup](CONTRIBUTING.md#atlas-integration-tests) and [release checks](docs/release-plan.md).
+**Keep integration tests isolated.** `pnpm test:atlas` starts a new Atlas Local container via `backend/scripts/test-atlas.sh`. CI uses this same command. Accept only Docker's assigned loopback port, never a MongoDB URI from the environment or a hosted cluster. Keep the test subprocesses independent of the root `.env`. Preserve the random database names and cleanup of owned resources. On macOS, `pnpm test:release` runs this check first, then the offline and native suites. See [test setup](CONTRIBUTING.md#atlas-integration-tests) and [release checks](docs/release-plan.md).
 
 Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md) when configuring the environment, changing embeddings or sync, or touching shortcuts.
 

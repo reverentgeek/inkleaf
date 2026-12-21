@@ -2,15 +2,20 @@ import { randomUUID } from "node:crypto";
 import { MongoClient, type Collection } from "mongodb";
 import type { Note } from "../../src/types/index.js";
 
-// Capture before importing application code (which loads the user's .env).
-const uri = process.env.INKLEAF_TEST_MONGODB_URI;
+// The runner supplies only Docker's ephemeral port. A direct loopback
+// connection also prevents replica set discovery from changing the target.
+export function atlasLocalUri(env: NodeJS.ProcessEnv): string {
+  const port = env.INKLEAF_TEST_ATLAS_PORT;
+  if (!port || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) {
+    throw new Error("Missing or invalid Atlas Local port. Run pnpm test:atlas.");
+  }
+  return `mongodb://127.0.0.1:${port}/?directConnection=true`;
+}
+
 export async function withAtlas(
   run: (notes: Collection<Note>, uri: string, name: string) => Promise<void>,
 ) {
-  if (!uri)
-    throw new Error(
-      "Set INKLEAF_TEST_MONGODB_URI explicitly to run the live Atlas tests.",
-    );
+  const uri = atlasLocalUri(process.env);
   const name = "inkleaf_test_" + randomUUID().replaceAll("-", "");
   const client = new MongoClient(uri, {
     serverSelectionTimeoutMS: 10000,

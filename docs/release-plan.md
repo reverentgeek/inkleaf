@@ -23,13 +23,13 @@ Only 1.6.3 is in this implementation. Later versions describe the proposed order
 
 ### Verification before publishing
 
-Run `pnpm test:release` on macOS for the complete rehearsal. It creates temporary Atlas databases on the configured cluster. See [test setup and isolation](../CONTRIBUTING.md#atlas-integration-tests). Push and PR checks cover the offline and native suites plus a disposable Atlas Local instance. Run the hosted Atlas checks locally on an approved network before publishing.
+Run `pnpm test:release` on macOS with Docker running. Local and CI checks use fresh Atlas Local containers with synthetic vectors. Neither requires access to a hosted cluster. See [test setup and isolation](../CONTRIBUTING.md#atlas-integration-tests).
 
 - [x] Install from the frozen lockfile, build both workspaces and check the locked Rust build. Verify all six version fields, backend behavior and browser regressions.
 - [x] Launch Tauri, switch notes before autosave, stop Express and verify draft preview and export. Force the app to quit, reopen the same profile and retry the recovered draft. Verify SQLite content. The test supplies the file destination and exercises the native write.
-- [x] Sync two temporary SQLite stores with a fresh Atlas database. Verify late and competing edits, offline creation followed by trash, restore, purge and reconciliation from a fresh third store.
-- [x] Verify live Atlas text and hybrid results for a literal parent tag, vector-only hits, highlights, trash exclusion and SQLite fallback. Simulate an embedding provider interruption, verify the original vectors and index survive, then retry the dimension change with synthetic vectors.
-- [ ] Review the candidate diff and release notes, then tag and publish only after the native and live checks pass.
+- [x] Sync two temporary SQLite stores with a fresh Atlas Local database. Verify late and competing edits, offline creation followed by trash, restore, purge and reconciliation from a fresh third store.
+- [x] Verify Atlas Local text and hybrid results for a literal parent tag, vector-only hits, highlights, trash exclusion and SQLite fallback. Simulate an embedding provider interruption, verify the original vectors and index survive, then retry the dimension change with synthetic vectors.
+- [ ] Review the candidate diff and release notes, then tag and publish only after the native and Atlas Local checks pass.
 
 **Upgrade and rollback.** Stop the backend and back up the SQLite store, including any WAL files, before switching builds. This patch replaces the FTS update trigger without changing note columns. No seed or re-embedding is needed for a routine upgrade. Resolve or export recovered drafts before a downgrade because older builds ignore them. Keep Atlas sync stopped during any restore until the remote identity and pending local rows have been checked. A rollback cannot undo a remote purge.
 

@@ -12,7 +12,6 @@ The backend reads `.env` at the repository root. Vite reads the frontend environ
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `MONGODB_URI` | For Atlas and maintenance scripts | Atlas connection string. Local SQLite editing and keyword search work without it |
-| `INKLEAF_TEST_MONGODB_URI` | For `pnpm test:atlas` | Supply in the shell or root `.env`. Shell values take precedence. GitHub Actions sets a loopback URI for its disposable Atlas Local instance. The local `pnpm test:release` command can also use the root `.env` cluster. Tests generate separate database names |
 | `EMBEDDING_PROVIDER` | No (default `voyage`) | Embedding backend: `voyage` (MongoDB's Voyage AI) or `openai` |
 | `VOYAGE_API_KEY` | For Vector Search (voyage provider) | Voyage AI key; used against `https://ai.mongodb.com/v1/embeddings` |
 | `OPENAI_API_KEY` | For Vector Search (openai provider) | OpenAI API key with access to the configured embedding model |
@@ -26,6 +25,8 @@ The backend reads `.env` at the repository root. Vite reads the frontend environ
 | `SYNC_INTERVAL_MS` | No (default 15000) | Background sync tick interval |
 | `HYBRID_TEXT_WEIGHT` | No (default 0.4) | `$rankFusion` weight for the full-text sub-pipeline |
 | `HYBRID_VECTOR_WEIGHT` | No (default 0.6) | `$rankFusion` weight for the vector sub-pipeline |
+
+Integration and release tests use a disposable Atlas Local container. The runner provides `INKLEAF_TEST_ATLAS_PORT` internally. Do not set a test URI or port in `.env`.
 
 Stop the backend before changing `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL` or `EMBEDDING_DIMENSIONS`. Follow [Switching providers in AGENTS.md](../../../AGENTS.md#switching-providers) to verify the target and run `pnpm reembed`.
 
