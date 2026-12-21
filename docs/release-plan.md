@@ -6,7 +6,7 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 | --- | --- | --- | --- |
 | [1.6.3](#163-reliable-edits-and-sync) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.6.3) | Recover interrupted edits and trust local save status | 1.6.2 |
 | [1.7.0](#170-revision-history) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.7.0) | Compare and recover saved versions across devices | Reliable version checks in 1.6.3 |
-| [1.8.0](#180-explain-search-results) | In development | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
+| [1.8.0](#180-explain-search-results) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0) | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
 | [1.9.0](#190-linked-notes-and-library-export) | Planned | Connect notes and move a library safely | History and stable note IDs |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
 
@@ -55,7 +55,13 @@ Run `pnpm test:release` on macOS with Docker running. Local and CI checks use fr
 
 See the [Atlas Local demo queries](hybrid-search.md#search-demo) and the [SQLite comparison with 1.6.3](hybrid-search.md#local-search-benchmark).
 
-**Release when** rank contributions match the fused score within rounding tolerance, the keyboard can reach explanations, and text-only and offline results remain usable without vector metadata.
+**Release checks**
+
+- [x] Verify keyword-only, semantic-only and overlapping contributions against MongoDB’s fused score within an absolute tolerance of `1e-9`.
+- [x] Inspect explanations with the keyboard and confirm that text-only and offline search remain usable without vector metadata. Check saved searches across reloads, a daylight saving transition and unavailable browser storage.
+- [x] Retrieve a semantic match beyond the unfiltered top 40. Verify tag descendants, missing and null deletion markers, trash exclusion and filter fields after an index rebuild.
+
+**Upgrade and rollback.** Follow the [1.8.0 upgrade instructions](../CHANGELOG.md#upgrading-from-170). Version 1.7.0 can use the expanded vector index. To roll back, stop both processes and restore the previous source and dependencies. Keep the existing index and profile storage. Version 1.7.0 ignores saved searches.
 
 ## 1.9.0 Linked notes and library export
 

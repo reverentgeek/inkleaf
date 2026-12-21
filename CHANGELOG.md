@@ -1,5 +1,19 @@
 # Inkleaf release notes
 
+## 1.8.0 · Explain search results
+
+Press `Cmd+K` or `Ctrl+K` to search, then choose **Why?** next to a result. You can also reach the button with Tab and expand it with Enter or Space.
+
+- **See why a note ranked.** Hybrid results show how keyword and semantic matches contributed to the score when Inkleaf can verify the calculation against MongoDB. If search switches to Atlas text or offline SQLite, the palette explains why, even when there are no results.
+- **Narrow the search.** Open **Filters** to match any of several tags, including nested tags, and set an inclusive range of local calendar dates. The same filters apply to title suggestions. Vector search now chooses its 40 closest candidates from eligible notes, so out-of-range notes can no longer crowd out a relevant semantic match.
+- **Reuse a query.** Give a search a name under **Filters** and choose **Save** to keep its text, tags and dates in the current browser or desktop profile. Saved searches stay on that device. Clearing profile storage removes them.
+
+### Upgrading from 1.7.0
+
+Stop the app and backend, update the source and run `pnpm install --frozen-lockfile`. For Atlas libraries, verify the target database and run `pnpm create-indexes` once per database. Wait for both indexes to show **Ready** in Atlas. The command adds `updatedAt`, `deletedAt` and `tags` to the existing vector index in place. Keyword search remains available while the vector index rebuilds.
+
+No reseeding, re-embedding or SQLite migration is required. Offline-only libraries can skip the Atlas step. See the [search walkthrough](docs/hybrid-search.md) for ranking examples and filter behavior.
+
 ## 1.7.0 · Revision history
 
 Open **History** above the editor to compare an earlier version of a note with the last saved version. You can do this offline while the local Express server is running.
