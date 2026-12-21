@@ -2,17 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { vectorNoteFilter } from "../src/services/search-filter.js";
 
+const activeNotes = {
+  $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }],
+};
 const from = new Date("2025-04-01T00:00:00Z");
 const before = new Date("2025-04-02T00:00:00Z");
 
 test("vector prefilter applies active and calendar bounds without a tag lookup", async () => {
   const unexpectedLookup = async () => assert.fail("No tags were requested");
-  assert.deepEqual(await vectorNoteFilter([], undefined, unexpectedLookup), {
-    deletedAt: null,
-  });
+  assert.deepEqual(
+    await vectorNoteFilter([], undefined, unexpectedLookup),
+    activeNotes,
+  );
   assert.deepEqual(
     await vectorNoteFilter(undefined, { from, before }, unexpectedLookup),
-    { deletedAt: null, updatedAt: { $gte: from, $lt: before } },
+    { ...activeNotes, updatedAt: { $gte: from, $lt: before } },
   );
 });
 
@@ -37,7 +41,7 @@ test("vector tag lookup expands literal descendants and rejects unrelated co-tag
     },
   );
   assert.deepEqual(filter, {
-    deletedAt: null,
+    ...activeNotes,
     updatedAt: { $lt: before },
     tags: {
       $in: [

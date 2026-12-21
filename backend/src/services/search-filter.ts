@@ -39,7 +39,13 @@ export async function vectorNoteFilter(
   distinctTags: (filter: ActiveNoteFilter) => Promise<unknown[]>,
 ) {
   const active = activeNoteFilter(tags, dates);
-  const { tags: patterns, ...filter } = active;
+  const patterns = active.tags;
+  // Unlike a normal MongoDB $match, vector equality to null does not
+  // include missing fields. Older and seeded notes can omit deletedAt.
+  const filter = {
+    $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }],
+    ...(active.updatedAt && { updatedAt: active.updatedAt }),
+  };
   if (!patterns || !tags) return filter;
 
   // distinct returns *all* tags on each matching document, including
