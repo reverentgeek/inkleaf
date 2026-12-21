@@ -231,3 +231,91 @@ test("embedding generated for an obsolete local version is not written", async (
     1,
   );
 });
+
+test("embedding preflight skips absent, stale, deleted, and malformed remote versions", async () => {
+  const ids = Array.from({ length: 4 }, () => new ObjectId().toHexString());
+  ids.forEach((id) =>
+    note(id, { dirty: 0, embedding_pending: 1, updated_at: 20 }),
+  );
+  const c: any = collection();
+  c.docs.set(ids[1], {
+    _id: new ObjectId(ids[1]),
+    updatedAt: new Date(19),
+    deletedAt: null,
+  });
+  c.docs.set(ids[2], {
+    _id: new ObjectId(ids[2]),
+    updatedAt: new Date(20),
+    deletedAt: new Date(21),
+  });
+  c.docs.set(ids[3], {
+    _id: new ObjectId(ids[3]),
+    updatedAt: undefined,
+    deletedAt: null,
+  });
+  let calls = 0;
+  await pushPendingEmbeddings(c, async () => {
+    calls++;
+    return [1, 2];
+  });
+  assert.equal(calls, 0);
+  assert.equal(
+    (
+      sqlite
+        .prepare("SELECT COUNT(*) AS c FROM notes WHERE embedding_pending=1")
+        .get() as any
+    ).c,
+    4,
+  );
+});
+
+test("local edit during embedding preflight avoids provider call", async () => {
+  const id = new ObjectId().toHexString();
+  note(id, { dirty: 0, embedding_pending: 1, updated_at: 20 });
+  const c: any = collection();
+  c.docs.set(id, {
+    _id: new ObjectId(id),
+    updatedAt: new Date(20),
+    deletedAt: null,
+  });
+  c.beforeFindOne = () =>
+    sqlite
+      .prepare("UPDATE notes SET updated_at=21, dirty=1 WHERE id=?")
+      .run(id);
+  let calls = 0;
+  await pushPendingEmbeddings(c, async () => {
+    calls++;
+    return [1, 2];
+  });
+  assert.equal(calls, 0);
+});
+
+test("a remote change during inference blocks the write and further charges until versions match", async () => {
+  const id = new ObjectId().toHexString();
+  note(id, { dirty: 0, embedding_pending: 1, updated_at: 20 });
+  const c: any = collection();
+  const remote = { _id: new ObjectId(id), updatedAt: new Date(20) };
+  c.docs.set(id, remote);
+  let calls = 0;
+  const embed = async () => {
+    calls++;
+    if (calls === 1) remote.updatedAt = new Date(21);
+    return [1, 2];
+  };
+
+  await pushPendingEmbeddings(c, embed);
+  await pushPendingEmbeddings(c, embed);
+  assert.equal(calls, 1);
+  assert.equal(c.docs.get(id).embedding, undefined);
+  const pending = sqlite.prepare(
+    "SELECT embedding_pending FROM notes WHERE id = ?",
+  );
+  assert.equal(pending.get(id)?.embedding_pending, 1);
+
+  sqlite.prepare("UPDATE notes SET updated_at = 21 WHERE id = ?").run(id);
+  await pushPendingEmbeddings(c, embed);
+  await pushPendingEmbeddings(c, embed);
+  assert.equal(calls, 2);
+  assert.deepEqual(c.docs.get(id).embedding, [1, 2]);
+  assert.equal(pending.get(id)?.embedding_pending, 0);
+});

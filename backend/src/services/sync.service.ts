@@ -234,8 +234,26 @@ export async function pushPendingEmbeddings(
     )
     .all() as unknown as NoteRow[];
 
+  const stillPending = sqlite.prepare(
+    "SELECT 1 FROM notes WHERE id = ? AND updated_at = ? AND dirty = 0 AND deleted = 0 AND embedding_pending = 1",
+  );
+
   for (const row of rows) {
     try {
+      // Confirm Atlas still has this exact active version before spending on
+      // inference. Keep pending work intact when the remote is absent, stale,
+      // trashed, or has an unusable version timestamp.
+      const remote = await collection.findOne(
+        { _id: new ObjectId(row.id) },
+        { projection: { updatedAt: 1, deletedAt: 1 } },
+      );
+      if (
+        !(remote?.updatedAt instanceof Date) ||
+        remote.updatedAt.getTime() !== row.updated_at ||
+        remote.deletedAt != null ||
+        !stillPending.get(row.id, row.updated_at)
+      ) continue;
+
       const text = prepareTextForEmbedding(
         row.title,
         row.markdown,
@@ -243,24 +261,7 @@ export async function pushPendingEmbeddings(
       );
       const embedding = await embed(text);
       if (embedding) {
-        const current = sqlite
-          .prepare(
-            "SELECT updated_at, dirty, deleted, embedding_pending FROM notes WHERE id = ?",
-          )
-          .get(row.id) as
-          | Pick<
-              NoteRow,
-              "updated_at" | "dirty" | "deleted" | "embedding_pending"
-            >
-          | undefined;
-        if (
-          !current ||
-          current.updated_at !== row.updated_at ||
-          current.dirty ||
-          current.deleted ||
-          !current.embedding_pending
-        )
-          continue;
+        if (!stillPending.get(row.id, row.updated_at)) continue;
         const result = await collection.updateOne(
           {
             _id: new ObjectId(row.id),

@@ -17,9 +17,11 @@ class FakeCollection {
   beforeUpdate?: (filter: any) => void;
   findCount = 0;
   beforeDocumentRead?: () => void;
+  beforeFindOne?: () => void;
   async findOne(filter: any): Promise<any> {
+    this.beforeFindOne?.();
     const doc = this.docs.get(filter._id.toHexString());
-    return doc ? { updatedAt: doc.updatedAt } : null;
+    return doc ? { updatedAt: doc.updatedAt, deletedAt: doc.deletedAt } : null;
   }
   async updateOne(filter: any, update: any, options?: any): Promise<any> {
     this.beforeUpdate?.(filter);
