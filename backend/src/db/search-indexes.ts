@@ -1,11 +1,6 @@
 // Shared Atlas Search / Vector Search index definitions and helpers, used by
 // both scripts/create-indexes.ts and scripts/reembed.ts so the two never drift.
-import {
-  MongoServerError,
-  type Collection,
-  type Db,
-  type Document,
-} from "mongodb";
+import type { Collection, Document } from "mongodb";
 import { config } from "../config.js";
 
 export const SEARCH_INDEX = "notes_search_index";
@@ -70,7 +65,6 @@ export function vectorIndexDefinition() {
 // retained; an embedding dimension change belongs to `pnpm reembed`.
 export async function ensureVectorIndex<T extends Document>(
   collection: Collection<T>,
-  db: Db,
 ): Promise<void> {
   const indexes = (await collection.listSearchIndexes().toArray()) as {
     name?: string;
@@ -133,25 +127,7 @@ export async function ensureVectorIndex<T extends Document>(
     ...definition,
     fields: [...fields, ...missingFilters],
   };
-  try {
-    await collection.updateSearchIndex(VECTOR_INDEX, mergedDefinition);
-  } catch (error) {
-    // Atlas infers the existing index type. Atlas Local can interpret the
-    // driver's untyped command as a text index update and require mappings.
-    // Only retry that validation error, never permission or connection errors.
-    if (
-      !(error instanceof MongoServerError) ||
-      error.code !== 2 ||
-      !error.message.includes('"mappings" is required')
-    )
-      throw error;
-    await db.command({
-      updateSearchIndex: collection.collectionName,
-      name: VECTOR_INDEX,
-      type: "vectorSearch",
-      definition: mergedDefinition,
-    });
-  }
+  await collection.updateSearchIndex(VECTOR_INDEX, mergedDefinition);
   console.log(`Upgrading Vector Search index '${VECTOR_INDEX}' in place...`);
 }
 

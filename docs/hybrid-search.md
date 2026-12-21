@@ -305,7 +305,7 @@ GET /api/search?q=grafting&tags=garden.a&modifiedFrom=2025-04-01T00:00:00.000Z&m
 | Orchard tools | Both | Contains “grafting” and has a matching vector |
 | Orchard excluded | Absent | Modified exactly at the exclusive upper bound |
 
-The fixture also inserts 45 closer vectors in each of three groups that fail the date, trash or tag constraint. A date-only search for `grafting` on March 31, 2025 UTC must find **Earlier journal** by vector alone, even though an unfiltered lookup of the 40 nearest vectors misses it. The test starts with an embedding-only index, upgrades it in place and verifies all three filter fields survive a later dimension change.
+The fixture also inserts 45 closer vectors in each of three groups that fail the date, trash or tag constraint. A date-only search for `grafting` on March 31, 2025 UTC must find **Earlier journal** by vector alone, even though an unfiltered lookup of the 40 nearest vectors misses it. The test creates the index, runs setup again and verifies all three filter fields survive a later dimension change. The [offline tests](../backend/tests/search-indexes.test.ts) check the in-place upgrade command for older indexes. The pinned Atlas Local image rejects in-place vector index updates.
 
 The fixture checks the sum for each hybrid hit. With the provider disabled or returning HTTP 503, only the glossary and tools appear. Title autocomplete for `Orch` with the same filters returns the three in-range notes.
 

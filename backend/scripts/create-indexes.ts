@@ -36,7 +36,7 @@ async function main() {
       `Ensuring Vector Search index ` +
         `(${config.embeddingDimensions} dims, provider: ${config.embeddingProvider})...`,
     );
-    await ensureVectorIndex(notes, db);
+    await ensureVectorIndex(notes);
 
     console.log("\nAny index changes build in the background.");
     console.log("Check Atlas UI to verify index status.");
