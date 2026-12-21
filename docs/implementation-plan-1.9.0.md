@@ -1,8 +1,26 @@
 # Inkleaf 1.9.0 implementation plan
 
-**Status** — Proposed for the next minor release, based on [1.8.0](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0). The formats, API routes and defaults below are design decisions to validate before implementation.
+**Status** — Proposed for the next minor release, based on [1.8.0](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0). The review decisions below set the baseline for A and D. The remaining API and archive details are proposals to validate during implementation.
 
 A user should be able to link two notes offline, rename the destination on a second device, follow the original link after sync, then export both notes and follow the same link in a fresh library. Use that journey as the release test.
+
+## Review decisions for A and D
+
+These choices settle the design questions. The implementation still needs to pass the corresponding checks.
+
+### A. Link semantics
+
+1. **Keep the raw ID in archive v1.** Serialize a confirmed link as `[Orchard](inkleaf:note/507f1f77bcf86cd799439011)`. Use the full 24-hex ID. Show the authored label in preview and reveal the destination when editing the source. A manual edit, explicit bind, repair or import remap may change a target. A rename or formatting pass must preserve it.
+2. **Formatting must preserve links.** Treat Prettier decoding a destination ending in `&#49;` into a valid ID as a bug. Only literal valid source destinations bind. Compare ordered occurrences before applying formatted output, including kind, label, target and repetitions, ignoring offsets. If they differ, leave the editor unchanged and explain why formatting was skipped. Replace the malformed-link exception in the formatter fixture with a regression check against the editor’s actual formatting path. Test a second format and verify no new backlink or save.
+3. **Brackets win over automatic links.** Treat `[[www.example.com]]` and `[[bob@example.com]]` as unbound titles. Preview, Split and editor modifier-click must respect the same source ranges. Suppress external navigation inside those ranges and offer the note picker. Plain URLs and email addresses outside brackets retain normal behavior. A URL that starts before the brackets retains its entire path. Check real rendered actions in C alongside parser fixtures in A.
+
+B, C, E and F can plan against these semantics. Keep the implementation dependencies below. Verify the formatter guard before merging A. Require preview parity in C before the release rehearsal.
+
+### D. Workspace behavior
+
+4. **Allow invisible remote purge IDs for 1.9.0.** Show and count only active favorites. A trashed note regains its star on restore. Remove IDs for confirmed local purges. A remotely purged ID can remain in profile storage if the client lacks reliable per-ID confirmation. Never infer a purge from a missing list entry. Defer persistent cleanup until sync can identify confirmed removals reliably.
+5. **Keep Split keyboard-accessible without a new shortcut.** Provide a focusable Split button, visible focus, selected state and Enter or Space activation. Keep the existing Edit and Preview shortcuts. Verify keyboard access when the window is narrow.
+6. **Give Split priority over the right panel.** Keep at least 300 CSS pixels per pane. When Split is selected, collapse Related notes or Links into a drawer before falling back to the editor. Measure the space after the left sidebar and before the optional right panel to avoid a resize loop. With a 272 px sidebar and 256 px right panel, expect Split at roughly 872 px and both panels at roughly 1,128 px, allowing for borders and dividers. Keep the preferred mode, explain any fallback and restore the layout on resize. Test both resize directions, including 1,023 to 1,024 px, plus sidebar toggles and keyboard focus.
 
 ## Delivery order
 
@@ -24,7 +42,7 @@ Start with a small fixture containing two notes titled **Orchard**, a third note
 
 ## A. Decide how links survive a rename
 
-**Proposed behavior.** Type `[[Orchard]]` to find a note. Choosing a specific match inserts a standard Markdown link such as `[Orchard](inkleaf:note/507f1f77bcf86cd799439011)`. The editor can display a compact label and reveal the source when editing. Preview displays the authored label and exposes the current destination title on focus or hover.
+**Link behavior.** Type `[[Orchard]]` to find a note. Choosing a specific match inserts a standard Markdown link such as `[Orchard](inkleaf:note/507f1f77bcf86cd799439011)`. The editor can display a compact label and reveal the source when editing. Preview displays the authored label and exposes the current destination title on focus or hover.
 
 | Source | Interpretation |
 | --- | --- |
@@ -37,7 +55,7 @@ Start with a small fixture containing two notes titled **Orchard**, a third note
 - Use a Markdown-aware tokenizer compatible with the current GFM preview. Return ordered occurrences with exact UTF-16 start and end offsets, label, kind and optional target ID. Use one parser and serializer for indexing, editor edits, rendering and import rewrites. Validate 24-hex ObjectIds, escape Markdown labels, and leave malformed tokens readable. Replace validated ranges from right to left.
 - For suggestions, trim and normalize titles to NFC, then use deterministic case-insensitive matching. Keep the original title for display. Treat collisions as ambiguous. Store no binding until the author chooses a note. Opening, formatting, syncing or importing a note must never silently bind plain text.
 - Carry confirmed IDs inside the existing Markdown field. This makes them part of normal draft recovery, revision snapshots and Atlas note sync. Backlinks are derived on each device. No second Atlas collection, relationship sync worker or Atlas index upgrade is planned.
-- **Review gate.** Try the syntax in CodeMirror, the Markdown formatter, preview, saved history and an external Markdown reader. Include duplicate titles, emoji before a link, literal brackets, GFM tables, CRLF, repeated references and mixed scripts. Confirm that undo restores the typed text in one step. Decide whether the raw ID is acceptable before freezing archive format v1.
+- **Review gate.** Try the syntax in CodeMirror, the Markdown formatter, preview, saved history and an external Markdown reader. Include duplicate titles, emoji before a link, literal brackets, GFM tables, CRLF, repeated references and mixed scripts. Confirm that undo restores the typed text in one step. Verify the agreed full-ID format before freezing archive format v1.
 
 ## B. Build an offline link index
 
@@ -77,10 +95,10 @@ Both [embedding preparation](../backend/src/services/embeddings.ts) and SQLite F
 
 | Work | Implementation and acceptance |
 | --- | --- |
-| Favorites | Add a star action in the note header and list. Add a Favorites section to [Sidebar.tsx](../frontend/src/components/layout/Sidebar.tsx) using stable IDs, consistent tag filters and the current sort order. Hide trashed favorites and restore their star on undo. Remove IDs after confirmed purge. Never prune from a partial or failed list fetch. |
+| Favorites | Add a star action in the note header and list. Add a Favorites section to [Sidebar.tsx](../frontend/src/components/layout/Sidebar.tsx) using stable IDs, consistent tag filters and the current sort order. Hide trashed favorites and restore their star on undo. Remove confirmed local purges. Tolerate hidden remote purge IDs as described in the review decisions. |
 | Preferences | Persist favorite IDs and preferred view mode in versioned, profile-local storage. Validate reads and tolerate corrupt, unavailable or full storage. Keep the session usable and warn on failed persistence. Do not mark notes dirty or trigger embeddings. |
 | Split view | Extend `viewMode` in [appStore.ts](../frontend/src/stores/appStore.ts) to include `split`. Keep one CodeMirror instance mounted for the active note through mode and width changes. Hide inactive panes from keyboard navigation. Feed the latest draft to a deferred preview and measure typing latency on a large note. |
-| Small windows | Collapse Split to one usable pane when both panes cannot fit. Restore the preferred layout on resize. Preserve existing Edit and Preview shortcuts, formatting, selection, scroll, Find and undo. Keep Trash read-only. |
+| Small windows | Move the right panel to a drawer first. Collapse Split to one usable pane only when both panes still cannot fit. Restore the preferred layout on resize. Preserve existing Edit and Preview shortcuts, formatting, selection, scroll, Find and undo. Keep Trash read-only. |
 
 Test favorites after restart, failed persistence, rename, tag filtering, local and remote trash, restore and purge. Exercise Split alongside the links panel in light and dark themes. Record typing and rendering timings for a near-limit note against 1.8.0 on the same machine.
 
