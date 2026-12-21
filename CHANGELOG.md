@@ -1,6 +1,6 @@
 # Inkleaf release notes
 
-## 1.6.3 · Reliability release candidate
+## 1.6.3 · Reliability release
 
 ### Editing and recovery
 
@@ -17,7 +17,7 @@
 
 ### Setup and maintenance
 
-- Use Node.js 22.13 or newer. Run `pnpm install` after updating. A normal upgrade needs no reseeding or provider switch.
+- Before upgrading, stop the backend and back up the SQLite database and any WAL files. Use Node.js 22.13 or newer and run `pnpm install` after updating. A normal upgrade needs no reseeding or re-embedding.
 - Seed and index creation now use `MONGODB_DB`. Check the target before a forced seed, which still deletes the target collection's contents.
 - Stop the backend before switching providers. Re-embedding prepares vectors before rebuilding the index and keeps unsynced work pending. If a write fails after an index drop, keep the backend stopped and rerun the command after resolving the error. Large libraries need enough memory for the prepared vectors.
 

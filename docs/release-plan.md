@@ -4,13 +4,13 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 
 | Version | Status | User outcome | Depends on |
 | --- | --- | --- | --- |
-| [1.6.3](#163-reliable-edits-and-sync) | Release candidate | Recover interrupted edits and trust local save status | 1.6.2 |
+| [1.6.3](#163-reliable-edits-and-sync) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.6.3) | Recover interrupted edits and trust local save status | 1.6.2 |
 | [1.7.0](#170-revision-history) | Planned | Compare and recover previous versions | Reliable version checks in 1.6.3 |
 | [1.8.0](#180-explain-search-results) | Planned | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
 | [1.9.0](#190-linked-notes-and-library-export) | Planned | Connect notes and move a library safely | History and stable note IDs |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
 
-Only 1.6.3 is in this implementation. Later versions describe the proposed order of work. Dates depend on passing the checks below.
+Versions after 1.6.3 describe the proposed order of work. Dates depend on passing the checks below.
 
 ## 1.6.3 Reliable edits and sync
 
@@ -29,7 +29,7 @@ Run `pnpm test:release` on macOS with Docker running. Local and CI checks use fr
 - [x] Launch Tauri, switch notes before autosave, stop Express and verify draft preview and export. Force the app to quit, reopen the same profile and retry the recovered draft. Verify SQLite content. The test supplies the file destination and exercises the native write.
 - [x] Sync two temporary SQLite stores with a fresh Atlas Local database. Verify late and competing edits, offline creation followed by trash, restore, purge and reconciliation from a fresh third store.
 - [x] Verify Atlas Local text and hybrid results for a literal parent tag, vector-only hits, highlights, trash exclusion and SQLite fallback. Simulate an embedding provider interruption, verify the original vectors and index survive, then retry the dimension change with synthetic vectors.
-- [ ] Review the candidate diff and release notes, then tag and publish only after the native and Atlas Local checks pass.
+- [x] Review the changes and release notes. Verify that the native and Atlas Local checks pass before tagging and publishing.
 
 **Upgrade and rollback.** Stop the backend and back up the SQLite store, including any WAL files, before switching builds. This patch replaces the FTS update trigger without changing note columns. No seed or re-embedding is needed for a routine upgrade. Resolve or export recovered drafts before a downgrade because older builds ignore them. Keep Atlas sync stopped during any restore until the remote identity and pending local rows have been checked. A rollback cannot undo a remote purge.
 
