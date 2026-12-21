@@ -23,6 +23,8 @@ Push and PR checks run both suites without hosted Atlas or provider keys. A sepa
 
 Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md) when configuring the environment, changing embeddings or sync, or touching shortcuts.
 
+**Shared packages.** `packages/note-links` (`@inkleaf/note-links`) holds the note-link parser, serializer and cross-runtime fixtures. Use it for every link parse or rewrite instead of ad hoc regexes. Only a literal, valid `inkleaf:note/<24-hex>` destination binds. Rewrites that must keep links, like the editor's Format command, compare `sameLinkOccurrences` before applying output and leave the editor unchanged with an explanation otherwise. Backend and frontend consume its compiled, gitignored `dist/`. The root, backend and frontend scripts that need it, including `test:atlas` and the Atlas maintenance scripts, run `pnpm --filter @inkleaf/note-links build` first. Add the same step to any new script that imports it. Its `prepare` script only runs when `pnpm install` actually installs or relinks packages, not when `node_modules` is already current. Direct runners such as `pnpm --filter backend exec tsx …`, `node --test …` or an IDE test runner use whatever `dist/` exists, so run that build command after switching branches or editing the package. `pnpm test` runs its Node suite, and `frontend/tests/note-links.test.mjs` compares Node and Chromium results.
+
 ## Runtime and storage
 
 - The root dev scripts use `concurrently`. Vite serves the UI at `http://localhost:5173` in development. The packaged webview loads `frontend/dist`. Both need a **separate Express process**. Keep the unauthenticated API bound to loopback (`127.0.0.1:3001` by default).

@@ -1,0 +1,713 @@
+/**
+ * Shared note-link syntax for Inkleaf.
+ *
+ * Two forms are recognized inside ordinary Markdown text:
+ *
+ * - `[[Title]]` is an **unbound** title reference. It never resolves by
+ *   itself. Suggestions may offer matching notes, but nothing binds until
+ *   the author chooses one.
+ * - `[Label](inkleaf:note/<24-hex ObjectId>)` is a standard Markdown inline
+ *   link **bound** to that exact note. Renaming the destination changes
+ *   neither the ID nor the authored label.
+ *
+ * Parsing uses the same micromark/mdast GFM stack as the preview
+ * (`react-markdown` + `remark-gfm`), so code, raw HTML, images, external
+ * links and escaped syntax are literal exactly where the preview treats them
+ * as literal. Offsets are UTF-16 code unit indexes into the original string,
+ * suitable for `String.prototype.slice` and CodeMirror positions.
+ *
+ * Deliberate rules:
+ * - `![[Title]]` (an embed elsewhere) is literal and reported nowhere.
+ *   Escaping the `!` makes the `[[Title]]` a reference again.
+ * - A `[[…]]` never spans lines, brackets or other inline nodes, so
+ *   `[[*Title*]]` and `[[a `b`]]` stay literal.
+ * - When `[Title]` is a defined link reference, `[[Title]]` is a reference
+ *   link in CommonMark and is not reported.
+ * - Text between inline HTML tags is Markdown, so references there count.
+ *   HTML blocks are literal.
+ * - A `[[` inside a URL that the preview autolinks is part of that URL. A
+ *   URL that starts inside the brackets, as in `[[www.example.com]]`, is
+ *   part of a title, although the preview shows it as a link.
+ * - Labels are display text: hard breaks become spaces, raw HTML tags are
+ *   dropped and images contribute their alt text.
+ * - Only a literal, valid source destination binds. Rewrites that must keep
+ *   links, such as the editor's Format command, check `sameLinkOccurrences`
+ *   and refuse output that adds, drops or retargets a link.
+ *
+ * Brackets win over automatic links: the `start`..`end` range of every
+ * occurrence, bound or unbound, is note-link territory. Preview, Split and
+ * editor modifier-click should suppress external navigation inside those
+ * ranges, even where GFM autolinks a URL or email inside `[[…]]`, and offer
+ * the note picker instead. URLs and emails outside every range keep normal
+ * behavior, and a URL that starts before `[[` keeps its whole path (no
+ * occurrence is reported inside it). `malformed` ranges are internal too and
+ * must never reach an external opener.
+ */
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
+import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
+import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
+import { gfm } from "micromark-extension-gfm";
+import { decodeString } from "micromark-util-decode-string";
+
+/** Increment whenever parse results can change for the same input. */
+export const NOTE_LINK_PARSER_VERSION = 1;
+
+/** URL prefix of a bound note link. */
+export const NOTE_LINK_PREFIX = "inkleaf:note/";
+
+export type NoteLinkKind = "bound" | "unbound";
+
+export interface NoteLinkOccurrence {
+  /** Zero-based position among the occurrences of this document. */
+  ordinal: number;
+  kind: NoteLinkKind;
+  /** Source range of the whole token, `[[…]]` or `[…](…)`. */
+  start: number;
+  end: number;
+  /**
+   * Display label for storage and lists: escapes and character references
+   * decoded, each run of spaces, tabs and line breaks collapsed to one
+   * space, then trimmed. The authored source is `labelStart`..`labelEnd`.
+   */
+  label: string;
+  /** Raw source range of the label between the brackets. */
+  labelStart: number;
+  labelEnd: number;
+  /** Lowercase 24-hex ObjectId for bound links, otherwise null. */
+  targetId: string | null;
+  /** Source range of the ID inside the destination, otherwise null. */
+  targetStart: number | null;
+  targetEnd: number | null;
+}
+
+export type MalformedNoteLinkReason =
+  | "invalid-target"
+  | "autolink"
+  | "reference"
+  | "definition";
+
+/**
+ * An `inkleaf:` destination that does not form a valid bound link. It stays
+ * readable Markdown and is never reported as an occurrence, but renderers
+ * need it so they never hand an internal URL to an external opener.
+ */
+export interface MalformedNoteLink {
+  reason: MalformedNoteLinkReason;
+  start: number;
+  end: number;
+  url: string;
+}
+
+export interface NoteLinkScan {
+  occurrences: NoteLinkOccurrence[];
+  malformed: MalformedNoteLink[];
+}
+
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
+const INTERNAL_SCHEME = /^\s*inkleaf:/i;
+// Nodes whose content Markdown already treats as literal or as another
+// destination. Their descendants never contain note links.
+const LITERAL_NODES = new Set([
+  "code",
+  "inlineCode",
+  "html",
+  "image",
+  "imageReference",
+  "footnoteReference",
+  "yaml",
+  "toml",
+  "math",
+  "inlineMath",
+]);
+
+export function isObjectIdHex(value: string): boolean {
+  return OBJECT_ID.test(value);
+}
+
+/** True for any `inkleaf:` URL, valid or not. Never open these externally. */
+export function isInternalNoteUrl(url: string): boolean {
+  return INTERNAL_SCHEME.test(url);
+}
+
+/** Returns the lowercase target ID of a valid note URL, otherwise null. */
+export function parseNoteUrl(url: string): string | null {
+  if (!url.startsWith(NOTE_LINK_PREFIX)) return null;
+  const id = url.slice(NOTE_LINK_PREFIX.length);
+  return isObjectIdHex(id) ? id.toLowerCase() : null;
+}
+
+export function formatNoteUrl(id: string): string {
+  if (!isObjectIdHex(id)) throw new TypeError(`Invalid note ID: ${id}`);
+  return NOTE_LINK_PREFIX + id.toLowerCase();
+}
+
+interface Point {
+  offset?: number;
+}
+interface MdNode {
+  type: string;
+  url?: string;
+  value?: string;
+  alt?: string | null;
+  children?: MdNode[];
+  position?: { start: Point; end: Point };
+}
+
+// GFM as in remark-gfm, minus one step. The autolink-literal *transform*
+// re-splits text after parsing into nodes without source positions (for
+// example `"www.example.com"`), which would hide every reference in that
+// text. Autolink literals that micromark tokenizes still become positioned
+// link nodes. `transformedUrlRanges` runs the same transform on each text
+// value separately to find the URLs it would link.
+const { transforms: autolinkTransforms, ...autolinkLiteralRest } =
+  gfmAutolinkLiteralFromMarkdown();
+const autolinkLiteral = { ...autolinkLiteralRest, transforms: [] };
+const autolinkTransform = autolinkTransforms![0] as unknown as (tree: MdNode) => void;
+
+function parseTree(markdown: string): MdNode {
+  return fromMarkdown(markdown, {
+    extensions: [gfm()],
+    mdastExtensions: [
+      autolinkLiteral,
+      gfmFootnoteFromMarkdown(),
+      gfmStrikethroughFromMarkdown(),
+      gfmTableFromMarkdown(),
+      gfmTaskListItemFromMarkdown(),
+    ],
+  }) as MdNode;
+}
+
+/**
+ * Collapses every run of spaces, tabs and line breaks to one space and
+ * trims, as stored and listed. Prettier collapses label whitespace the same
+ * way, so formatting never changes a display label.
+ */
+export function normalizeLabel(label: string): string {
+  return label.replace(/[ \t\r\n]+/g, " ").trim();
+}
+
+/** Scans Markdown for note links and malformed internal destinations. */
+export function scanNoteLinks(markdown: string): NoteLinkScan {
+  // micromark drops one leading byte order mark from its offsets. Parse the
+  // original string so a second mark stays content, as in the preview.
+  const bom = markdown.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const source = bom ? markdown.slice(1) : markdown;
+  const occurrences: Omit<NoteLinkOccurrence, "ordinal">[] = [];
+  const malformed: MalformedNoteLink[] = [];
+
+  const visit = (node: MdNode) => {
+    if (LITERAL_NODES.has(node.type)) return;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (node.type === "text") {
+      if (start !== undefined && end !== undefined)
+        scanTitleReferences(source, start, end, node.value ?? "", occurrences);
+      return;
+    }
+    if (node.type === "link" || node.type === "definition") {
+      if (start === undefined || end === undefined) return;
+      const url = node.url ?? "";
+      if (!isInternalNoteUrl(url)) return;
+      if (node.type === "definition") {
+        malformed.push({ reason: "definition", start, end, url });
+        return;
+      }
+      const bound = readBoundLink(source, node, start, end);
+      if (typeof bound === "string") {
+        malformed.push({ reason: bound, start, end, url });
+      } else {
+        occurrences.push(bound);
+      }
+      return;
+    }
+    // Reference-style links are external links or, through an internal
+    // definition, reported below. Their labels stay literal.
+    if (node.type === "linkReference") return;
+    for (const child of node.children ?? []) visit(child);
+  };
+  const tree = parseTree(markdown);
+  visit(tree);
+
+  // Reference-style links resolve through definitions. Report their uses so
+  // a renderer can treat every resolved internal URL as internal.
+  if (malformed.some((m) => m.reason === "definition")) {
+    collectInternalReferences(tree, malformed);
+  }
+
+  occurrences.sort((a, b) => a.start - b.start);
+  malformed.sort((a, b) => a.start - b.start);
+  return {
+    occurrences: occurrences.map((occurrence, ordinal) =>
+      shift({ ordinal, ...occurrence }, bom),
+    ),
+    malformed: malformed.map((m) => shift(m, bom)),
+  };
+}
+
+/** Ordered bound and unbound note-link occurrences. */
+export function parseNoteLinks(markdown: string): NoteLinkOccurrence[] {
+  return scanNoteLinks(markdown).occurrences;
+}
+
+/**
+ * True when two versions of a document contain the same note links in the
+ * same order: kind, display label and target, with repetitions. Offsets and
+ * the surrounding text may change. Guards rewrites that must not change
+ * links, such as formatting.
+ */
+export function sameLinkOccurrences(before: string, after: string): boolean {
+  if (before === after) return true;
+  // Every occurrence needs a literal `[[` or `inkleaf:note/` in the source.
+  // Skip parsing large documents that cannot contain either.
+  if (!mayContainLinks(before) && !mayContainLinks(after)) return true;
+  const a = parseNoteLinks(before);
+  const b = parseNoteLinks(after);
+  return (
+    a.length === b.length &&
+    a.every(
+      (o, i) =>
+        o.kind === b[i].kind && o.label === b[i].label && o.targetId === b[i].targetId,
+    )
+  );
+}
+
+function mayContainLinks(markdown: string): boolean {
+  return markdown.includes("[[") || markdown.includes(NOTE_LINK_PREFIX);
+}
+
+function shift<T extends { start: number; end: number }>(value: T, by: number): T {
+  if (!by) return value;
+  const out: Record<string, unknown> = { ...value };
+  for (const key of [
+    "start",
+    "end",
+    "labelStart",
+    "labelEnd",
+    "targetStart",
+    "targetEnd",
+  ]) {
+    if (typeof out[key] === "number") out[key] = (out[key] as number) + by;
+  }
+  return out as T;
+}
+
+function collectInternalReferences(tree: MdNode, malformed: MalformedNoteLink[]) {
+  const definitions = new Map<string, string>();
+  const walk = (node: MdNode, fn: (node: MdNode) => void) => {
+    fn(node);
+    if (!LITERAL_NODES.has(node.type))
+      for (const child of node.children ?? []) walk(child, fn);
+  };
+  walk(tree, (node) => {
+    const n = node as MdNode & { identifier?: string };
+    if (n.type === "definition" && n.identifier && !definitions.has(n.identifier))
+      definitions.set(n.identifier, n.url ?? "");
+  });
+  walk(tree, (node) => {
+    const n = node as MdNode & { identifier?: string };
+    if (n.type !== "linkReference" || !n.identifier) return;
+    const url = definitions.get(n.identifier);
+    const start = n.position?.start.offset;
+    const end = n.position?.end.offset;
+    if (url !== undefined && isInternalNoteUrl(url) && start !== undefined && end !== undefined)
+      malformed.push({ reason: "reference", start, end, url });
+  });
+}
+
+function readBoundLink(
+  source: string,
+  node: MdNode,
+  start: number,
+  end: number,
+): Omit<NoteLinkOccurrence, "ordinal"> | MalformedNoteLinkReason {
+  if (source[start] !== "[") return "autolink";
+  const children = node.children ?? [];
+  const contentEnd = children.length
+    ? (children[children.length - 1].position?.end.offset ?? start + 1)
+    : start + 1;
+  // Only whitespace and container prefixes (`>`, indentation) can follow
+  // the last child, so the first `](` after it closes the label.
+  const labelEnd = source.indexOf("](", contentEnd);
+  if (labelEnd < 0 || labelEnd >= end) return "invalid-target";
+
+  // The destination may follow on the next line, behind a container
+  // prefix, and may be wrapped in angle brackets.
+  const targetStart =
+    source.indexOf(NOTE_LINK_PREFIX, labelEnd + 2) + NOTE_LINK_PREFIX.length;
+  if (targetStart < NOTE_LINK_PREFIX.length || targetStart >= end) return "invalid-target";
+  const between = source.slice(labelEnd + 2, targetStart - NOTE_LINK_PREFIX.length);
+  if (!/^[ \t\r\n>]*<?$/.test(between)) return "invalid-target";
+  const angled = between.endsWith("<");
+  const targetEnd = targetStart + 24;
+  const id = source.slice(targetStart, targetEnd);
+  if (!isObjectIdHex(id)) return "invalid-target";
+  const after = source[targetEnd];
+  if (angled ? after !== ">" : !(after === ")" || /\s/.test(after ?? "")))
+    return "invalid-target";
+  // The decoded URL must agree with the literal source, so an encoded or
+  // escaped destination is never silently treated as bound.
+  if (node.url !== NOTE_LINK_PREFIX + id) return "invalid-target";
+  if (targetEnd >= end) return "invalid-target";
+
+  return {
+    kind: "bound",
+    start,
+    end,
+    label: normalizeLabel(labelText(node)),
+    labelStart: start + 1,
+    labelEnd,
+    targetId: id.toLowerCase(),
+    targetStart,
+    targetEnd,
+  };
+}
+
+/**
+ * Visible text of a link label as the preview shows it: hard breaks become
+ * spaces, raw HTML tags disappear and images contribute their alt text.
+ */
+function labelText(node: MdNode): string {
+  if (node.type === "break") return " ";
+  if (node.type === "html") return "";
+  if (node.type === "image") return node.alt ?? "";
+  if (typeof node.value === "string") return node.value;
+  return (node.children ?? []).map(labelText).join("");
+}
+
+/**
+ * Value ranges that the GFM autolink-literal transform turns into links in
+ * one text node, from running that transform on the value alone. The
+ * transform only ever sees one text node at a time, so this is exact.
+ */
+function transformedUrlRanges(value: string): [number, number][] {
+  const paragraph: MdNode = { type: "paragraph", children: [{ type: "text", value }] };
+  autolinkTransform({ type: "root", children: [paragraph] });
+  const ranges: [number, number][] = [];
+  let offset = 0;
+  for (const child of paragraph.children ?? []) {
+    const length = labelText(child).length;
+    if (child.type === "link") ranges.push([offset, offset + length]);
+    offset += length;
+  }
+  // The pieces must reassemble the value. Otherwise report the whole value
+  // as linked so no reference inside a possible URL is ever bound.
+  return offset === value.length ? ranges : ranges.length ? [[0, value.length]] : [];
+}
+
+const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/;
+const CHARACTER_REFERENCE = /&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{0,31});/y;
+
+/**
+ * Maps source offsets of one text node to indexes in its decoded value.
+ * The value drops escapes, decodes references and omits container prefixes
+ * and indentation after line endings. Returns null if they do not align.
+ */
+function sourceToValue(source: string, from: number, to: number, value: string) {
+  const map = new Int32Array(to - from + 1);
+  let i = from;
+  let j = 0;
+  while (i < to) {
+    if (source[i] === "\\" && i + 1 < to && ASCII_PUNCTUATION.test(source[i + 1]) && value[j] === source[i + 1]) {
+      map[i - from] = map[i + 1 - from] = j;
+      i += 2;
+      j++;
+      continue;
+    }
+    if (source[i] === "&") {
+      CHARACTER_REFERENCE.lastIndex = i;
+      const match = CHARACTER_REFERENCE.exec(source);
+      if (match && match.index + match[0].length <= to) {
+        const decoded = decodeString(match[0]);
+        if (decoded !== match[0] && value.startsWith(decoded, j)) {
+          for (let k = 0; k < match[0].length; k++) map[i + k - from] = j;
+          i += match[0].length;
+          j += decoded.length;
+          continue;
+        }
+      }
+    }
+    map[i - from] = j;
+    if (source[i] === value[j]) j++;
+    i++;
+  }
+  map[to - from] = j;
+  return j === value.length ? map : null;
+}
+
+/**
+ * Finds `[[…]]` in the source range of one text node. A text node covers
+ * literal characters, escapes and character references, so scanning its raw
+ * source honors backslash escapes and ignores `&#91;`-style brackets.
+ * References never span a line, a bracket or another inline node.
+ */
+function scanTitleReferences(
+  source: string,
+  from: number,
+  to: number,
+  value: string,
+  out: Omit<NoteLinkOccurrence, "ordinal">[],
+) {
+  // A reference whose `[[` lies inside a URL that the preview links is part
+  // of that URL. A URL that starts inside the brackets is part of a title.
+  let insideUrl: ((offset: number) => boolean) | undefined;
+  const isInsideUrl = (offset: number) => {
+    if (!insideUrl) {
+      const ranges = transformedUrlRanges(value);
+      const map = ranges.length ? sourceToValue(source, from, to, value) : null;
+      insideUrl = !ranges.length
+        ? () => false
+        : (at) => {
+            // Without an alignment, stay on the safe side: no binding.
+            if (!map) return true;
+            const index = map[at - from];
+            return ranges.some(([s, e]) => index >= s && index < e);
+          };
+    }
+    return insideUrl(offset);
+  };
+  for (let i = from; i < to - 1; i++) {
+    const c = source[i];
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (c !== "[" || source[i + 1] !== "[") continue;
+    // `![[…]]` is an embed in other editors. Leave it literal, unless the
+    // `!` itself is escaped (the escape loop above skips that `!`).
+    if (i > from && source[i - 1] === "!" && !escapedAt(source, from, i - 1)) continue;
+    if (isInsideUrl(i)) continue;
+    let j = i + 2;
+    let closed = false;
+    while (j < to) {
+      const d = source[j];
+      if (d === "\\" && j + 1 < to && source[j + 1] !== "\n" && source[j + 1] !== "\r") {
+        j += 2;
+        continue;
+      }
+      if (d === "]") {
+        closed = j + 1 < to && source[j + 1] === "]";
+        break;
+      }
+      if (d === "[" || d === "\n" || d === "\r") break;
+      j++;
+    }
+    if (!closed) continue;
+    const label = normalizeLabel(decodeString(source.slice(i + 2, j)));
+    if (!label) continue;
+    out.push({
+      kind: "unbound",
+      start: i,
+      end: j + 2,
+      label,
+      labelStart: i + 2,
+      labelEnd: j,
+      targetId: null,
+      targetStart: null,
+      targetEnd: null,
+    });
+    i = j + 1;
+  }
+}
+
+/** True when the character at `index` is escaped by an odd backslash run. */
+function escapedAt(source: string, from: number, index: number): boolean {
+  let count = 0;
+  for (let k = index - 1; k >= from && source[k] === "\\"; k--) count++;
+  return count % 2 === 1;
+}
+
+// ---------------------------------------------------------------------------
+// Serialization
+
+/**
+ * Escapes text so it renders literally inside a link label or `[[…]]`.
+ * Line breaks collapse to one space, as in `normalizeLabel`, because
+ * neither form spans lines. Parsing the result yields `normalizeLabel(label)`.
+ */
+export function escapeLinkLabel(label: string): string {
+  return label
+    .replace(/[ \t]*(?:\r\n|\r|\n)[ \t]*/g, " ")
+    .replace(/[\\[\]*_`<>|~!]/g, "\\$&")
+    .replace(/&(?=#?[0-9A-Za-z]+;)/g, "\\&")
+    // `[^1]` would become a footnote call when `[^1]:` is defined.
+    .replace(/^\^/, "\\^");
+}
+
+/** `[Label](inkleaf:note/<id>)` with an escaped label. */
+export function serializeNoteLink(label: string, id: string): string {
+  return `[${escapeLinkLabel(label)}](${formatNoteUrl(id)})`;
+}
+
+/** `[[Title]]` with an escaped title. Rejects blank titles. */
+export function serializeTitleReference(title: string): string {
+  if (!normalizeLabel(title)) throw new TypeError("A title reference needs a title");
+  return `[[${escapeLinkLabel(title)}]]`;
+}
+
+// ---------------------------------------------------------------------------
+// Range replacement
+
+export interface RangeReplacement {
+  start: number;
+  end: number;
+  text: string;
+  /** When given, the current source of the range must equal this value. */
+  expected?: string;
+}
+
+export class RangeReplacementError extends Error {}
+
+function isHighSurrogate(code: number) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+function isLowSurrogate(code: number) {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/**
+ * Applies non-overlapping replacements from right to left so earlier offsets
+ * stay valid. Every range is validated against the source before any change:
+ * integer bounds, no split surrogate pair, no overlap, matching `expected`.
+ */
+export function applyRangeReplacements(
+  source: string,
+  replacements: readonly RangeReplacement[],
+): string {
+  const sorted = [...replacements].sort((a, b) => b.start - a.start || b.end - a.end);
+  let previous: RangeReplacement | undefined;
+  for (const r of sorted) {
+    if (
+      !Number.isInteger(r.start) ||
+      !Number.isInteger(r.end) ||
+      r.start < 0 ||
+      r.end < r.start ||
+      r.end > source.length
+    )
+      throw new RangeReplacementError(`Invalid range ${r.start}-${r.end}`);
+    for (const edge of [r.start, r.end]) {
+      if (
+        edge > 0 &&
+        edge < source.length &&
+        isHighSurrogate(source.charCodeAt(edge - 1)) &&
+        isLowSurrogate(source.charCodeAt(edge))
+      )
+        throw new RangeReplacementError(`Range ${r.start}-${r.end} splits a character`);
+    }
+    // Ranges may touch but not overlap. Two insertions at one point would
+    // have an ambiguous order.
+    if (
+      previous &&
+      (r.end > previous.start ||
+        (r.start === r.end && previous.start === previous.end && r.start === previous.start))
+    )
+      throw new RangeReplacementError(`Range ${r.start}-${r.end} overlaps another`);
+    if (r.expected !== undefined && source.slice(r.start, r.end) !== r.expected)
+      throw new RangeReplacementError(`Range ${r.start}-${r.end} no longer matches`);
+    previous = r;
+  }
+  // Validated right to left; assemble left to right in one pass.
+  const parts: string[] = [];
+  let cursor = 0;
+  for (let k = sorted.length - 1; k >= 0; k--) {
+    const r = sorted[k];
+    parts.push(source.slice(cursor, r.start), r.text);
+    cursor = r.end;
+  }
+  parts.push(source.slice(cursor));
+  return parts.join("");
+}
+
+/**
+ * Rewrites bound destinations through an ID map, leaving labels, unmapped
+ * links, code and every other byte unchanged.
+ */
+export function remapNoteLinkTargets(
+  markdown: string,
+  map: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): string {
+  const lookup = (id: string) =>
+    map instanceof Map ? map.get(id) : (map as Record<string, string>)[id];
+  const replacements: RangeReplacement[] = [];
+  for (const o of parseNoteLinks(markdown)) {
+    if (o.kind !== "bound" || o.targetId === null) continue;
+    const next = lookup(o.targetId);
+    if (next === undefined) continue;
+    if (!isObjectIdHex(next)) throw new TypeError(`Invalid note ID: ${next}`);
+    replacements.push({
+      start: o.targetStart!,
+      end: o.targetEnd!,
+      expected: markdown.slice(o.targetStart!, o.targetEnd!),
+      text: next.toLowerCase(),
+    });
+  }
+  return applyRangeReplacements(markdown, replacements);
+}
+
+/** Replaces one occurrence with a bound link after checking its source. */
+export function bindOccurrence(
+  markdown: string,
+  occurrence: Pick<NoteLinkOccurrence, "start" | "end" | "label">,
+  expectedSource: string,
+  id: string,
+): string {
+  return applyRangeReplacements(markdown, [
+    {
+      start: occurrence.start,
+      end: occurrence.end,
+      expected: expectedSource,
+      text: serializeNoteLink(occurrence.label, id),
+    },
+  ]);
+}
+
+// ---------------------------------------------------------------------------
+// Title matching for suggestions. Nothing here binds a link.
+
+/**
+ * Trim, collapse runs of spaces, tabs and line breaks to one space (as in
+ * labels), NFC, then a locale-independent approximation of full case folding:
+ * lower, upper, lower. `ẞ`, `ß` and `SS` all become `ss`, and the result is
+ * idempotent. Keep the original title for display.
+ */
+export function normalizeTitle(title: string): string {
+  return title
+    .trim()
+    .replace(/[ \t\r\n]+/g, " ")
+    .normalize("NFC")
+    .toLowerCase()
+    .toUpperCase()
+    .toLowerCase()
+    .normalize("NFC");
+}
+
+export interface TitleMatch<T> {
+  /** `none`, one `unique` candidate, or an `ambiguous` collision. */
+  status: "none" | "unique" | "ambiguous";
+  matches: T[];
+}
+
+/**
+ * Notes whose normalized title equals the query, in input order. A unique
+ * match is still only a suggestion that the author must confirm.
+ */
+export function matchTitle<T extends { title: string }>(
+  query: string,
+  notes: readonly T[],
+): TitleMatch<T> {
+  const key = normalizeTitle(query);
+  const matches = key ? notes.filter((n) => normalizeTitle(n.title) === key) : [];
+  return {
+    status: matches.length === 0 ? "none" : matches.length === 1 ? "unique" : "ambiguous",
+    matches,
+  };
+}
+
+export function isAmbiguousTitle(
+  query: string,
+  notes: readonly { title: string }[],
+): boolean {
+  return matchTitle(query, notes).status === "ambiguous";
+}

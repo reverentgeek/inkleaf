@@ -16,6 +16,7 @@ import { EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import * as prettier from "prettier/standalone";
 import * as markdownPlugin from "prettier/plugins/markdown";
+import { sameLinkOccurrences } from "@inkleaf/note-links";
 import { useAppStore } from "../../stores/appStore";
 
 const urlPattern = /https?:\/\/[^\s)>\]]+/g;
@@ -177,6 +178,14 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
 
       // If the user typed while prettier was running, discard the result
       if (!view.dom.isConnected || view.state.doc.toString() !== oldText) return;
+
+      // Formatting must never add, drop or retarget a note link.
+      if (!sameLinkOccurrences(oldText, formatted)) {
+        useAppStore.getState().showToast({
+          message: "Formatting skipped because it would change a note link.",
+        });
+        return;
+      }
 
       // Save cursor line/column so we can restore after formatting.
       // Line/column survives table reformatting (prettier pads cells but

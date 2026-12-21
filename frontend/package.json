@@ -4,8 +4,8 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"dev": "vite",
-		"build": "tsc && vite build",
+		"dev": "pnpm --filter @inkleaf/note-links build && vite",
+		"build": "pnpm --filter @inkleaf/note-links build && tsc && vite build",
 		"test": "pnpm --filter backend build && pnpm build && node --test tests/*.test.mjs",
 		"test:desktop": "node tests/desktop/run.mjs",
 		"build:desktop": "tauri build",
@@ -17,6 +17,7 @@
 		"@codemirror/state": "^6.7.6",
 		"@codemirror/theme-one-dark": "^6.1.3",
 		"@codemirror/view": "^6.44.3",
+		"@inkleaf/note-links": "workspace:*",
 		"@tauri-apps/api": "^2.13.0",
 		"@tauri-apps/plugin-dialog": "^2.9.0",
 		"@tauri-apps/plugin-fs": "^2.8.0",

@@ -4,15 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "build": "tsc && tsc --noEmit -p tsconfig.scripts.json",
-    "test": "tsx --test tests/*.test.ts",
-    "test:atlas": "bash scripts/test-atlas.sh",
-    "seed": "tsx scripts/seed.ts",
-    "create-indexes": "tsx scripts/create-indexes.ts",
-    "reembed": "tsx scripts/reembed.ts"
+    "dev": "pnpm --filter @inkleaf/note-links build && tsx watch src/index.ts",
+    "build": "pnpm --filter @inkleaf/note-links build && tsc && tsc --noEmit -p tsconfig.scripts.json",
+    "test": "pnpm --filter @inkleaf/note-links build && tsx --test tests/*.test.ts",
+    "test:atlas": "pnpm --filter @inkleaf/note-links build && bash scripts/test-atlas.sh",
+    "seed": "pnpm --filter @inkleaf/note-links build && tsx scripts/seed.ts",
+    "create-indexes": "pnpm --filter @inkleaf/note-links build && tsx scripts/create-indexes.ts",
+    "reembed": "pnpm --filter @inkleaf/note-links build && tsx scripts/reembed.ts"
   },
   "dependencies": {
+    "@inkleaf/note-links": "workspace:*",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",

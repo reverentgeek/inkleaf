@@ -1,8 +1,28 @@
 # Project Structure
 
 A quick tour of how the repo is laid out and which piece does what. It's a pnpm
-workspace with two packages, `backend/` and `frontend/`, plus a Tauri shell
-nested inside the frontend.
+workspace with two apps, `backend/` and `frontend/`, a shared library in
+`packages/note-links/`, plus a Tauri shell nested inside the frontend.
+
+## Shared note links (`packages/note-links/`)
+
+`@inkleaf/note-links` parses and writes the note-link syntax planned for 1.9.0:
+`[[Title]]` for an unbound title reference and
+`[Label](inkleaf:note/<id>)` for a link bound to one note. It uses the same
+micromark GFM parser as the preview, so code, raw HTML, images and external
+links stay literal. It returns occurrences with exact UTF-16 offsets, escapes
+labels, applies validated range replacements and normalizes titles for
+suggestions without binding anything. `src/fixtures.ts` holds fixtures that
+the package, backend and Chromium tests share.
+
+Consumers import the compiled, gitignored `dist/`. Every root, backend and
+frontend script that needs it runs `pnpm --filter @inkleaf/note-links build`
+first. That build is incremental, so repeating it is cheap. The package's
+`prepare` script also builds it during a fresh `pnpm install`, but not when
+`node_modules` is already up to date. If you run tests or scripts directly,
+for example with `node --test`, `pnpm --filter backend exec tsx` or an IDE,
+run that build command yourself after switching branches or editing the
+package.
 
 ## Backend (`backend/`)
 
