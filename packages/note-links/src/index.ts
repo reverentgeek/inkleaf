@@ -175,17 +175,53 @@ const { transforms: autolinkTransforms, ...autolinkLiteralRest } =
 const autolinkLiteral = { ...autolinkLiteralRest, transforms: [] };
 const autolinkTransform = autolinkTransforms![0] as unknown as (tree: MdNode) => void;
 
+function mdastExtensions() {
+  return [
+    autolinkLiteral,
+    gfmFootnoteFromMarkdown(),
+    gfmStrikethroughFromMarkdown(),
+    gfmTableFromMarkdown(),
+    gfmTaskListItemFromMarkdown(),
+  ];
+}
+
 function parseTree(markdown: string): MdNode {
   return fromMarkdown(markdown, {
     extensions: [gfm()],
-    mdastExtensions: [
-      autolinkLiteral,
-      gfmFootnoteFromMarkdown(),
-      gfmStrikethroughFromMarkdown(),
-      gfmTableFromMarkdown(),
-      gfmTaskListItemFromMarkdown(),
-    ],
+    mdastExtensions: mdastExtensions(),
   }) as MdNode;
+}
+
+/**
+ * The exact syntax configuration this parser uses, for renderers that must
+ * agree with it, such as the preview's remark pipeline. It is GFM as in
+ * remark-gfm except that the autolink-literal transform is returned
+ * separately: run `autolinkTransform(tree)` after handling note links, so
+ * every text node still has a source position while note-link ranges are
+ * mapped, and URLs inside `[[…]]` are never linked.
+ */
+export function noteLinkSyntax() {
+  return {
+    micromarkExtensions: [gfm()],
+    fromMarkdownExtensions: mdastExtensions(),
+    autolinkTransform: autolinkTransform as (tree: unknown) => void,
+  };
+}
+
+/**
+ * Maps the source range `from`..`to` of one text node to indexes in its
+ * decoded `value`: `map[offset - from]` is the value index of that source
+ * offset, and `map[to - from] === value.length`. The value drops escapes,
+ * decodes character references and omits container prefixes. Null when the
+ * two cannot be aligned, in which case callers must not split the node.
+ */
+export function textValueOffsets(
+  source: string,
+  from: number,
+  to: number,
+  value: string,
+): Int32Array | null {
+  return sourceToValue(source, from, to, value);
 }
 
 /**
@@ -199,8 +235,19 @@ export function normalizeLabel(label: string): string {
 
 /** Scans Markdown for note links and malformed internal destinations. */
 export function scanNoteLinks(markdown: string): NoteLinkScan {
-  // micromark drops one leading byte order mark from its offsets. Parse the
-  // original string so a second mark stays content, as in the preview.
+  // Parse the original string so a second byte order mark stays content,
+  // as in the preview.
+  return scanNoteLinkTree(markdown, parseTree(markdown));
+}
+
+/**
+ * The same scan over a tree already parsed from `markdown` with
+ * `noteLinkSyntax()` (before its autolink transform and before any other
+ * change), such as the tree a remark pipeline builds. Results are identical
+ * to `scanNoteLinks(markdown)` and the tree is not modified.
+ */
+export function scanNoteLinkTree(markdown: string, root: unknown): NoteLinkScan {
+  // micromark drops one leading byte order mark from its offsets.
   const bom = markdown.charCodeAt(0) === 0xfeff ? 1 : 0;
   const source = bom ? markdown.slice(1) : markdown;
   const occurrences: Omit<NoteLinkOccurrence, "ordinal">[] = [];
@@ -244,7 +291,7 @@ export function scanNoteLinks(markdown: string): NoteLinkScan {
     if (node.type === "linkReference") return;
     for (const child of node.children ?? []) visit(child);
   };
-  const tree = parseTree(markdown);
+  const tree = root as MdNode;
   visit(tree);
 
   // Reference-style links resolve through definitions. Report their uses so
@@ -717,6 +764,42 @@ export function remapNoteLinkTargets(
     });
   }
   return applyRangeReplacements(markdown, replacements);
+}
+
+/**
+ * Replaces every note-link occurrence with its display label and every
+ * malformed internal destination with its label, or nothing when it has
+ * none, so generated IDs and `inkleaf:` URLs never leave the app as text.
+ * Code, external links and every other byte stay unchanged. Used to prepare
+ * text for embeddings and search snippets.
+ */
+export function projectNoteLinks(markdown: string): string {
+  if (!mayContainNoteLinkSyntax(markdown)) return markdown;
+  return projectScannedLinks(markdown, scanNoteLinks(markdown));
+}
+
+/**
+ * `projectNoteLinks` from a scan of the same text, for callers that already
+ * have one. Only ranges and labels are read.
+ */
+export function projectScannedLinks(
+  markdown: string,
+  scan: {
+    occurrences: readonly { start: number; end: number; label: string }[];
+    malformed: readonly { start: number; end: number; label: string }[];
+  },
+): string {
+  const replacements: RangeReplacement[] = [
+    ...scan.occurrences.map((o) => ({ start: o.start, end: o.end, text: o.label })),
+    ...scan.malformed.map((m) => ({ start: m.start, end: m.end, text: m.label })),
+  ];
+  // Malformed reference uses can sit inside nothing else, and occurrences
+  // never overlap malformed ranges, but drop any overlap defensively.
+  replacements.sort((a, b) => a.start - b.start || a.end - b.end);
+  const kept: RangeReplacement[] = [];
+  for (const r of replacements)
+    if (!kept.length || r.start >= kept[kept.length - 1].end) kept.push(r);
+  return applyRangeReplacements(markdown, kept);
 }
 
 /** Replaces one occurrence with a bound link after checking its source. */

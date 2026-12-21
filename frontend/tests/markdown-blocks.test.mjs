@@ -91,3 +91,119 @@ test("random combinations of fragments render identically", () => {
   // Guard against rules so strict that the comparison becomes vacuous.
   assert.ok(split > 200, `only ${split} of 2000 notes were split`);
 });
+
+// The preview's own Markdown plugin with note links: chunks must still
+// reproduce the whole render, and brackets must win in both.
+// Bundled with Vite, so this runs on any supported Node.
+async function loadPreviewLinks() {
+  const { build } = await import("vite");
+  const { fileURLToPath } = await import("node:url");
+  const result = await build({
+    root: fileURLToPath(new URL("..", import.meta.url)),
+    configFile: false,
+    logLevel: "warn",
+    publicDir: false,
+    // Node conditions, with every dependency bundled into one module.
+    ssr: { noExternal: true },
+    build: {
+      write: false,
+      minify: false,
+      emptyOutDir: false,
+      copyPublicDir: false,
+      ssr: fileURLToPath(new URL("../src/lib/previewLinks.ts", import.meta.url)),
+    },
+  });
+  const outputs = (Array.isArray(result) ? result : [result]).flatMap((r) => r.output);
+  const [chunk] = outputs.filter((o) => o.type === "chunk");
+  return import("data:text/javascript;base64," + Buffer.from(chunk.code).toString("base64"));
+}
+const { remarkInkleaf, NOTE_LINK_ELEMENT } = await loadPreviewLinks();
+const ID = "507f1f77bcf86cd799439011";
+const linkComponents = {
+  [NOTE_LINK_ELEMENT]: ({ children, ...props }) =>
+    createElement(
+      "note-link",
+      { kind: props["data-kind"], target: props["data-target"] },
+      children,
+    ),
+};
+const renderLinks = (markdown) =>
+  renderToStaticMarkup(
+    createElement(
+      ReactMarkdown,
+      {
+        remarkPlugins: [remarkInkleaf],
+        rehypePlugins: [rehypeHighlight],
+        components: linkComponents,
+      },
+      markdown,
+    ),
+  );
+
+const { scanNoteLinks, scanNoteLinkTree } = await import("@inkleaf/note-links");
+
+// Runs before remarkInkleaf's transform and sees the tree remark built.
+function remarkCompareScan() {
+  return (tree, file) => {
+    const source = String(file.value);
+    const before = JSON.stringify(tree);
+    assert.deepEqual(scanNoteLinkTree(source, tree), scanNoteLinks(source), JSON.stringify(source));
+    assert.equal(JSON.stringify(tree), before);
+  };
+}
+
+test("note links render identically chunked and whole", () => {
+  const fragments = [
+    "[[Orchard]]", "See [[Orchard plan]] and [[www.example.com]].",
+    "[[bob@example.com]] and bob@example.com", `[Label](inkleaf:note/${ID})`,
+    "[bad](inkleaf:note/123)", `[ref]: inkleaf:note/${ID}`, "[ref] here",
+    "`[[code]]`", "\\[[escaped]]", "![[embed]]", "https://example.com/x",
+    "[[https://example.com/inside]]", "[[split", "label]]", "- [[item]]",
+    "> [[quoted]]", "```", "# [[Heading]]", "| [[a]] | b |", "| - | - |",
+    "<div>", "</div>", "[^1]: [[foot]]", "text[^1]",
+    ...Array(10).fill(""),
+  ];
+  let seed = 11;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  let split = 0;
+  let links = 0;
+  for (let i = 0; i < 1500; i++) {
+    const lines = [];
+    for (let n = 3 + (next() % 12); n > 0; n--)
+      lines.push(fragments[next() % fragments.length]);
+    const markdown = lines.join("\n");
+    const blocks = splitMarkdownBlocks(markdown);
+    const whole = renderLinks(markdown);
+    assert.equal(
+      blocks.map(renderLinks).join("\n"),
+      whole,
+      `random ${i}: ${JSON.stringify(markdown)} split as ${JSON.stringify(blocks)}`,
+    );
+    if (blocks.length > 1) split++;
+    if (whole.includes("<note-link")) links++;
+    // Nothing inside double brackets becomes an external link.
+    assert.doesNotMatch(whole, /href="(https?:\/\/example\.com\/inside|http:\/\/www\.example\.com)"/);
+  }
+  assert.ok(split > 200 && links > 500, `${split} split, ${links} with links`);
+});
+
+test("the preview's remark tree scans exactly like scanNoteLinks", () => {
+  const fragments = [
+    "[[Orchard]]", `[L](inkleaf:note/${ID})`, "[bad](inkleaf:note/1)", "<inkleaf:note/2>",
+    `[r]: inkleaf:note/${ID}`, "[r]", "`[[c]]`", "\\[[e]]", "[[www.example.com]]",
+    "- [[i]]", "> [[q]]", "```", "| [[a]] |", "| - |", "&#91;[x]]", "\uFEFF[[bom]]", "",
+  ];
+  let seed = 5;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  for (let i = 0; i < 600; i++) {
+    const lines = [];
+    for (let n = 2 + (next() % 8); n > 0; n--) lines.push(fragments[next() % fragments.length]);
+    renderToStaticMarkup(
+      createElement(
+        ReactMarkdown,
+        { remarkPlugins: [remarkCompareScan, remarkInkleaf], components: linkComponents },
+        lines.join("\n"),
+      ),
+    );
+  }
+});

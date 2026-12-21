@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { readDrafts, changeDraft, type Drafts, type NoteDraft } from "../lib/drafts";
 import type { Note, SyncStatus } from "../api/client";
+import type { LinkRequest, RevealRequest } from "../lib/linkTypes";
 import {
   readPreferences,
   updatePreferences,
@@ -21,12 +22,27 @@ export interface Toast {
 interface AppState {
   // Notes
   notes: Note[];
+  // True once a saved note list arrived, so a missing link target can be
+  // told apart from a list that is still loading.
+  notesLoaded: boolean;
   setNotes: (notes: Note[]) => void;
   drafts: Drafts;
   setDraft: (id: string, draft: NoteDraft | null) => void;
   discardDraft: (draft: NoteDraft) => void;
   acknowledgeSave: (saved: Note, submitted: NoteDraft) => void;
   addNote: (note: Note, recovered?: NoteDraft) => void;
+  /**
+   * Applies a committed "Create and link" in one update: the new note, the
+   * saved source and, when the author typed during the request, a draft
+   * rebased onto the saved source. `draftMarkdown` replaces the draft body
+   * only when no editor is showing it (the editor applies the edit itself).
+   */
+  acknowledgeLinkCreate: (
+    source: Note | null,
+    destination: Note | null,
+    baseUpdatedAt: string,
+    draftMarkdown: string | null,
+  ) => void;
   trashNotes: Note[];
   setTrashNotes: (notes: Note[]) => void;
   activeNoteId: string | null;
@@ -55,6 +71,9 @@ interface AppState {
 
   // Favorites are stable note IDs kept in device-local preferences.
   favoriteIds: string[];
+  /** "Leave unresolved" choices, device-local (see lib/preferences.ts). */
+  dismissedLinks: string[];
+  setLinkDismissed: (key: string, dismissed: boolean) => void;
   toggleFavorite: (id: string) => void;
   // Call only after the backend confirmed a permanent deletion.
   forgetFavorites: (ids: string[]) => void;
@@ -66,6 +85,14 @@ interface AppState {
   toggleTagExpanded: (path: string) => void;
   tagsSectionOpen: boolean;
   toggleTagsSection: () => void;
+
+  // Right panel tab and the link actions it hosts.
+  sidePanelTab: "links" | "related";
+  setSidePanelTab: (tab: "links" | "related") => void;
+  linkRequest: LinkRequest | null;
+  setLinkRequest: (request: LinkRequest | null) => void;
+  revealRequest: RevealRequest | null;
+  requestReveal: (request: Omit<RevealRequest, "nonce"> | null) => void;
 
   // Sync status (null until the first poll completes)
   syncStatus: SyncStatus | null;
@@ -98,7 +125,11 @@ function changePreferences(
   change: (current: Preferences) => Preferences,
 ) {
   const { preferences, result } = updatePreferences(
-    { favorites: s.favoriteIds, viewMode: s.viewMode },
+    {
+      favorites: s.favoriteIds,
+      viewMode: s.viewMode,
+      dismissedLinks: s.dismissedLinks,
+    },
     change,
   );
   const message =
@@ -110,6 +141,7 @@ function changePreferences(
   return {
     favoriteIds: preferences.favorites,
     viewMode: preferences.viewMode,
+    dismissedLinks: preferences.dismissedLinks,
     ...(message && !s.toast?.onAction
       ? { toast: { id: Date.now(), message } }
       : {}),
@@ -120,7 +152,8 @@ const initialPreferences: Preferences = readPreferences();
 
 export const useAppStore = create<AppState>((set) => ({
   notes: [],
-  setNotes: (notes) => set({ notes }),
+  notesLoaded: false,
+  setNotes: (notes) => set({ notes, notesLoaded: true }),
   drafts: readDrafts(),
   setDraft: (id, draft) => set((s) => changeDraft(s.drafts, id, draft)),
   discardDraft: (draft) => set((s) => {
@@ -162,6 +195,30 @@ export const useAppStore = create<AppState>((set) => ({
       } : {}),
     };
   }),
+  acknowledgeLinkCreate: (source, destination, baseUpdatedAt, draftMarkdown) =>
+    set((s) => {
+      let notes = s.notes;
+      if (destination && !notes.some((n) => n._id === destination._id))
+        notes = [destination, ...notes];
+      if (source) {
+        const latest = notes.find((n) => n._id === source._id);
+        // Never replace a newer saved version, as in acknowledgeSave.
+        if (!latest || latest.updatedAt <= source.updatedAt)
+          notes = [source, ...notes.filter((n) => n._id !== source._id)];
+      }
+      const draft = source && s.drafts[source._id];
+      // Edits typed during the request were based on the version the
+      // server just replaced. Rebase them onto the saved source.
+      if (draft && draft.note.updatedAt === baseUpdatedAt) {
+        const note = {
+          ...draft.note,
+          updatedAt: source.updatedAt,
+          ...(draftMarkdown !== null ? { markdown: draftMarkdown } : {}),
+        };
+        return { ...changeDraft(s.drafts, source._id, { ...draft, note }), notes };
+      }
+      return { notes };
+    }),
   trashNotes: [],
   setTrashNotes: (trashNotes) => set({ trashNotes }),
 
@@ -223,6 +280,19 @@ export const useAppStore = create<AppState>((set) => ({
       return { ...next, viewMode: s.viewMode };
     }),
 
+  dismissedLinks: initialPreferences.dismissedLinks,
+  setLinkDismissed: (key, dismissed) =>
+    set((s) => {
+      const next = changePreferences(s, (p) => ({
+        ...p,
+        dismissedLinks: [
+          ...p.dismissedLinks.filter((k) => k !== key),
+          ...(dismissed ? [key] : []),
+        ],
+      }));
+      return { ...next, viewMode: s.viewMode };
+    }),
+
   activeTag: localStorage.getItem("inkleaf-active-tag"),
   setActiveTag: (tag) => set({
     activeTag: tag,
@@ -245,6 +315,14 @@ export const useAppStore = create<AppState>((set) => ({
       return { tagsSectionOpen: next, ...savePreference("inkleaf-tags-open", String(next)) };
     }),
 
+  sidePanelTab: "links",
+  setSidePanelTab: (sidePanelTab) => set({ sidePanelTab }),
+  linkRequest: null,
+  setLinkRequest: (linkRequest) => set({ linkRequest }),
+  revealRequest: null,
+  requestReveal: (request) =>
+    set({ revealRequest: request && { ...request, nonce: Date.now() + Math.random() } }),
+
   syncStatus: null,
   setSyncStatus: (status) => set({ syncStatus: status }),
 }));
@@ -255,6 +333,10 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key !== PREFERENCES_KEY && event.key !== null) return;
     const latest = readPreferences(true);
-    if (latest) useAppStore.setState({ favoriteIds: latest.favorites });
+    if (latest)
+      useAppStore.setState({
+        favoriteIds: latest.favorites,
+        dismissedLinks: latest.dismissedLinks,
+      });
   });
 }

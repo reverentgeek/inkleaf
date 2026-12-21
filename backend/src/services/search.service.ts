@@ -4,6 +4,7 @@ import { isOnline } from "./sync.service.js";
 import { localSearch, localAutocomplete } from "./local-search.service.js";
 import { hybridSearch } from "./hybrid-search.service.js";
 import { isEmbeddingConfigured } from "./embeddings.js";
+import { linkSafeHighlights } from "./snippet.js";
 import type { SearchResult, AutocompleteResult } from "../types/index.js";
 
 type Fallback =
@@ -17,6 +18,22 @@ interface SearchResponse {
 // The reason belongs to the whole query, including queries with no hits.
 // Never forward exception messages, provider responses or connection details.
 export async function searchWithContext(
+  query: string,
+  tags?: string[],
+  dates?: ModifiedRange,
+): Promise<SearchResponse> {
+  const response = await searchByEngine(query, tags, dates);
+  // Every engine highlights stored Markdown. Never show raw note-link IDs.
+  for (const result of response.results)
+    result.highlights = linkSafeHighlights(
+      result.markdown,
+      query,
+      result.highlights ?? [],
+    );
+  return response;
+}
+
+async function searchByEngine(
   query: string,
   tags?: string[],
   dates?: ModifiedRange,

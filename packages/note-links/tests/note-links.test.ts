@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as prettier from "prettier/standalone";
 import * as markdownPlugin from "prettier/plugins/markdown";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import {
   mayContainNoteLinkSyntax,
   RangeReplacementError,
@@ -13,11 +14,16 @@ import {
   matchTitle,
   normalizeLabel,
   normalizeTitle,
+  noteLinkSyntax,
   parseNoteLinks,
+  projectNoteLinks,
+  textValueOffsets,
   parseNoteUrl,
   remapNoteLinkTargets,
   sameLinkOccurrences,
   scanNoteLinks,
+  scanNoteLinkTree,
+  projectScannedLinks,
   serializeNoteLink,
   serializeTitleReference,
   type NoteLinkOccurrence,
@@ -496,5 +502,119 @@ describe("malformed labels", () => {
         ["definition", "", null],
       ],
     );
+  });
+});
+
+describe("projectNoteLinks", () => {
+  const ID = ORCHARD_PEARS;
+  test("shows labels instead of destinations and keeps code intact", () => {
+    const markdown = [
+      `See [Orchard *trees*](inkleaf:note/${ID}) and [[Planting log]].`,
+      "",
+      "```",
+      `[Copy](inkleaf:note/${ID})`,
+      "```",
+      "",
+      `Broken [x](inkleaf:note/123), <inkleaf:note/${ID}> and [ext](https://example.com).`,
+    ].join("\n");
+    const projected = projectNoteLinks(markdown);
+    assert.equal(
+      projected,
+      [
+        "See Orchard trees and Planting log.",
+        "",
+        "```",
+        `[Copy](inkleaf:note/${ID})`,
+        "```",
+        "",
+        "Broken x,  and [ext](https://example.com).",
+      ].join("\n"),
+    );
+    assert.equal(projectNoteLinks("plain text"), "plain text");
+  });
+  test("drops internal definitions and keeps reference labels", () => {
+    const markdown = `[Orchard][r]\n\n[r]: inkleaf:note/${ID}`;
+    assert.equal(projectNoteLinks(markdown), "Orchard\n\n");
+  });
+});
+
+describe("noteLinkSyntax", () => {
+  test("parses without the autolink transform and links URLs afterwards", async () => {
+    const { fromMarkdown } = await import("mdast-util-from-markdown");
+    const syntax = noteLinkSyntax();
+    const tree = fromMarkdown("[[www.example.com]] www.example.org", {
+      extensions: syntax.micromarkExtensions,
+      mdastExtensions: syntax.fromMarkdownExtensions,
+    }) as unknown as { children: { children: { type: string; position?: unknown }[] }[] };
+    // micromark links the URL after a space. The one inside brackets
+    // stays text, with a position, until the transform runs.
+    const before = tree.children[0].children;
+    assert.deepEqual(before.map((n) => n.type), ["text", "link"]);
+    assert.ok(before.every((n) => n.position));
+    syntax.autolinkTransform(tree);
+    assert.deepEqual(
+      tree.children[0].children.map((n) => n.type),
+      ["text", "link", "text", "link"],
+    );
+  });
+  test("maps text sources to decoded values", () => {
+    const source = "a \\[ &amp; b";
+    const map = textValueOffsets(source, 0, source.length, "a [ & b")!;
+    assert.equal(map[0], 0);
+    assert.equal(map[2], 2);
+    assert.equal(map[5], 4);
+    assert.equal(map[source.length], 7);
+    assert.equal(textValueOffsets("abc", 0, 3, "xyz"), null);
+  });
+});
+
+describe("scanNoteLinkTree", () => {
+  // A tree built the way a remark pipeline builds it from noteLinkSyntax().
+  const treeOf = (markdown: string) => {
+    const syntax = noteLinkSyntax();
+    return fromMarkdown(markdown, {
+      extensions: syntax.micromarkExtensions,
+      mdastExtensions: syntax.fromMarkdownExtensions,
+    });
+  };
+  const corpus = () => {
+    const docs = noteLinkFixtures.map((f) => f.markdown);
+    const tokens = [
+      "[[Orchard]]", "[[", "]]", "[", "]", "(", ")", "\\", "`", "```\n", "\n", "\n\n",
+      "> ", "- ", "1. ", "| a |\n| - |\n", "<div>", "</div>", "![", "*", "_", "&amp;",
+      "&#91;", " ", "x", "www.example.com", "bob@example.com", "https://e.com/a",
+      `(inkleaf:note/${ORCHARD_APPLES})`, "(inkleaf:note/123)", "<inkleaf:note/1>",
+      `[r]: inkleaf:note/${ORCHARD_APPLES}\n`, "[r]", "[^1]", "[^1]: n\n", "\uFEFF",
+    ];
+    let seed = 23;
+    const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    for (let i = 0; i < 3000; i++) {
+      let markdown = "";
+      const length = 2 + Math.floor(random() * 14);
+      for (let k = 0; k < length; k++) markdown += tokens[Math.floor(random() * tokens.length)];
+      docs.push(markdown);
+    }
+    return docs;
+  };
+
+  test("matches scanNoteLinks on the fixtures and a random corpus", () => {
+    let withLinks = 0;
+    for (const markdown of corpus()) {
+      const tree = treeOf(markdown);
+      const before = JSON.stringify(tree);
+      const expected = scanNoteLinks(markdown);
+      assert.deepEqual(scanNoteLinkTree(markdown, tree), expected, JSON.stringify(markdown));
+      assert.equal(JSON.stringify(tree), before, "the tree is not modified");
+      if (expected.occurrences.length || expected.malformed.length) withLinks++;
+    }
+    assert.ok(withLinks > 1000, `${withLinks} documents with links`);
+  });
+
+  test("projectScannedLinks matches projectNoteLinks", () => {
+    for (const markdown of corpus().slice(0, 800))
+      assert.equal(
+        projectScannedLinks(markdown, scanNoteLinks(markdown)),
+        projectNoteLinks(markdown),
+      );
   });
 });

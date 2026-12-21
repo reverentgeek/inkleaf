@@ -137,8 +137,18 @@ const state = (id: string) =>
     retry_at: number | null;
     last_error: string | null;
   };
+// Notes as 1.8.0 stored them. search_markdown and search_source are derived
+// search text.
 const noteRows = () =>
-  getSqlite().prepare("SELECT * FROM notes ORDER BY id").all();
+  getSqlite()
+    .prepare("SELECT * FROM notes ORDER BY id")
+    .all()
+    .map((row) => {
+      const copy = Object.assign(Object.create(null), row) as Record<string, unknown>;
+      delete copy.search_markdown;
+      delete copy.search_source;
+      return copy;
+    });
 const pendingCount = () =>
   (
     getSqlite()
@@ -211,8 +221,24 @@ test("migration enqueues every 1.8.0 note once, including trash, and changes no 
   await links.drainLinkIndex();
   assert.deepEqual(edges(), expectedEdges());
   assert.equal(pendingCount(), 0);
-  // Index maintenance never bumps timestamps, flags, revisions or FTS.
+  // Index maintenance never bumps timestamps, flags or revisions.
   assert.deepEqual(noteRows(), legacyNotes);
+  // FTS now reads link labels: the rebuilt index matches its content and
+  // destinations are not searchable.
+  getSqlite().exec("INSERT INTO notes_fts(notes_fts, rank) VALUES ('integrity-check', 1)");
+  const ftsHits = (query: string) =>
+    getSqlite()
+      .prepare("SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?")
+      .all(`"${query}"`).length;
+  // These IDs appear only as link destinations (the fixture's code block
+  // keeps its own literal sample, which stays searchable).
+  assert.equal(ftsHits(MISSING), 0);
+  assert.equal(ftsHits(LATE), 0);
+  assert.ok(ftsHits("Planting") > 0);
+  assert.match(
+    (getSqlite().prepare("SELECT sql FROM sqlite_master WHERE name = 'notes_fts'").get() as { sql: string }).sql,
+    /notes_fts_source/,
+  );
   assert.deepEqual(
     listRevisions(PLANTING_LOG).map((r) => r.id),
     ["r1"],
@@ -1517,4 +1543,108 @@ test("an index from format 1 rebuilds with label excerpts and malformed rows", a
     [["bad", "See A and "]],
   );
   assert.equal(links.getLinkIndexStatus().tooLarge, 0);
+});
+
+// FTS reads link labels through notes_fts_source. Checks the index
+// against its content and returns the rowids matching one quoted term.
+function ftsCheck(term: string) {
+  const db = getSqlite();
+  db.exec("INSERT INTO notes_fts(notes_fts, rank) VALUES ('integrity-check', 1)");
+  return (
+    db.prepare("SELECT n.id FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid WHERE notes_fts MATCH ?")
+      .all(`"${term}"`) as { id: string }[]
+  ).map((r) => r.id);
+}
+
+for (const recursive of ["OFF", "ON"]) {
+  test(`FTS stays consistent with recursive_triggers ${recursive}`, async () => {
+    const db = open();
+    db.exec(`PRAGMA recursive_triggers = ${recursive}`);
+    links.setLinkParser(inline);
+    const note = await notes.createNote({
+      title: "Hedge",
+      markdown: `Plant [Hawthorn](inkleaf:note/${ORCHARD_APPLES}) now.`,
+      tags: [],
+      notebookId: "default",
+    });
+    await links.drainLinkIndex();
+    assert.deepEqual(ftsCheck(ORCHARD_APPLES), []);
+    assert.deepEqual(ftsCheck("hawthorn"), [note._id]);
+    // A markdown edit with a projection in place, then a title-only edit
+    // while that projection is stale, then the indexer catching up.
+    await notes.updateNote(note._id, {
+      markdown: `Plant [Blackthorn](inkleaf:note/${ORCHARD_PEARS}) later.`,
+    });
+    assert.deepEqual(ftsCheck("blackthorn"), [note._id]);
+    assert.deepEqual(ftsCheck("hawthorn"), []);
+    await notes.updateNote(note._id, { title: "Hedgerow" });
+    assert.deepEqual(ftsCheck("hedgerow"), [note._id]);
+    await links.drainLinkIndex();
+    assert.deepEqual(ftsCheck(ORCHARD_PEARS), []);
+    assert.deepEqual(ftsCheck("blackthorn"), [note._id]);
+    // The same edits written directly, as another build or tool would.
+    db.prepare("UPDATE notes SET markdown = ?, updated_at = updated_at + 1 WHERE id = ?").run(
+      "Plain sloe text.",
+      note._id,
+    );
+    assert.deepEqual(ftsCheck("sloe"), [note._id]);
+    // The indexer clears the stale projection once the links are gone.
+    await links.drainLinkIndex();
+    assert.deepEqual(
+      { ...(db.prepare("SELECT search_markdown, search_source FROM notes WHERE id = ?").get(note._id) as object) },
+      { search_markdown: null, search_source: null },
+    );
+    assert.deepEqual(ftsCheck("sloe"), [note._id]);
+    db.prepare("DELETE FROM notes WHERE id = ?").run(note._id);
+    assert.deepEqual(ftsCheck("sloe"), []);
+    links.setLinkParser(null);
+    db.exec("PRAGMA recursive_triggers = OFF");
+  });
+}
+
+test("startup repairs a missing FTS trigger and rebuilds the index", async () => {
+  const name = `repair-${++stores}`;
+  open(name);
+  links.setLinkParser(inline);
+  const note = await notes.createNote({
+    title: "Repair",
+    markdown: `See [Damson](inkleaf:note/${ORCHARD_APPLES}).`,
+    tags: [],
+    notebookId: "default",
+  });
+  await links.drainLinkIndex();
+  closeSqlite();
+  // A tool drops a trigger, then edits the note without it.
+  const other = new DatabaseSync(config.sqlitePath);
+  other.exec("DROP TRIGGER notes_fts_update");
+  other
+    .prepare("UPDATE notes SET markdown = ?, updated_at = updated_at + 1 WHERE id = ?")
+    .run(`See [Greengage](inkleaf:note/${ORCHARD_PEARS}).`, note._id);
+  // Then a 1.8.0 build starts and fills the gap with its own raw-markdown
+  // trigger. Startup replaces it.
+  other.exec(SCHEMA_1_8_0);
+  other.close();
+
+  open(name);
+  const triggers = (
+    getSqlite()
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('notes_ai', 'notes_ad', 'notes_fts_update')")
+      .all() as { name: string }[]
+  ).map((t) => t.name).sort();
+  assert.deepEqual(triggers, ["notes_ad", "notes_ai", "notes_fts_update"]);
+  assert.match(
+    (getSqlite().prepare("SELECT sql FROM sqlite_master WHERE name = 'notes_fts_update'").get() as { sql: string }).sql,
+    /search_source/,
+  );
+  assert.deepEqual(ftsCheck("greengage"), [note._id]);
+  assert.deepEqual(ftsCheck("damson"), []);
+  await links.drainLinkIndex();
+  assert.deepEqual(ftsCheck(ORCHARD_PEARS), []);
+  assert.deepEqual(ftsCheck("greengage"), [note._id]);
+  // A healthy store is left alone on the next start.
+  const before = getSqlite().prepare("SELECT sql FROM sqlite_master ORDER BY name").all();
+  open(name);
+  assert.deepEqual(getSqlite().prepare("SELECT sql FROM sqlite_master ORDER BY name").all(), before);
+  assert.equal(state(note._id).pending, 0);
+  links.setLinkParser(null);
 });

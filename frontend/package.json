@@ -13,7 +13,9 @@
 		"tauri": "tauri dev"
 	},
 	"dependencies": {
+		"@codemirror/autocomplete": "^6.20.4",
 		"@codemirror/lang-markdown": "^6.5.3",
+		"@codemirror/language": "^6.13.1",
 		"@codemirror/state": "^6.7.6",
 		"@codemirror/theme-one-dark": "^6.1.3",
 		"@codemirror/view": "^6.44.3",

@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useMemo,
   useRef,
   useEffect,
   useLayoutEffect,
@@ -14,6 +15,8 @@ import MarkdownPreview, {
 } from "../editor/MarkdownPreview";
 import TagInput from "../tags/TagInput";
 import RelatedNotes from "../notes/RelatedNotes";
+import LinksPanel from "../notes/LinksPanel";
+import NotePickerDialog from "../notes/NotePickerDialog";
 import CommandPalette from "../search/CommandPalette";
 import Toast from "../Toast";
 import type { Note } from "../../api/client";
@@ -22,6 +25,8 @@ import { retrySave } from "../../lib/saveNote";
 import { useNotes } from "../../hooks/useNotes";
 import { useSyncStatus } from "../../hooks/useSyncStatus";
 import { useAppStore } from "../../stores/appStore";
+import { followLink, targetInfo } from "../../lib/noteLinks";
+import type { LinkToken } from "../../lib/linkTypes";
 import {
   Eye,
   Edit3,
@@ -31,6 +36,7 @@ import {
   Trash2,
   Star,
   PanelRight,
+  Link2,
   X,
 } from "lucide-react";
 import InkleafLogo from "../InkleafLogo";
@@ -197,7 +203,10 @@ export default function Layout() {
     if (!wasVisible || !focusLost) return;
     // The editor may be inert (Preview), so fall back to the panel itself.
     const panel = inlinePanelRef.current;
-    (panel?.querySelector<HTMLElement>(focusable) ?? panel)?.focus();
+    (
+      panel?.querySelector<HTMLElement>(`[role=tabpanel] :is(${focusable})`) ??
+      panel
+    )?.focus();
   }, [panelInline, drawerVisible]);
   // The app's own global shortcuts close the drawer first, then act on the
   // page as usual. Capture runs before their handlers. Other chords, such as
@@ -358,6 +367,77 @@ export default function Layout() {
     [setActiveNoteId],
   );
 
+  // One entry point for note-link actions from the editor (modifier-click)
+  // and the preview. Active targets open through the normal selection;
+  // anything else asks the author, never substituting a same-title note.
+  // Read-only views (Trash) only follow links.
+  const linkActionFor = useCallback(
+    (readOnly: boolean) => (token: LinkToken) => {
+      const state = useAppStore.getState();
+      if (token.kind === "bound" && token.targetId) {
+        const info = targetInfo(state, token.targetId);
+        if (info.state === "active") {
+          closeDrawer();
+          followLink(token.targetId);
+          return;
+        }
+        if (readOnly) {
+          if (info.state === "trashed") state.setActiveNoteId(token.targetId);
+          return;
+        }
+        if (info.state === "unknown") return;
+        state.setLinkRequest({ token, problem: info.state });
+        return;
+      }
+      if (readOnly) return;
+      state.setLinkRequest({
+        token,
+        problem: token.kind === "unbound" ? "unbound" : "malformed",
+      });
+    },
+    [closeDrawer],
+  );
+  const handleLinkAction = useMemo(() => linkActionFor(false), [linkActionFor]);
+  const handleReadOnlyLinkAction = useMemo(
+    () => linkActionFor(true),
+    [linkActionFor],
+  );
+  const sidePanelTab = useAppStore((s) => s.sidePanelTab);
+  const setSidePanelTab = useAppStore((s) => s.setSidePanelTab);
+  const linkRequest = useAppStore((s) => s.linkRequest);
+  const setLinkRequest = useAppStore((s) => s.setLinkRequest);
+  // A picker belongs to the note it edits.
+  useEffect(() => {
+    const request = useAppStore.getState().linkRequest;
+    if (request && request.token.noteId !== activeNoteId) setLinkRequest(null);
+  }, [activeNoteId, setLinkRequest]);
+  // A reveal waits for its note to open. Drop it when another note opens
+  // instead, or when its note never opens, so it can't fire much later.
+  const revealRequest = useAppStore((s) => s.revealRequest);
+  const revealNoteSeen = useRef(activeNoteId);
+  useEffect(() => {
+    const switched = revealNoteSeen.current !== activeNoteId;
+    revealNoteSeen.current = activeNoteId;
+    if (!revealRequest || revealRequest.noteId === activeNoteId) return;
+    const clear = () => {
+      const state = useAppStore.getState();
+      if (state.revealRequest?.nonce === revealRequest.nonce) state.requestReveal(null);
+    };
+    if (switched) {
+      clear();
+      return;
+    }
+    const timer = setTimeout(clear, 2000);
+    return () => clearTimeout(timer);
+  }, [revealRequest, activeNoteId]);
+  const openDrawer = useCallback(
+    (tab: "links" | "related") => {
+      setSidePanelTab(tab);
+      setDrawerOpen(true);
+    },
+    [setSidePanelTab],
+  );
+
   const handleRestoreActive = useCallback(
     (id: string) => {
       restoreNote(id);
@@ -497,7 +577,12 @@ export default function Layout() {
               </div>
             )}
             <div className="flex-1 overflow-hidden">
-              <MarkdownPreview content={currentNote.markdown || ""} />
+              <MarkdownPreview
+                content={currentNote.markdown || ""}
+                noteId={currentNote._id}
+                readOnly
+                onLinkAction={handleReadOnlyLinkAction}
+              />
             </div>
           </div>
         ) : currentNote ? (
@@ -584,24 +669,28 @@ export default function Layout() {
                     Editor only — widen the window for Split
                   </span>
                 )}
-                {!panelInline && (
-                  <button
-                    ref={drawerToggleRef}
-                    onClick={() => setDrawerOpen(true)}
-                    aria-expanded={drawerVisible}
-                    aria-controls="side-panel-drawer"
-                    aria-haspopup="dialog"
-                    title={
-                      panelYieldedToSplit
-                        ? "Related notes moved to a drawer to make room for Split"
-                        : "Related notes"
-                    }
-                    className="flex items-center gap-1 px-2 py-1 rounded text-xs text-ink-text-faint hover:text-ink-text-tertiary hover:bg-ink-bg-secondary transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
-                  >
-                    <PanelRight size={12} />
-                    Related
-                  </button>
-                )}
+                {!panelInline &&
+                  (["links", "related"] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      ref={sidePanelTab === tab ? drawerToggleRef : undefined}
+                      onClick={() => openDrawer(tab)}
+                      aria-expanded={drawerVisible && sidePanelTab === tab}
+                      aria-controls="side-panel-drawer"
+                      aria-haspopup="dialog"
+                      title={
+                        panelYieldedToSplit
+                          ? `${tab === "links" ? "Links" : "Related notes"} moved to a drawer to make room for Split`
+                          : tab === "links"
+                            ? "Links"
+                            : "Related notes"
+                      }
+                      className="flex items-center gap-1 px-2 py-1 rounded text-xs text-ink-text-faint hover:text-ink-text-tertiary hover:bg-ink-bg-secondary transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
+                    >
+                      {tab === "links" ? <Link2 size={12} /> : <PanelRight size={12} />}
+                      {tab === "links" ? "Links" : "Related"}
+                    </button>
+                  ))}
                 {layoutMode !== "preview" && (
                   <>
                     <div className="w-px h-4 bg-ink-border-strong mx-1" />
@@ -684,6 +773,7 @@ export default function Layout() {
                     key={activeNoteId}
                     noteId={currentNote._id}
                     onChange={handleMarkdownChange}
+                    onLinkAction={handleLinkAction}
                   />
                 </div>
                 {layoutMode !== "edit" && (
@@ -696,6 +786,8 @@ export default function Layout() {
                     <DeferredMarkdownPreview
                       key={currentNote._id}
                       content={currentNote.markdown || ""}
+                      noteId={currentNote._id}
+                      onLinkAction={handleLinkAction}
                     />
                   </div>
                 )}
@@ -709,9 +801,24 @@ export default function Layout() {
                 ref={inlinePanelRef}
                 tabIndex={-1}
                 data-testid="side-panel"
-                className="w-64 shrink-0 border-l border-ink-border outline-none"
+                className="flex w-64 shrink-0 flex-col border-l border-ink-border outline-none"
               >
-                <RelatedNotes noteId={activeNoteId} onSelect={setActiveNoteId} />
+                <SidePanelTabs tab={sidePanelTab} onChange={setSidePanelTab} />
+                <div
+                  role="tabpanel"
+                  id={`side-panel-${sidePanelTab}`}
+                  aria-labelledby={`side-tab-${sidePanelTab}`}
+                  className="min-h-0 flex-1"
+                >
+                  {sidePanelTab === "links" ? (
+                    <LinksPanel
+                      noteId={currentNote._id}
+                      markdown={currentNote.markdown || ""}
+                    />
+                  ) : (
+                    <RelatedNotes noteId={activeNoteId} onSelect={setActiveNoteId} />
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -753,14 +860,16 @@ export default function Layout() {
             id="side-panel-drawer"
             role="dialog"
             aria-modal="true"
-            aria-label="Related notes"
+            aria-label={sidePanelTab === "links" ? "Links" : "Related notes"}
             onKeyDown={handleDrawerKeyDown}
             className="absolute right-0 top-0 flex h-full w-72 max-w-[85vw] flex-col border-l border-ink-border bg-ink-bg-primary shadow-2xl"
           >
             <div className="flex justify-end px-2 pt-2">
               <button
                 onClick={closeDrawer}
-                aria-label="Close related notes"
+                aria-label={
+                  sidePanelTab === "links" ? "Close links" : "Close related notes"
+                }
                 title="Close (Esc)"
                 className="rounded p-1 text-ink-text-faint hover:bg-ink-bg-secondary hover:text-ink-text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
               >
@@ -768,13 +877,21 @@ export default function Layout() {
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <RelatedNotes
-                noteId={activeNoteId}
-                onSelect={(id) => {
-                  closeDrawer();
-                  setActiveNoteId(id);
-                }}
-              />
+              {sidePanelTab === "links" && currentNote ? (
+                <LinksPanel
+                  noteId={currentNote._id}
+                  markdown={currentNote.markdown || ""}
+                  onFollow={closeDrawer}
+                />
+              ) : (
+                <RelatedNotes
+                  noteId={activeNoteId}
+                  onSelect={(id) => {
+                    closeDrawer();
+                    setActiveNoteId(id);
+                  }}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -785,6 +902,14 @@ export default function Layout() {
         onClose={() => setCommandPaletteOpen(false)}
         onSelectNote={handleSelectFromSearch}
       />
+
+      {linkRequest && (
+        <NotePickerDialog
+          key={`${linkRequest.token.noteId}:${linkRequest.token.start}:${linkRequest.token.literal}`}
+          request={linkRequest}
+          onClose={() => setLinkRequest(null)}
+        />
+      )}
 
       {/* Undo / status toast */}
       <Toast />
@@ -823,6 +948,54 @@ export default function Layout() {
         }}
         onCancel={() => setShowPurgeConfirm(false)}
       />
+    </div>
+  );
+}
+
+// Links and Related notes share the right panel. Arrow keys move between
+// the tabs, and only the selected tab is in the Tab order.
+function SidePanelTabs({
+  tab,
+  onChange,
+}: {
+  tab: "links" | "related";
+  onChange: (tab: "links" | "related") => void;
+}) {
+  const tabs = [
+    { id: "links" as const, label: "Links" },
+    { id: "related" as const, label: "Related" },
+  ];
+  return (
+    <div
+      role="tablist"
+      aria-label="Side panel"
+      className="flex gap-1 border-b border-ink-border px-2 pt-2"
+      onKeyDown={(e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        e.preventDefault();
+        const next = tab === "links" ? "related" : "links";
+        onChange(next);
+        (e.currentTarget.querySelector(`#side-tab-${next}`) as HTMLElement | null)?.focus();
+      }}
+    >
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          id={`side-tab-${t.id}`}
+          role="tab"
+          aria-selected={tab === t.id}
+          aria-controls={`side-panel-${t.id}`}
+          tabIndex={tab === t.id ? 0 : -1}
+          onClick={() => onChange(t.id)}
+          className={`rounded-t px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
+            tab === t.id
+              ? "bg-ink-bg-secondary text-ink-text-secondary"
+              : "text-ink-text-faint hover:text-ink-text-tertiary"
+          }`}
+        >
+          {t.label}
+        </button>
+      ))}
     </div>
   );
 }

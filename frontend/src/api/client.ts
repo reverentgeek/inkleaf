@@ -134,6 +134,75 @@ export interface SyncStatus {
   revision: number;
 }
 
+export interface LinkContext {
+  before: string;
+  text: string;
+  after: string;
+}
+
+export interface NoteIndexStatus {
+  state: "current" | "pending" | "failed" | "too_large";
+  indexedVersion: string | null;
+  attempts: number;
+  retryAt: string | null;
+  revision: number;
+}
+
+export interface BacklinkGroup {
+  sourceId: string;
+  title: string;
+  updatedAt: string;
+  count: number;
+  stale: boolean;
+  occurrences: Array<{
+    ordinal: number;
+    label: string;
+    start: number;
+    end: number;
+    context: LinkContext | null;
+  }>;
+}
+
+export interface NoteLinksResponse {
+  noteId: string;
+  updatedAt: string;
+  index: NoteIndexStatus;
+  backlinks: BacklinkGroup[];
+  backlinkCount: number;
+  backlinkOccurrenceCount: number;
+  backlinkOffset: number;
+  backlinkNextOffset: number | null;
+}
+
+export interface LinkIndexStatus {
+  revision: number;
+  pending: number;
+  failed: number;
+  tooLarge: number;
+}
+
+export interface CreateLinkRequest {
+  operationId: string;
+  expectedUpdatedAt: string;
+  start: number;
+  end: number;
+  expected: string;
+  title: string;
+  label?: string;
+  /** Look up an earlier attempt only; 404 NOT_COMMITTED if there was none. */
+  replayOnly?: boolean;
+}
+
+export interface CreateLinkResponse {
+  status: "created" | "replayed";
+  source: Note | null;
+  destination: Note | null;
+  sourceId: string;
+  destinationId: string;
+  sourceUpdatedAt: string;
+  replacement: string;
+}
+
 // Notes CRUD
 export const api = {
   notes: {
@@ -220,6 +289,27 @@ export const api = {
     // note-to-note similarity, which isn't query-driven.
     related: (noteId: string) =>
       request<SemanticResult[]>(`/semantic/related/${noteId}`),
+  },
+
+  links: {
+    // Backlinks and index state from the saved notes in SQLite. Works
+    // offline: the index never needs Atlas.
+    forNote: (
+      id: string,
+      page: { backlinkLimit: number; backlinkOffset: number },
+      signal?: AbortSignal,
+    ) =>
+      request<NoteLinksResponse>(
+        `/notes/${encodeURIComponent(id)}/links?backlinkLimit=${page.backlinkLimit}&backlinkOffset=${page.backlinkOffset}`,
+        { signal },
+      ),
+    status: (signal?: AbortSignal) =>
+      request<LinkIndexStatus>("/links/status", { signal }),
+    create: (sourceId: string, body: CreateLinkRequest) =>
+      request<CreateLinkResponse>(
+        `/notes/${encodeURIComponent(sourceId)}/links/create`,
+        { method: "POST", body: JSON.stringify(body) },
+      ),
   },
 
   sync: {

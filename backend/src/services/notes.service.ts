@@ -61,18 +61,24 @@ export async function createNote(
   return (await getNoteById(id))!;
 }
 
-export async function updateNote(
-  id: string,
-  data: Partial<Pick<NoteDTO, "title" | "markdown" | "tags" | "notebookId">>,
-  expectedUpdatedAt?: string,
-  source: "edit" | "restore" = "edit",
-): Promise<NoteDTO | "conflict" | null> {
-  const db = getSqlite();
-  const existing = db
-    .prepare("SELECT * FROM notes WHERE id = ? AND deleted = 0")
-    .get(id) as unknown as NoteRow | undefined;
-  if (!existing) return null;
+type NoteFields = Partial<
+  Pick<NoteDTO, "title" | "markdown" | "tags" | "notebookId">
+>;
 
+/**
+ * Writes an edit inside the caller's open transaction, exactly as a normal
+ * save: guarded by the expected version, capturing a displaced revision,
+ * advancing `updated_at` monotonically and marking the row dirty. Returns
+ * false on a version conflict, leaving the caller to roll back.
+ */
+export function writeNoteUpdate(
+  existing: NoteRow,
+  data: NoteFields,
+  expectedUpdatedAt: string | undefined,
+  source: "edit" | "restore",
+  now: number,
+): boolean {
+  const db = getSqlite();
   const contentChanged =
     data.title !== undefined ||
     data.markdown !== undefined ||
@@ -88,7 +94,6 @@ export async function updateNote(
     nextMarkdown !== existing.markdown ||
     nextTags !== existing.tags ||
     nextNotebook !== existing.notebook_id;
-  const now = Date.now();
   // A sync collision may advance the timestamp between status polls without
   // changing any local content. Rebase only that exact version. The SQL
   // guard below still rejects any intervening write, including another edit.
@@ -108,29 +113,44 @@ export async function updateNote(
       start === null ||
       now < start ||
       now - start >= 5 * 60_000);
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    if (snapshot) captureRevision(existing, source, now);
-    const result = db
-      .prepare(
-        `UPDATE notes SET
+  if (snapshot) captureRevision(existing, source, now);
+  const result = db
+    .prepare(
+      `UPDATE notes SET
        title = ?, markdown = ?, tags = ?, notebook_id = ?,
        updated_at = max(updated_at + 1, ?), dirty = 1, edit_window_start = ?, bumped_from = NULL,
        embedding_pending = CASE WHEN ? THEN 1 ELSE embedding_pending END
      WHERE id = ? AND deleted = 0 AND updated_at = ?`,
-      )
-      .run(
-        nextTitle,
-        nextMarkdown,
-        nextTags,
-        nextNotebook,
-        now,
-        source === "restore" ? null : snapshot ? now : start,
-        contentChanged ? 1 : 0,
-        id,
-        onlyBumped ? existing.updated_at : expected,
-      );
-    if (!result.changes) {
+    )
+    .run(
+      nextTitle,
+      nextMarkdown,
+      nextTags,
+      nextNotebook,
+      now,
+      source === "restore" ? null : snapshot ? now : start,
+      contentChanged ? 1 : 0,
+      existing.id,
+      onlyBumped ? existing.updated_at : expected,
+    );
+  return result.changes > 0;
+}
+
+export async function updateNote(
+  id: string,
+  data: NoteFields,
+  expectedUpdatedAt?: string,
+  source: "edit" | "restore" = "edit",
+): Promise<NoteDTO | "conflict" | null> {
+  const db = getSqlite();
+  const existing = db
+    .prepare("SELECT * FROM notes WHERE id = ? AND deleted = 0")
+    .get(id) as unknown as NoteRow | undefined;
+  if (!existing) return null;
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!writeNoteUpdate(existing, data, expectedUpdatedAt, source, Date.now())) {
       db.exec("ROLLBACK");
       return "conflict";
     }
@@ -141,7 +161,8 @@ export async function updateNote(
   }
 
   requestSync();
-  if (nextMarkdown !== existing.markdown) requestLinkIndex();
+  if ((data.markdown ?? existing.markdown) !== existing.markdown)
+    requestLinkIndex();
   return getNoteById(id);
 }
 

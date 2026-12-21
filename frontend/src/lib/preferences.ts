@@ -7,6 +7,12 @@ export type ViewMode = "edit" | "preview" | "split";
 export interface Preferences {
   favorites: string[];
   viewMode: ViewMode;
+  /**
+   * Links the author chose to leave unresolved, as `dismissedLinkKey`
+   * values: per source note and link text, so editing the link brings it
+   * back to Needs attention.
+   */
+  dismissedLinks: string[];
 }
 
 interface StoredPreferences extends Preferences {
@@ -17,12 +23,42 @@ export const PREFERENCES_KEY = "inkleaf-preferences";
 const VERSION = 1;
 // Bound the stored list so a corrupt or hostile value cannot grow unbounded.
 const MAX_FAVORITES = 5000;
+// Oldest dismissals are dropped first beyond this.
+export const MAX_DISMISSED_LINKS = 2000;
+const DISMISSED_KEY = /^[0-9A-Za-z_-]{1,64}:\d{1,6}:[0-9a-z]{1,16}:\d{1,7}$/;
 const VIEW_MODES: readonly ViewMode[] = ["edit", "preview", "split"];
 
 export const defaultPreferences: Preferences = {
   favorites: [],
   viewMode: "edit",
+  dismissedLinks: [],
 };
+
+/**
+ * Identity of one link occurrence for "Leave unresolved": the source note,
+ * which repeat of the same link text this is, and that text (hashed, with
+ * its length). Any edit to the link text gives a new key.
+ */
+export function dismissedLinkKey(noteId: string, literal: string, repeat: number) {
+  // FNV-1a, 32 bits twice with different seeds.
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ literal.length;
+  for (let i = 0; i < literal.length; i++) {
+    const c = literal.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ c, 0x5bd1e995) >>> 0;
+  }
+  return `${noteId}:${repeat}:${a.toString(36)}${b.toString(36)}:${literal.length}`;
+}
+
+// Keep valid, unique keys in their stored order (oldest first).
+function validDismissed(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  for (const key of value)
+    if (typeof key === "string" && DISMISSED_KEY.test(key)) seen.add(key);
+  return [...seen].slice(-MAX_DISMISSED_LINKS);
+}
 
 export function isViewMode(value: unknown): value is ViewMode {
   return VIEW_MODES.includes(value as ViewMode);
@@ -69,6 +105,7 @@ function readStored(): Stored {
       viewMode: isViewMode(stored.viewMode)
         ? stored.viewMode
         : defaultPreferences.viewMode,
+      dismissedLinks: validDismissed(stored.dismissedLinks),
     },
   };
 }
@@ -83,7 +120,7 @@ export function readPreferences(keepNewer = false): Preferences | null {
   const stored = readStored();
   if (stored.kind === "valid") return stored.preferences;
   if (stored.kind === "newer" && keepNewer) return null;
-  return { ...defaultPreferences, favorites: [] };
+  return { ...defaultPreferences, favorites: [], dismissedLinks: [] };
 }
 
 export type SaveResult = "saved" | "failed" | "newer";
@@ -104,6 +141,7 @@ export function updatePreferences(
     version: VERSION,
     favorites: preferences.favorites.slice(0, MAX_FAVORITES),
     viewMode: preferences.viewMode,
+    dismissedLinks: preferences.dismissedLinks.slice(-MAX_DISMISSED_LINKS),
   };
   try {
     localStorage.setItem(PREFERENCES_KEY, JSON.stringify(record));

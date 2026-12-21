@@ -1,6 +1,8 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useImperativeHandle,
   forwardRef,
@@ -13,46 +15,321 @@ import {
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView } from "@codemirror/view";
+import { EditorState, type Text } from "@codemirror/state";
+import { syntaxTree } from "@codemirror/language";
+import {
+  autocompletion,
+  pickedCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+} from "@codemirror/autocomplete";
 import { invoke } from "@tauri-apps/api/core";
-import * as prettier from "prettier/standalone";
-import * as markdownPlugin from "prettier/plugins/markdown";
-import { sameLinkOccurrences } from "@inkleaf/note-links";
+import {
+  mayContainNoteLinkSyntax,
+  scanNoteLinks,
+  serializeNoteLink,
+  serializeTitleReference,
+  type NoteLinkScan,
+} from "@inkleaf/note-links";
 import { useAppStore } from "../../stores/appStore";
+import { formatInWorker, WorkerTimeout } from "../../lib/workerClient";
+import {
+  activeNotes,
+  createAndLink,
+  exactMatches,
+  linkCandidates,
+  registerEditor,
+  type LinkCandidate,
+} from "../../lib/noteLinks";
+import type { LinkToken } from "../../lib/linkTypes";
 
 const urlPattern = /https?:\/\/[^\s)>\]]+/g;
+const isMac =
+  typeof navigator !== "undefined" && navigator.platform.includes("Mac");
 
-const cmdClickOpen = EditorView.domEventHandlers({
-  click(event, view) {
-    if (!event.metaKey) return false;
+// Note-link ranges per document, so repeated clicks don't reparse.
+const scans = new WeakMap<Text, NoteLinkScan>();
+function scanDoc(doc: Text): NoteLinkScan | null {
+  let scan = scans.get(doc);
+  if (scan) return scan;
+  const text = doc.toString();
+  if (!mayContainNoteLinkSyntax(text)) return null;
+  scan = scanNoteLinks(text);
+  scans.set(doc, scan);
+  return scan;
+}
 
-    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-    if (pos === null) return false;
+/** The link token containing the character at `pos`, if any. */
+function tokenAt(view: EditorView, noteId: string, pos: number): LinkToken | null {
+  const scan = scanDoc(view.state.doc);
+  if (!scan) return null;
+  const doc = view.state.doc;
+  for (const o of scan.occurrences)
+    if (pos >= o.start && pos < o.end)
+      return {
+        noteId,
+        start: o.start,
+        end: o.end,
+        literal: doc.sliceString(o.start, o.end),
+        kind: o.kind,
+        label: o.label,
+        targetId: o.targetId,
+      };
+  for (const m of scan.malformed)
+    if (pos >= m.start && pos < m.end)
+      return {
+        noteId,
+        start: m.start,
+        end: m.end,
+        literal: doc.sliceString(m.start, m.end),
+        kind: "malformed",
+        label: m.label,
+        targetId: null,
+      };
+  return null;
+}
 
-    const line = view.state.doc.lineAt(pos);
-    const lineText = line.text;
-    const colOffset = pos - line.from;
+export type EditorLinkAction = (token: LinkToken) => void;
 
-    let match: RegExpExecArray | null;
-    urlPattern.lastIndex = 0;
-    while ((match = urlPattern.exec(lineText)) !== null) {
-      const start = match.index;
-      const end = start + match[0].length;
-      if (colOffset >= start && colOffset <= end) {
-        event.preventDefault();
-        invoke("open_external", { url: match[0] }).catch(() => {
-          window.open(match![0], "_blank", "noopener,noreferrer");
-        });
-        return true;
-      }
+// Modifier-click follows a note link in the app, offers the picker for an
+// unbound or malformed one, and opens other URLs externally. Brackets win:
+// a URL inside `[[…]]` or any internal link range never opens externally.
+type ClickTarget =
+  | { kind: "token"; token: LinkToken }
+  | { kind: "url"; url: string }
+  | null;
+
+// What a modifier-click at the pointer would act on: the character under
+// the pointer, not the nearest caret position, so a click just past a
+// link's last character is not on the link.
+function clickTarget(
+  view: EditorView,
+  noteId: string,
+  event: MouseEvent,
+): ClickTarget {
+  const hit = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY });
+  if (hit === null) return null;
+  const pos = hit.assoc < 0 ? hit.pos - 1 : hit.pos;
+  if (pos < 0 || pos >= view.state.doc.length) return null;
+  const line = view.state.doc.lineAt(pos);
+  if (hit.assoc < 0 && hit.pos === line.to) {
+    // Beyond the end of the line.
+    const end = view.coordsAtPos(hit.pos, -1);
+    if (end && event.clientX > end.right + 1) return null;
+  }
+  const token = tokenAt(view, noteId, pos);
+  if (token) return { kind: "token", token };
+  const colOffset = pos - line.from;
+  let match: RegExpExecArray | null;
+  urlPattern.lastIndex = 0;
+  while ((match = urlPattern.exec(line.text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (colOffset < start || colOffset >= end) continue;
+    // A URL that reaches into a link token belongs to that token.
+    const scan = scanDoc(view.state.doc);
+    const from = line.from + start;
+    const to = line.from + end;
+    const internal =
+      scan &&
+      [...scan.occurrences, ...scan.malformed].find((r) => r.start < to && r.end > from);
+    if (internal) {
+      const inside = tokenAt(view, noteId, internal.start);
+      return inside ? { kind: "token", token: inside } : null;
     }
+    return { kind: "url", url: match[0] };
+  }
+  return null;
+}
 
-    return false;
-  },
+function linkClickHandler(
+  noteId: string,
+  onLink: { current: EditorLinkAction | undefined },
+) {
+  const modifier = (event: MouseEvent) =>
+    isMac ? event.metaKey : event.ctrlKey || event.metaKey;
+  return EditorView.domEventHandlers({
+    // On a link, the modifier never adds or removes a cursor, so the
+    // document under the pointer stays put and the click arrives.
+    mousedown(event, view) {
+      if (event.button !== 0 || !modifier(event)) return false;
+      if (!clickTarget(view, noteId, event)) return false;
+      event.preventDefault();
+      return true;
+    },
+    click(event, view) {
+      if (!modifier(event)) return false;
+      const target = clickTarget(view, noteId, event);
+      if (!target) return false;
+      event.preventDefault();
+      if (target.kind === "token") onLink.current?.(target.token);
+      else {
+        const url = target.url;
+        invoke("open_external", { url }).catch(() => {
+          window.open(url, "_blank", "noopener,noreferrer");
+        });
+      }
+      return true;
+    },
+  });
+}
+
+// Nodes of the Markdown syntax tree where `[[` is literal text.
+const LITERAL_NODES = new Set([
+  "InlineCode",
+  "CodeText",
+  "FencedCode",
+  "CodeBlock",
+  "HTMLBlock",
+  "HTMLTag",
+  "CommentBlock",
+  "Comment",
+  "URL",
+  "Autolink",
+]);
+
+function inLiteral(state: EditorState, pos: number) {
+  type Node = { name: string; parent: Node | null };
+  for (
+    let node = syntaxTree(state).resolveInner(pos, -1) as Node | null;
+    node;
+    node = node.parent
+  )
+    if (LITERAL_NODES.has(node.name)) return true;
+  return false;
+}
+
+function escapedAt(text: string, index: number) {
+  let count = 0;
+  for (let k = index - 1; k >= 0 && text[k] === "\\"; k--) count++;
+  return count % 2 === 1;
+}
+
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+});
+
+type LinkCompletion = Completion & { candidate?: LinkCandidate };
+
+// The `[[` picker: active local titles from the note store, regardless of
+// sidebar filters or Atlas. Choosing a note replaces the typed `[[…` (and
+// a closing `]]`) with a bound link in one transaction, so one undo
+// restores the typed text. Nothing binds until the author chooses.
+function linkCompletionSource(noteId: string) {
+  return (context: CompletionContext): CompletionResult | null => {
+    const before = context.matchBefore(/\[\[[^[\]\n\r]*$/);
+    if (!before) return null;
+    const line = context.state.doc.lineAt(before.from);
+    const lineText = line.text;
+    const at = before.from - line.from;
+    // `\[[` is literal, and `![[` is an embed elsewhere.
+    if (escapedAt(lineText, at)) return null;
+    if (at > 0 && lineText[at - 1] === "!" && !escapedAt(lineText, at - 1))
+      return null;
+    if (inLiteral(context.state, before.from + 1)) return null;
+    const query = before.text.slice(2);
+    if (/^\s/.test(query)) return null;
+    const notes = activeNotes();
+    const candidates = linkCandidates(query, notes, 40);
+    const options: LinkCompletion[] = candidates.map((candidate, i) => ({
+      label: candidate.title,
+      detail: dateFormat.format(new Date(candidate.note.updatedAt)),
+      type: "text",
+      boost: 99 - i,
+      candidate,
+      apply: (view, completion, from, to) => {
+        const end =
+          view.state.sliceDoc(to, to + 2) === "]]" ? to + 2 : to;
+        // Recheck before applying: still this note, still `[[` at `from`.
+        if (
+          useAppStore.getState().activeNoteId !== noteId ||
+          view.state.sliceDoc(from, from + 2) !== "[["
+        )
+          return;
+        const insert = serializeNoteLink(candidate.title, candidate.note._id);
+        view.dispatch({
+          changes: { from, to: end, insert },
+          selection: { anchor: from + insert.length },
+          annotations: [pickedCompletion.of(completion)],
+          userEvent: "input.complete",
+          scrollIntoView: true,
+        });
+      },
+    }));
+    const title = query.trim();
+    if (title)
+      options.push({
+        label: `Create “${title}”`,
+        detail: "New note",
+        type: "keyword",
+        boost: -99,
+        apply: (view, completion, from, to) => {
+          const end =
+            view.state.sliceDoc(to, to + 2) === "]]" ? to + 2 : to;
+          const insert = serializeTitleReference(title);
+          view.dispatch({
+            changes: { from, to: end, insert },
+            selection: { anchor: from + insert.length },
+            annotations: [pickedCompletion.of(completion)],
+            userEvent: "input.complete",
+          });
+          // Then create the note and bind this reference on the server,
+          // after saving what was typed.
+          const token: LinkToken = {
+            noteId,
+            start: from,
+            end: from + insert.length,
+            literal: insert,
+            kind: "unbound",
+            label: title,
+            targetId: null,
+          };
+          // Same-title notes go through the picker's duplicate prompt, and
+          // so does typing that is still saving.
+          const ask = () =>
+            useAppStore.getState().setLinkRequest({
+              token,
+              problem: "unbound",
+              create: true,
+            });
+          if (exactMatches(title, activeNotes()).length) ask();
+          else
+            void createAndLink(token, title).then((outcome) => {
+              if (outcome.status === "draft-saving" || outcome.status === "duplicates")
+                ask();
+            });
+        },
+      });
+    return { from: before.from, options, filter: false };
+  };
+}
+
+function renderCandidate(completion: LinkCompletion): Node | null {
+  const candidate = completion.candidate;
+  if (!candidate?.duplicate) return null;
+  // Same-title notes: show what tells them apart.
+  const extra = document.createElement("div");
+  extra.className = "cm-note-candidate-extra";
+  const parts = [
+    candidate.excerpt || "Empty note",
+    candidate.note.tags.length ? candidate.note.tags.join(", ") : "",
+  ].filter(Boolean);
+  extra.textContent = parts.join(" · ");
+  return extra;
+}
+
+const linkAutocomplete = autocompletion({
+  addToOptions: [{ render: renderCandidate, position: 90 }],
+  optionClass: (completion) =>
+    (completion as LinkCompletion).candidate ? "cm-note-candidate" : "",
 });
 
 interface MarkdownEditorProps {
   noteId: string;
   onChange: (value: string) => void;
+  /** Modifier-click on a note link, unbound reference or malformed link. */
+  onLinkAction?: EditorLinkAction;
 }
 
 export interface MarkdownEditorHandle {
@@ -75,17 +352,24 @@ const baseTheme = EditorView.theme({
   "&.cm-focused": {
     outline: "none",
   },
+  ".cm-tooltip-autocomplete .cm-note-candidate": {
+    whiteSpace: "normal",
+  },
+  ".cm-note-candidate-extra": {
+    fontSize: "11px",
+    opacity: "0.75",
+    paddingLeft: "4px",
+    maxWidth: "28em",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
 });
 
 // Kept at a stable reference so @uiw/react-codemirror doesn't reconfigure the
 // editor on every parent re-render (e.g. sync-status polling). Reconfiguration
 // closes the open search panel, which made Cmd+F Find/Replace flash and vanish.
-const editorExtensions = [
-  markdown(),
-  baseTheme,
-  EditorView.lineWrapping,
-  cmdClickOpen,
-];
+const editorExtensions = [markdown(), baseTheme, EditorView.lineWrapping];
 
 // Also stable-by-reference — an inline object here would make
 // @uiw/react-codemirror reconfigure (and drop the search panel) each render.
@@ -93,6 +377,8 @@ const editorBasicSetup = {
   lineNumbers: false,
   foldGutter: false,
   highlightActiveLine: true,
+  // Added below with the note-link picker's rendering options.
+  autocompletion: false,
 };
 
 // Preserve selections and undo history outside the changed range.
@@ -118,13 +404,31 @@ function changedRange(oldText: string, next: string) {
 }
 
 const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
-  function MarkdownEditor({ noteId, onChange }, ref) {
+  function MarkdownEditor({ noteId, onChange, onLinkAction }, ref) {
     const storeTheme = useAppStore((s) => s.theme);
+    const linkAction = useRef<EditorLinkAction | undefined>(onLinkAction);
+    linkAction.current = onLinkAction;
+    // Stable for this mounted note. The parent keys the editor by note ID.
+    const extensions = useMemo(
+      () => {
+        // CodeMirror matches results to sources by identity, so the
+        // language data must return the same function every time.
+        const linkData = [{ autocomplete: linkCompletionSource(noteId) }];
+        return [
+          ...editorExtensions,
+          linkAutocomplete,
+          EditorState.languageData.of(() => linkData),
+          linkClickHandler(noteId, linkAction),
+        ];
+      },
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [],
+    );
     // The parent keys this component by note ID. Leave value unset so
     // the wrapper can never replay a delayed React render over typing.
     const { view, setContainer } = useCodeMirror({
       onChange,
-      extensions: editorExtensions,
+      extensions,
       theme: storeTheme === "dark" ? oneDark : "light",
       basicSetup: editorBasicSetup,
     });
@@ -154,26 +458,100 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       });
     }, [view, noteId, savedBody]);
 
+    // Link actions from the preview, the Links panel and the note picker
+    // edit through this view, one checked transaction at a time.
+    useEffect(() => {
+      if (!view) return;
+      return registerEditor(noteId, {
+        getText: () => view.state.doc.toString(),
+        replaceRange(from, to, expected, insert, options) {
+          if (!view.dom.isConnected) return false;
+          if (to > view.state.doc.length || view.state.sliceDoc(from, to) !== expected)
+            return false;
+          view.dispatch({
+            changes: { from, to, insert },
+            selection: { anchor: from + insert.length },
+            userEvent: "input.link",
+            annotations: [
+              Transaction.addToHistory.of(true),
+              ...(options?.external ? [ExternalChange.of(true)] : []),
+            ],
+          });
+          return true;
+        },
+        reveal(from, to) {
+          view.dispatch({
+            selection: { anchor: from, head: to },
+            effects: EditorView.scrollIntoView(from, { y: "center" }),
+          });
+        },
+        focus: () => view.focus(),
+      });
+    }, [view, noteId]);
+
+    // Select an occurrence another view asked for, such as a backlink in
+    // the Links panel. Revalidate it against the current text first.
+    const reveal = useAppStore((s) =>
+      s.revealRequest?.noteId === noteId ? s.revealRequest : null,
+    );
+    useEffect(() => {
+      if (!view || !reveal) return;
+      useAppStore.getState().requestReveal(null);
+      // Prefer the token still at the recorded range, then the nearest one
+      // with the same label, then the nearest to the same target.
+      const scan = scanDoc(view.state.doc);
+      const tokens = [
+        ...(scan?.occurrences ?? []),
+        ...(reveal.kind === "malformed"
+          ? (scan?.malformed ?? []).map((m) => ({ ...m, kind: "malformed" as const, targetId: null }))
+          : []),
+      ].filter(
+        (t) =>
+          (reveal.targetId === null || t.targetId === reveal.targetId) &&
+          (reveal.kind === null || t.kind === reveal.kind),
+      );
+      const byDistance = (list: typeof tokens) =>
+        [...list].sort(
+          (a, b) => Math.abs(a.start - reveal.start) - Math.abs(b.start - reveal.start),
+        )[0];
+      const target =
+        tokens.find((t) => t.start === reveal.start && t.label === reveal.label) ??
+        byDistance(tokens.filter((t) => t.label === reveal.label)) ??
+        byDistance(tokens);
+      if (!target) {
+        useAppStore.getState().showToast({
+          message: "That link is no longer in this note.",
+        });
+        return;
+      }
+      view.dispatch({
+        selection: { anchor: target.start, head: target.end },
+        effects: EditorView.scrollIntoView(target.start, { y: "center" }),
+      });
+      if (!view.dom.closest("[inert]")) view.focus();
+    }, [view, reveal]);
+
     const formatContent = useCallback(async () => {
       if (!view) return;
 
       const oldText = view.state.doc.toString();
       if (!oldText.trim()) return;
 
-      let formatted: string;
+      // Prettier and the link comparison run in a worker, so a large note
+      // never freezes typing while it formats.
+      let result: Awaited<ReturnType<typeof formatInWorker>>;
       try {
-        formatted = await prettier.format(oldText, {
-          parser: "markdown",
-          plugins: [markdownPlugin],
-          proseWrap: "preserve",
-          tabWidth: 2,
+        result = await formatInWorker(oldText);
+      } catch (error) {
+        useAppStore.getState().showToast({
+          message:
+            error instanceof WorkerTimeout
+              ? "Formatting took too long. The note is unchanged."
+              : "Formatting failed. The note is unchanged.",
         });
-      } catch {
         return;
       }
-
-      // Remove trailing newline prettier adds
-      formatted = formatted.replace(/\n$/, "");
+      const { formatted } = result;
 
       if (formatted === oldText) return;
 
@@ -181,7 +559,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       if (!view.dom.isConnected || view.state.doc.toString() !== oldText) return;
 
       // Formatting must never add, drop or retarget a note link.
-      if (!sameLinkOccurrences(oldText, formatted)) {
+      if (!result.sameLinks) {
         useAppStore.getState().showToast({
           message: "Formatting skipped because it would change a note link.",
         });

@@ -32,32 +32,18 @@ CREATE TABLE IF NOT EXISTS notes (
   edit_window_start INTEGER,
   synced_version INTEGER,
   bumped_from INTEGER,     -- last local timestamp before a sync-only collision bump
-  history_version TEXT
+  history_version TEXT,
+  -- Body with note links projected to their labels (1.9.0), indexed by FTS
+  -- in place of markdown while search_source still equals markdown (the
+  -- body it was built from). Both NULL when the projection equals the body.
+  -- Only the link indexer writes them; a markdown edit makes them stale.
+  search_markdown TEXT,
+  search_source TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at DESC);
 
--- External-content FTS5 index over notes, kept in sync via triggers
-CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-  title, markdown, tags,
-  content='notes', content_rowid='rowid'
-);
-CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN
-  INSERT INTO notes_fts(rowid, title, markdown, tags)
-  VALUES (new.rowid, new.title, new.markdown, new.tags);
-END;
-CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN
-  INSERT INTO notes_fts(notes_fts, rowid, title, markdown, tags)
-  VALUES ('delete', old.rowid, old.title, old.markdown, old.tags);
-END;
--- Replace the legacy trigger once. Flag-only sync writes don't affect FTS.
-DROP TRIGGER IF EXISTS notes_au;
-CREATE TRIGGER IF NOT EXISTS notes_fts_update AFTER UPDATE OF title, markdown, tags ON notes
-WHEN old.title != new.title OR old.markdown != new.markdown OR old.tags != new.tags BEGIN
-  INSERT INTO notes_fts(notes_fts, rowid, title, markdown, tags)
-  VALUES ('delete', old.rowid, old.title, old.markdown, old.tags);
-  INSERT INTO notes_fts(rowid, title, markdown, tags)
-  VALUES (new.rowid, new.title, new.markdown, new.tags);
-END;
+-- The FTS5 index over notes is created by ensureSearchIndex() after the
+-- column migrations below.
 
 CREATE TABLE IF NOT EXISTS sync_state (
   key   TEXT PRIMARY KEY,
@@ -137,6 +123,19 @@ CREATE TABLE IF NOT EXISTS link_index_state (
 );
 CREATE INDEX IF NOT EXISTS idx_link_index_pending ON link_index_state(retry_at) WHERE pending = 1;
 
+-- Receipts for "Create and link" (1.9.0), keyed by the client's operation
+-- ID and written in the same transaction as the new note and the source
+-- edit. A retry after a lost reply returns the committed IDs instead of
+-- creating another note. Local only; never synced.
+CREATE TABLE IF NOT EXISTS link_create_receipts (
+  operation_id   TEXT PRIMARY KEY,
+  request_hash   TEXT NOT NULL,            -- sha256 of the canonical request
+  source_id      TEXT NOT NULL,
+  destination_id TEXT NOT NULL,
+  source_version INTEGER NOT NULL,         -- notes.updated_at written for the source
+  created_at     INTEGER NOT NULL
+);
+
 -- Enqueue in the writer's own transaction: inserts (create, restore as copy,
 -- import, sync pull) and actual markdown changes (edit, revision restore,
 -- sync pull). Flag-only writes such as trash, restore, purge markers, dirty
@@ -206,6 +205,11 @@ function migrate(database: DatabaseSync): void {
     database.exec("ALTER TABLE notes ADD COLUMN synced_version INTEGER");
   if (!cols.has("history_version"))
     database.exec("ALTER TABLE notes ADD COLUMN history_version TEXT");
+  if (!cols.has("search_markdown"))
+    database.exec("ALTER TABLE notes ADD COLUMN search_markdown TEXT");
+  if (!cols.has("search_source"))
+    database.exec("ALTER TABLE notes ADD COLUMN search_source TEXT");
+  ensureSearchIndex(database);
   const columnsOf = (table: string) =>
     new Set(
       (
@@ -257,6 +261,103 @@ function migrate(database: DatabaseSync): void {
   database.exec(
     "INSERT OR IGNORE INTO link_index_state (source_id, pending, generation) SELECT id, 1, 1 FROM notes",
   );
+}
+
+// FTS5 over notes with an external content view, so the index and its
+// snippets read the link-projected body: a search for "note", "inkleaf" or a
+// generated ID never matches link destinations.
+//
+// The indexed text is a pure function of the row (`searchText`): the
+// projection while it was built from the current markdown, else the
+// markdown. Triggers never write to notes, so they are safe with
+// recursive_triggers on or off, and every 'delete' repeats exactly what was
+// inserted. Older builds sharing the file keep these objects (they only
+// create theirs if absent), so their writes stay indexed.
+const searchText = (row: "old" | "new" | null) => {
+  const c = (name: string) => (row ? `${row}.${name}` : name);
+  return `COALESCE(CASE WHEN ${c("search_source")} IS ${c("markdown")} THEN ${c("search_markdown")} END, ${c("markdown")})`;
+};
+
+const SEARCH_VIEW = `CREATE VIEW notes_fts_source AS
+  SELECT rowid AS rowid, title, ${searchText(null)} AS markdown, tags FROM notes`;
+
+const SEARCH_TRIGGERS: Record<string, string> = {
+  notes_ai: `CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN
+  INSERT INTO notes_fts(rowid, title, markdown, tags)
+  VALUES (new.rowid, new.title, ${searchText("new")}, new.tags);
+END`,
+  notes_ad: `CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
+  INSERT INTO notes_fts(notes_fts, rowid, title, markdown, tags)
+  VALUES ('delete', old.rowid, old.title, ${searchText("old")}, old.tags);
+END`,
+  // Flag-only writes don't affect FTS.
+  notes_fts_update: `CREATE TRIGGER notes_fts_update
+AFTER UPDATE OF title, markdown, tags, search_markdown, search_source ON notes
+WHEN old.title IS NOT new.title OR old.tags IS NOT new.tags
+  OR ${searchText("old")} IS NOT ${searchText("new")} BEGIN
+  INSERT INTO notes_fts(notes_fts, rowid, title, markdown, tags)
+  VALUES ('delete', old.rowid, old.title, ${searchText("old")}, old.tags);
+  INSERT INTO notes_fts(rowid, title, markdown, tags)
+  VALUES (new.rowid, new.title, ${searchText("new")}, new.tags);
+END`,
+};
+
+/** FTS triggers; startup repairs the index if any is missing or outdated. */
+export const SEARCH_INDEX_TRIGGERS = Object.keys(SEARCH_TRIGGERS);
+
+const normalizeSql = (sql: string) => sql.replace(/\s+/g, " ").trim();
+
+function ensureSearchIndex(database: DatabaseSync): void {
+  const objects = new Map(
+    (
+      database
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE name IN ('notes_fts', 'notes_fts_source', 'notes_au', 'notes_ai', 'notes_ad', 'notes_fts_update')",
+        )
+        .all() as { name: string; sql: string | null }[]
+    ).map((o) => [o.name, normalizeSql(o.sql ?? "")]),
+  );
+  const ftsCurrent = objects.get("notes_fts")?.includes("notes_fts_source") ?? false;
+  const current =
+    ftsCurrent &&
+    !objects.has("notes_au") &&
+    objects.get("notes_fts_source") === normalizeSql(SEARCH_VIEW) &&
+    SEARCH_INDEX_TRIGGERS.every(
+      (name) => objects.get(name) === normalizeSql(SEARCH_TRIGGERS[name]),
+    );
+  if (current) return;
+  // First start on this store, an index over raw markdown, or a missing or
+  // outdated trigger (dropped by a tool, or from an earlier build): replace
+  // the view and triggers, rebuild the index from the view, and queue
+  // bodies whose projection is missing or stale. Note timestamps, dirty
+  // and embedding flags are untouched.
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    database.exec(`
+      DROP TRIGGER IF EXISTS notes_au;
+      DROP TRIGGER IF EXISTS notes_ai;
+      DROP TRIGGER IF EXISTS notes_ad;
+      DROP TRIGGER IF EXISTS notes_fts_update;
+      DROP VIEW IF EXISTS notes_fts_source;
+    `);
+    if (!ftsCurrent) database.exec("DROP TABLE IF EXISTS notes_fts");
+    database.exec(SEARCH_VIEW);
+    database.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+      title, markdown, tags,
+      content='notes_fts_source', content_rowid='rowid'
+    )`);
+    for (const sql of Object.values(SEARCH_TRIGGERS)) database.exec(sql);
+    database.exec("INSERT INTO notes_fts(notes_fts) VALUES ('rebuild')");
+    database.exec(
+      `UPDATE link_index_state SET pending = 1, generation = generation + 1, indexed_hash = NULL
+       WHERE source_id IN (SELECT id FROM notes WHERE search_source IS NOT markdown
+         AND (markdown LIKE '%[[%' OR markdown LIKE '%inkleaf%' OR markdown LIKE '%&%'))`,
+    );
+    database.exec("COMMIT");
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function closeSqlite(): void {

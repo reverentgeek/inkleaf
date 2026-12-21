@@ -19,7 +19,7 @@ CodeMirror, title or tags
 
 ## When SQLite acknowledges the edit
 
-[The notes route](../backend/src/routes/notes.ts) validates the request. [The service](../backend/src/services/notes.service.ts) updates the row only if it is active and still has the expected timestamp. The same SQL statement advances the version, sets the dirty flag and queues an embedding for content changes. SQLite triggers update FTS when indexed text changes.
+[The notes route](../backend/src/routes/notes.ts) validates the request. [The service](../backend/src/services/notes.service.ts) updates the row only if it is active and still has the expected timestamp. The same SQL statement advances the version, sets the dirty flag and queues an embedding for content changes. SQLite triggers update FTS when indexed text changes. After a markdown change, FTS ignores the note's link-projected search text, built from the previous body, until the link indexer replaces it (see [note links in search](hybrid-search.md#note-links-in-search)).
 
 An acknowledged write clears the submitted draft. If typing continued during the request, the newer draft inherits the acknowledged version and stays queued. Each list refresh merges changes by note ID. Saves, creations and moves to Trash completed during the read stay visible alongside updates from other devices. A background refresh can update a clean editor. A pending draft still takes precedence over the fetched snapshot.
 
@@ -28,6 +28,14 @@ An acknowledged write clears the submitted draft. If typing continued during the
 A stale revision returns HTTP 409. A deleted or missing note returns 404. **Save as copy** creates a new note with the draft contents and leaves the stored original alone. After an interruption, **Retry** resubmits the recovered draft. If SQLite already accepted the edit before the interruption, retrying can report a conflict. **Discard** asks for confirmation, removes the local recovery copy and shows the saved version without creating a duplicate. It also works when the original was deleted.
 
 If the request exceeds 5 MB, shorten the draft or export it before discarding. Retrying or copying the same oversized content would also exceed the limit. Other save failures offer **Retry**. A note with unresolved changes stays protected from being moved to Trash.
+
+## Create and link
+
+Choosing **Create and link** for a `[[Title]]` reference (from the picker, the Links panel or the editor's `[[` list) asks before creating a second note with an existing title. It then saves the source the usual way, again if typing continues. If a draft still cannot be saved, nothing is sent.
+
+`POST /api/notes/:id/links/create` sends a fresh operation ID, the source's `expectedUpdatedAt`, the token's range and literal text, and the new title. In one SQLite transaction the server checks the version and the token, inserts the new note, rewrites the token as `[Label](inkleaf:note/<new id>)` with the same revision rules as an edit, and stores a receipt keyed by the operation ID. Any failure rolls all of it back.
+
+The source's later saves wait for the request in its save queue. Text typed meanwhile stays in the draft, which is rebased onto the returned version with the link applied, so the next save carries both. A lost reply is retried with the same operation ID: the receipt returns the committed IDs instead of creating another note, and a different request with that ID is refused (409). If every retry loses its reply, the note may exist. A toast offers **Retry**, which sends the same request and may create the note. Before the source's next save, a lookup-only replay (`replayOnly: true`) runs automatically: it adopts a committed create, so that save uses the right version instead of reporting a conflict, and otherwise gets 404 `NOT_COMMITTED` and creates nothing, because the author may have removed the link since the request was lost. This uncertain state lives in memory only. After a reload, a create that committed without the client seeing it makes the next save a 409 conflict draft, kept for **Save as copy**. The picker cannot be closed while a request is in flight.
 
 ## When Atlas is available
 

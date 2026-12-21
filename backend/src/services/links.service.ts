@@ -10,6 +10,7 @@ import {
   NOTE_LINK_PARSER_VERSION,
   isObjectIdHex,
   mayContainNoteLinkSyntax,
+  projectScannedLinks,
   scanNoteLinks,
   type MalformedNoteLinkReason,
 } from "@inkleaf/note-links";
@@ -309,6 +310,19 @@ const parseWorker = new ParseWorker();
 const workerParser: LinkParser = (markdown) => parseWorker.parse(markdown);
 let parser: LinkParser = workerParser;
 
+/**
+ * Parses one body off the main thread with the indexer's parser, for request
+ * handlers that must verify a token before editing. Rejects with
+ * `LinkIndexError("timeout")` for bodies beyond the parse limits.
+ */
+export function parseLinksForEdit(markdown: string): Promise<ParsedLinks> {
+  if (!mayContainNoteLinkSyntax(markdown))
+    return Promise.resolve({ occurrences: [], malformed: [] });
+  if (exceedsParseBound(markdown))
+    return Promise.reject(new LinkIndexError("timeout"));
+  return parser(markdown);
+}
+
 /** Test hook: replace the parser, or restore the worker parser with null. */
 export function setLinkParser(next: LinkParser | null): void {
   parser = next ?? workerParser;
@@ -340,6 +354,7 @@ const sha256 = (text: string) =>
 
 interface CapturedSource {
   markdown: string;
+  search_fresh: number;
   updated_at: number;
   generation: number;
   indexed_hash: string | null;
@@ -382,8 +397,9 @@ export async function indexSource(id: string): Promise<ProcessResult> {
   const db = getSqlite();
   const source = db
     .prepare(
-      `SELECT n.markdown, n.updated_at, s.generation, s.indexed_hash, s.parser_version,
-         s.format_version
+      `SELECT n.markdown, n.search_source IS n.markdown AS search_fresh, n.updated_at,
+         s.generation, s.indexed_hash,
+         s.parser_version, s.format_version
        FROM link_index_state s JOIN notes n ON n.id = s.source_id
        WHERE s.source_id = ? AND s.pending = 1`,
     )
@@ -393,23 +409,26 @@ export async function indexSource(id: string): Promise<ProcessResult> {
   const hash = sha256(source.markdown);
   // null keeps the existing rows: they already describe this exact body.
   let parsed: ParsedLinks | null;
+  const mayLink = mayContainNoteLinkSyntax(source.markdown);
   if (
     source.parser_version === NOTE_LINK_PARSER_VERSION &&
     source.format_version === LINK_INDEX_FORMAT_VERSION &&
-    source.indexed_hash === hash
+    source.indexed_hash === hash &&
+    // A missing or stale search projection needs the parse again.
+    (!mayLink || source.search_fresh === 1)
   ) {
     parsed = null;
-  } else if (!mayContainNoteLinkSyntax(source.markdown)) {
+  } else if (!mayLink) {
     parsed = { occurrences: [], malformed: [] };
   } else if (exceedsParseBound(source.markdown)) {
-    return markTooLarge(id, source.generation);
+    return markTooLarge(id, source);
   } else {
     try {
       parsed = await parser(source.markdown);
     } catch (error) {
       const code = error instanceof LinkIndexError ? error.code : "parse-error";
       if (code === "stopped" || stopping) return "stopped";
-      if (code === "timeout") return markTooLarge(id, source.generation);
+      if (code === "timeout") return markTooLarge(id, source);
       return recordFailure(id, source.generation, code) ? "failed" : "busy";
     }
   }
@@ -457,6 +476,11 @@ function commit(
     if (!current) {
       db.exec("ROLLBACK");
       return false;
+    }
+    if (parsed) {
+      // FTS indexes this instead of the raw body (see ensureSearchIndex).
+      const projected = projectScannedLinks(source.markdown, parsed);
+      writeSearchText(id, source.markdown, projected);
     }
     if (rows) {
       db.prepare("DELETE FROM note_links WHERE source_id = ?").run(id);
@@ -584,8 +608,40 @@ export function exceedsParseBound(markdown: string): boolean {
 
 // Stops retrying this exact body: it keeps its previous rows and becomes
 // eligible again when a newer write bumps the generation, or on a rebuild.
-function markTooLarge(id: string, generation: number): ProcessResult {
+// Search text for a note, kept with the body it was built from (both NULL
+// when it equals the body). Written only while the body is unchanged, and
+// never touches timestamps or sync flags.
+function writeSearchText(id: string, markdown: string, projected: string) {
+  const same = projected === markdown;
+  getSqlite()
+    .prepare(
+      `UPDATE notes SET search_markdown = ?, search_source = ?
+       WHERE id = ? AND markdown = ?
+         AND (search_markdown IS NOT ? OR search_source IS NOT ?)`,
+    )
+    .run(
+      same ? null : projected,
+      same ? null : markdown,
+      id,
+      markdown,
+      same ? null : projected,
+      same ? null : markdown,
+    );
+}
+
+// Without a parse, drop internal destinations textually so FTS still never
+// matches them. Labels and brackets stay, which is harmless for search.
+const INTERNAL_DESTINATION = /<?inkleaf:[^\s)>\]"']*>?/gi;
+
+function markTooLarge(id: string, source: CapturedSource): ProcessResult {
+  const { generation } = source;
   try {
+    if (/inkleaf:/i.test(source.markdown))
+      writeSearchText(
+        id,
+        source.markdown,
+        source.markdown.replace(INTERNAL_DESTINATION, ""),
+      );
     const changed = getSqlite()
       .prepare(
         `UPDATE link_index_state SET too_large_generation = generation, too_large_versions = ?,

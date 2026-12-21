@@ -11,7 +11,12 @@ export default defineConfig({
   // leaves direct and transitive deps on different patch versions is enough
   // to trigger it, so force a single instance of each.
   resolve: {
-    dedupe: ["@codemirror/state", "@codemirror/view"],
+    dedupe: [
+      "@codemirror/state",
+      "@codemirror/view",
+      "@codemirror/language",
+      "@codemirror/autocomplete",
+    ],
   },
   server: {
     port: 5173,

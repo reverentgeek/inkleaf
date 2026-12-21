@@ -165,6 +165,7 @@ test("favorites survive reload and rename, follow tag filters and never write no
     version: 1,
     favorites: [beta._id, id],
     viewMode: "edit",
+    dismissedLinks: [],
   });
   assert.equal((await notes(path)).updatedAt, before.updatedAt);
 
@@ -376,6 +377,7 @@ test("favorites made in two windows merge, and a newer record is never overwritt
     version: 1,
     favorites: [id, other._id],
     viewMode: "split",
+    dismissedLinks: [],
   });
   await second.unrouteAll({ behavior: "wait" });
   await second.close();

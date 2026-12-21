@@ -11,6 +11,10 @@ import {
   noteIdParam,
 } from "../services/links.service.js";
 import { intParam } from "./links.js";
+import {
+  createLinkedNote,
+  isOperationId,
+} from "../services/link-create.service.js";
 
 const router: IRouter = Router();
 
@@ -79,6 +83,66 @@ router.get("/:id/links", (req: Request, res: Response) => {
     return;
   }
   res.json(links);
+});
+
+// Create a note and bind one link token of this source to it, atomically.
+// `operationId` makes retries safe: the same request returns the committed
+// IDs, and a different request under the same ID is rejected.
+const createLinkFields = z.object({
+  operationId: z.string().refine(isOperationId),
+  expectedUpdatedAt: z.iso.datetime(),
+  start: z.number().int().min(0),
+  end: z.number().int().min(0),
+  expected: z.string().min(1).max(100_000),
+  title: z.string().max(1000).refine((t) => t.trim().length > 0),
+  label: z.string().max(1000).optional(),
+  replayOnly: z.boolean().optional(),
+});
+
+router.post("/:id/links/create", async (req: Request, res: Response) => {
+  const id = noteIdParam(req.params.id);
+  const input = createLinkFields.safeParse(req.body);
+  if (!id || !input.success || input.data.end <= input.data.start) {
+    res.status(400).json({ error: "Invalid link creation request" });
+    return;
+  }
+  const result = await createLinkedNote(id, input.data);
+  switch (result.status) {
+    case "created":
+    case "replayed":
+      res.status(result.status === "created" ? 201 : 200).json(result);
+      return;
+    case "not-found":
+      res.status(404).json({ error: "Note not found", code: "NOT_FOUND" });
+      return;
+    case "not-committed":
+      res.status(404).json({
+        error: "No earlier request with this operation ID was committed.",
+        code: "NOT_COMMITTED",
+      });
+      return;
+    case "conflict":
+      res.status(409).json({
+        error:
+          result.reason === "token"
+            ? "The link changed since you chose it."
+            : "The note changed since you opened it.",
+        code: result.reason === "token" ? "TOKEN_CHANGED" : "VERSION_CHANGED",
+      });
+      return;
+    case "operation-mismatch":
+      res.status(409).json({
+        error: "This operation ID was already used for a different request.",
+        code: "OPERATION_MISMATCH",
+      });
+      return;
+    case "not-a-link":
+      res.status(400).json({ error: "The range is not a note link.", code: "NOT_A_LINK" });
+      return;
+    case "too-large":
+      res.status(413).json({ error: "The note is too large to check its links.", code: "TOO_LARGE" });
+      return;
+  }
 });
 
 router.get("/:id/revisions", async (req: Request, res: Response) => {
