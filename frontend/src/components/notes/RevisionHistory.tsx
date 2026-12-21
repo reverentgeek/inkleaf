@@ -16,6 +16,11 @@ interface Props {
   onReplace: (note: Note, expectedUpdatedAt: string) => void;
 }
 
+const reason = {
+  edit: "Before editing",
+  sync: "Before sync",
+  restore: "Before replacement",
+};
 const stamp = (value: string) => new Date(value).toLocaleString();
 
 export default function RevisionHistory({
@@ -27,6 +32,7 @@ export default function RevisionHistory({
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef(0);
+  const cancel = useRef<HTMLButtonElement>(null);
   const viewed = useRef(note.updatedAt);
   const [items, setItems] = useState<NoteRevisionSummary[]>([]);
   const [selected, setSelected] = useState<NoteRevision | null>(null);
@@ -66,6 +72,13 @@ export default function RevisionHistory({
       request.current++;
     };
   }, [note._id]);
+
+  useEffect(() => {
+    if (confirmReplace) {
+      cancel.current?.focus();
+      cancel.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [confirmReplace]);
 
   const choose = async (item: NoteRevisionSummary) => {
     const id = ++request.current;
@@ -151,10 +164,10 @@ export default function RevisionHistory({
             <X size={17} />
           </button>
         </header>
-        <div className="grid min-h-0 flex-1 md:grid-cols-[15rem_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[15rem_minmax(0,1fr)] md:grid-rows-1">
           <nav
             aria-label="Saved revisions"
-            className="max-h-48 overflow-y-auto border-b border-ink-border p-2 md:max-h-none md:border-b-0 md:border-r"
+            className="max-h-[24vh] min-w-0 overflow-y-auto border-b border-ink-border p-2 md:max-h-none md:border-b-0 md:border-r"
           >
             {loading && items.length === 0 ? (
               <p className="p-3 text-sm text-ink-text-muted">
@@ -178,13 +191,13 @@ export default function RevisionHistory({
                   {item.title || "Untitled"}
                 </span>
                 <span className="block text-xs text-ink-text-muted">
-                  {stamp(item.updatedAt)} · {item.source}
+                  {stamp(item.updatedAt)}
                 </span>
               </button>
             ))}
           </nav>
           <section
-            className="min-h-0 overflow-y-auto p-4 md:p-5"
+            className="min-h-0 min-w-0 overflow-y-auto p-4 wrap-anywhere md:p-5"
             aria-live="polite"
           >
             {error && (
@@ -207,11 +220,7 @@ export default function RevisionHistory({
               <>
                 <div className="mb-4">
                   <p className="text-sm font-medium">
-                    Saved {stamp(selected.updatedAt)} · {selected.source}
-                  </p>
-                  <p className="mt-1 text-xs text-ink-text-muted">
-                    Tags:{" "}
-                    {selected.tags.length ? selected.tags.join(", ") : "None"}
+                    {reason[selected.source]} · {stamp(selected.updatedAt)}
                   </p>
                 </div>
                 <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-text-muted">
@@ -225,6 +234,10 @@ export default function RevisionHistory({
                     <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed">
                       {selected.markdown || "(Empty note)"}
                     </pre>
+                    <p className="mt-2 text-xs text-ink-text-muted">
+                      Tags:{" "}
+                      {selected.tags.length ? selected.tags.join(", ") : "None"}
+                    </p>
                   </article>
                   <article className="min-w-0 rounded-lg border border-ink-border bg-ink-bg-secondary/40 p-3">
                     <h4 className="mb-2 text-xs font-semibold text-ink-text-muted">
@@ -283,6 +296,8 @@ export default function RevisionHistory({
                     </p>
                     <div className="mt-3 flex justify-end gap-2">
                       <button
+                        ref={cancel}
+                        disabled={working}
                         onClick={() => setConfirmReplace(false)}
                         className="rounded px-3 py-1.5 text-sm hover:bg-ink-bg-secondary"
                       >

@@ -966,7 +966,7 @@ async function main() {
     if (existing > 0 && !force) {
       console.error(
         `\nRefusing to seed: "${dbName}.notes" already contains ${existing} note(s).\n` +
-          `Seeding deletes ALL existing notes first. If you really want to\n` +
+          `Seeding deletes ALL existing notes and their revisions first. If you really want to\n` +
           `replace them, re-run with --force (or SEED_FORCE=1):\n\n` +
           `  pnpm seed --force\n`,
       );
@@ -974,9 +974,25 @@ async function main() {
       return;
     }
 
-    // Clear existing notes
-    const { deletedCount } = await db.collection("notes").deleteMany({});
-    console.log(`Cleared ${deletedCount} existing note(s)`);
+    // Only a forced replacement may remove data. Scope cleanup to the
+    // parents we actually saw so unrelated history cannot be deleted.
+    if (force && existing > 0) {
+      const cleared = await client.withSession((session) =>
+        session.withTransaction(async () => {
+          const notes = db.collection("notes");
+          const parents = await notes
+            .find({}, { projection: { _id: 1 }, session })
+            .toArray();
+          const ids = parents.map(({ _id }) => _id);
+          const history = await db.collection("note_revisions").deleteMany(
+            { noteId: { $in: ids } }, { session },
+          );
+          const removed = await notes.deleteMany({ _id: { $in: ids } }, { session });
+          return { notes: removed.deletedCount, revisions: history.deletedCount };
+        }),
+      );
+      console.log(`Cleared ${cleared.notes} note(s) and ${cleared.revisions} revision(s)`);
+    }
 
     // Insert seed notes
     const now = new Date();

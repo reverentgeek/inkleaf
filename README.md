@@ -25,6 +25,7 @@ Here's the editor, the tag sidebar, and the semantic "Related Notes" panel, in b
 ## Features
 
 - **Markdown Editor**: CodeMirror-powered editor with live preview, syntax highlighting, and auto-save
+- **Revision history** keeps earlier versions available offline and syncs them through Atlas for recovery on another device.
 - **Hybrid search**: one search box, both retrievers. `$rankFusion` runs `$search` and `$vectorSearch` in a single aggregation and merges them with reciprocal rank fusion, so a query finds notes by keyword *and* by meaning
 - **Atlas Search**: full-text with fuzzy matching, autocomplete, and highlighted results via the `$search` aggregation stage
 - **Atlas Vector Search**: embeddings and `$vectorSearch` power the semantic half of hybrid search, plus a related notes panel. Pick your embedding provider: MongoDB's **Voyage AI** `voyage-4-lite` (the default) or OpenAI `text-embedding-3-small`
@@ -164,7 +165,7 @@ pnpm seed
 
 That drops in 17 sample notes about MongoDB, React, TypeScript, and friends. If your embedding provider key is set, it generates vector embeddings for each one too, which is what makes hybrid search interesting on a fresh install.
 
-> **Heads up:** seeding an empty database is uneventful. Re-seeding deletes every existing note first, so if the `notes` collection already has data, the script refuses and makes you type `pnpm seed --force`. That guard exists because I once clobbered my own notes.
+> **Heads up:** seeding an empty database is uneventful. Re-seeding deletes every existing note and its revision history first, so if the `notes` collection already has data, the script refuses and makes you type `pnpm seed --force`. That guard exists because I once clobbered my own notes.
 
 ### Step 5: Run it
 
@@ -185,6 +186,10 @@ Then open [http://localhost:5173](http://localhost:5173) and start typing. `Cmd+
 ## Saving and recovering edits
 
 **Saved locally** means the local server has written the note to SQLite. Cloud sync runs separately. After an interrupted save, open the same browser or desktop profile to recover your draft. Choose **Retry** to finish saving or **Save as copy** to keep a separate version if the original changed elsewhere. [How note saving works](docs/save-note.md) explains the recovery limits.
+
+Open **History** above the editor to compare a previous version with the saved note. **Restore as copy** creates a new note. **Replace current note** requires confirmation and keeps the displaced version in history. Resolve any pending draft before replacing the saved note.
+
+Inkleaf keeps up to 50 snapshots per note, grouping ordinary edits into five-minute intervals. History starts with edits made after upgrading. The next successful Atlas sync makes those snapshots available to other devices using the same database. A lost device cannot supply edits that never synced. Permanent deletion removes history too, so keep a separate backup. See [revision history](docs/save-note.md#revision-history) for storage and upgrade details.
 
 ## How offline mode works
 

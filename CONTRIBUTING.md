@@ -54,7 +54,7 @@ The **Inkleaf checks** workflow runs on pushes and pull requests. It runs `pnpm 
 | --- | --- |
 | `pnpm test` | Version consistency, API, maintenance scripts, three temporary SQLite stores syncing against a simulated remote, and Chromium using the built frontend |
 | `pnpm test:desktop` | Two launches of the macOS Tauri app, switching notes before autosave, preview and export during an Express outage, crash recovery, Retry and SQLite readback |
-| `pnpm test:atlas` | Multi-device sync, text and hybrid search, SQLite fallback, and interrupted re-embedding on a fresh Atlas Local instance. Requires Docker and Bash |
+| `pnpm test:atlas` | Multi-device sync and revision recovery, text and hybrid search, SQLite fallback, and interrupted re-embedding on a fresh Atlas Local instance. Requires Docker and Bash |
 | `pnpm test:release` | All three suites on macOS. Runs the isolated Atlas Local checks first |
 
 The desktop test needs a macOS graphical session and the Tauri build tools. It builds a separate debug binary with locked Rust dependencies and a temporary frontend bundle. A test picker supplies the export path. The webview, native file write, Express and SQLite are real. The runner stops only the processes it started. It removes its temporary files on exit.

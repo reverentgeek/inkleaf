@@ -219,7 +219,7 @@ export async function pushDirtyNotes(
         });
         if (!prior) continue;
         if (
-          prior.title != null &&
+          typeof prior.title === "string" &&
           typeof prior.markdown === "string" &&
           Array.isArray(prior.tags)
         ) {
@@ -230,7 +230,10 @@ export async function pushDirtyNotes(
             tags: JSON.stringify(
               prior.tags.filter((tag) => typeof tag === "string"),
             ),
-            notebook_id: prior.notebookId ?? "default",
+            notebook_id:
+              typeof prior.notebookId === "string"
+                ? prior.notebookId
+                : "default",
             updated_at: prior.updatedAt.getTime(),
           };
           if (contentChanged(previous, row)) {
@@ -396,8 +399,11 @@ export async function pullRemoteChanges(
   const remoteIds = new Set(remoteHeads.map((d) => d._id.toHexString()));
 
   const localRows = sqlite
-    .prepare("SELECT id, updated_at, dirty FROM notes")
-    .all() as unknown as Pick<NoteRow, "id" | "updated_at" | "dirty">[];
+    .prepare("SELECT id, updated_at, dirty, history_version FROM notes")
+    .all() as unknown as Pick<
+    NoteRow,
+    "id" | "updated_at" | "dirty" | "history_version"
+  >[];
   const localById = new Map(localRows.map((r) => [r.id, r]));
   const candidates = remoteHeads.filter((head) => {
     const local = localById.get(head._id.toHexString());
@@ -530,7 +536,11 @@ export async function pullRemoteChanges(
 
   if (db) {
     for (const head of remoteHeads) {
-      if (typeof head.historyVersion === "string") {
+      if (
+        typeof head.historyVersion === "string" &&
+        localById.get(head._id.toHexString())?.history_version !==
+          head.historyVersion
+      ) {
         applied += await pullRevisions(db, head._id, head.historyVersion);
       }
     }

@@ -35,6 +35,7 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 - In `frontend/src/lib/saveNote.ts`, debounce writes for 400 ms and serialize them per note ID. Read the latest draft after the previous write settles. Send the base revision as `expectedUpdatedAt`. Compare it inside the SQL update and advance `updatedAt` monotonically. An acknowledgement must preserve newer edits made during the request.
 - **Saved locally** means SQLite acknowledged the write. Show Atlas status separately. Offer **Retry** for recovered or retryable drafts. A confirmed **Discard** clears only the selected draft. Keep it available for conflicts and oversized requests. Preserve stale (409) and missing-note (404) drafts for **Save as copy**. Never replay a recovered draft over newer content automatically.
 - Use the active draft for preview and export. Flush pending edits before trashing and stop if a draft remains. Keep CodeMirror mounted across saves to preserve cursor, history and search state. See [the save walkthrough](docs/save-note.md).
+- **Revision history** stores saved snapshots separately from drafts. Keep ordinary five-minute edit intervals local to each device. Capture displaced versions in the SQLite write transaction. Restore copies with a fresh ID and guard confirmed replacements with `expectedUpdatedAt`. See [revision history](docs/save-note.md#revision-history).
 
 ## Trash and sync
 
@@ -44,6 +45,7 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 - Resolve competing edits by `updatedAt`. A newer remote version wins even over a stale deletion. Guard remote writes with the observed version and local acknowledgements with the pushed version. Use `updateOne` with `$set` to preserve Atlas-only embeddings. Include all recoverable fields even when a note's first push is to Trash. Only `purge_pending` rows may trigger `deleteOne`.
 - Pull remote IDs and timestamps, then fetch missing or newer bodies. A global time cutoff misses late offline edits. Reconcile absent remote IDs as permanent deletions of **clean** local rows, including trash. Guard SQL writes against concurrent edits. Preserve local content when repairing legacy deletion markers.
 - Process `embedding_pending` only for clean, active notes. Check remote and local versions and deletion state before calling the provider. Recheck before writing the vector and clearing pending work. Keep failed work queued.
+- Use `note_revisions` for immutable snapshots. Keep them out of FTS, Atlas Search and embeddings. Update the parent note and new snapshots or purge them together in a MongoDB transaction. Refresh missing history when `historyVersion` changes, including history-only writes. Keep the same newest 50 versions per note on each store.
 
 ## Search
 
@@ -58,7 +60,7 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 
 Verify the target `MONGODB_URI` and `MONGODB_DB` (default `inkleaf`) before running maintenance scripts. Use a disposable database for tests.
 
-- **Destructive** — `pnpm seed` clears the target `notes` collection and inserts 17 sample notes. It refuses a populated collection unless `--force` or `SEED_FORCE=1` is set. It generates embeddings when the configured provider's key is present.
+- **Destructive** — `pnpm seed` replaces the target notes and their associated revisions with 17 sample notes. It refuses a populated collection unless `--force` or `SEED_FORCE=1` is set. It generates embeddings when the configured provider's key is present.
 - `pnpm create-indexes` creates the collection if needed and ensures the text and vector indexes. Share definitions in `backend/src/db/search-indexes.ts`.
 - `backend/src/services/embeddings.ts` uses Voyage by default (`voyage-4-lite`, 1024 dimensions) or the OpenAI SDK (`text-embedding-3-small`, 1536 dimensions). Voyage uses a bearer key at `https://ai.mongodb.com/v1/embeddings`. Pass `"query"` for search queries and `"document"` for note content. OpenAI ignores the input type.
 

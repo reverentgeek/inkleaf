@@ -5,12 +5,12 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 | Version | Status | User outcome | Depends on |
 | --- | --- | --- | --- |
 | [1.6.3](#163-reliable-edits-and-sync) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.6.3) | Recover interrupted edits and trust local save status | 1.6.2 |
-| [1.7.0](#170-revision-history) | Planned | Compare and recover previous versions | Reliable version checks in 1.6.3 |
+| [1.7.0](#170-revision-history) | In development | Compare and recover saved versions across devices | Reliable version checks in 1.6.3 |
 | [1.8.0](#180-explain-search-results) | Planned | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
 | [1.9.0](#190-linked-notes-and-library-export) | Planned | Connect notes and move a library safely | History and stable note IDs |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
 
-Versions after 1.6.3 describe the proposed order of work. Dates depend on passing the checks below.
+Versions after 1.7.0 describe the proposed order of work. Dates depend on passing the checks below.
 
 ## 1.6.3 Reliable edits and sync
 
@@ -35,11 +35,11 @@ Run `pnpm test:release` on macOS with Docker running. Local and CI checks use fr
 
 ## 1.7.0 Revision history
 
-1. Add an additive SQLite migration for local revisions keyed by note ID and version. Capture a snapshot in the same transaction as a meaningful replacement, including an incoming sync change. Coalesce repeated autosaves and cap retained versions per note.
-2. Add a history panel with timestamp, source and a Markdown comparison. Restore as a new note by default. Route an explicit replacement through the same version check as editing.
-3. Keep revisions out of search, sync and embedding jobs. Remove them on permanent deletion. Document retention, disk usage and the difference between pending drafts and saved history.
+1. Save the previous title, Markdown, tags and notebook in the SQLite transaction that changes a note. Group local autosaves into five-minute intervals. Preserve displaced edits when devices disagree.
+2. Sync snapshots to a separate MongoDB `note_revisions` collection. Replicate the latest 50 versions per note to each device. Keep snapshots out of search and embedding jobs. Preserve history in Trash and remove it on permanent deletion.
+3. Show saved versions and timestamps in **History**. Compare Markdown side by side. Restore as a new note by default. Require confirmation and an unchanged version for replacement. See [storage and recovery](save-note.md#revision-history).
 
-**Release when** a pre-upgrade library migrates twice without duplication, recovery works offline, conflicting restores preserve both texts, and purging a note also removes its history.
+**Release when** a pre-upgrade library migrates twice without duplication, recovery works offline, competing edits and stale restores preserve both texts, a fresh device can retrieve history through Atlas Local, retention converges and permanent deletion removes history everywhere. Run the full release checks and review the release notes before tagging.
 
 ## 1.8.0 Explain search results
 

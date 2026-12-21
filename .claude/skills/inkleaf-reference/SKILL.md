@@ -19,7 +19,7 @@ The backend reads `.env` at the repository root. Vite reads the frontend environ
 | `EMBEDDING_DIMENSIONS` | No | Override vector dimensions. Defaults: 1024 (voyage), 1536 (openai). Must match the model and the Atlas vector index |
 | `PORT` | No (default 3001) | Backend port |
 | `VITE_API_URL` | No (default `http://localhost:3001`) | Frontend API origin without a trailing slash. The client appends `/api` |
-| `SEED_FORCE` | No | Setting this to `1` lets `pnpm seed` delete all existing notes in the target collection. Leave it unset for normal use |
+| `SEED_FORCE` | No | Setting this to `1` lets `pnpm seed` delete all existing notes and their associated revisions in the target database. Leave it unset for normal use |
 | `MONGODB_DB` | No (default `inkleaf`) | Database name |
 | `SQLITE_PATH` | No (default `backend/data/inkleaf.db`) | Local offline store location |
 | `SYNC_INTERVAL_MS` | No (default 15000) | Background sync tick interval |

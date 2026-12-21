@@ -141,7 +141,7 @@ export async function pushPendingRevisions(db: Db) {
   }
 }
 
-function validateRevision(r: RemoteRevision, id: string): void {
+function validRevision(r: RemoteRevision, id: string): boolean {
   if (
     !(r.updatedAt instanceof Date) ||
     !Number.isFinite(r.updatedAt.getTime()) ||
@@ -163,7 +163,8 @@ function validateRevision(r: RemoteRevision, id: string): void {
         notebook_id: r.notebookId,
       })
   )
-    throw new Error("Invalid Atlas note revision");
+    return false;
+  return true;
 }
 
 // The token travels in the existing projection of note heads. Unchanged
@@ -188,7 +189,10 @@ export async function pullRevisions(db: Db, noteId: ObjectId, token: string) {
     .find({ noteId, _id: { $nin: known } })
     .sort(order)
     .limit(REVISION_LIMIT)) {
-    validateRevision(r, id);
+    if (!validRevision(r, id)) {
+      console.warn("Sync: skipped malformed revision for note", id);
+      continue;
+    }
     applied += Number(
       insert.run(
         r._id,

@@ -444,3 +444,30 @@ test("an edit during comparison blocks replacement but allows a copy", async (t)
   await dialog.waitFor({ state: "hidden" });
   assert.equal((await notes(path)).markdown, "A different device");
 });
+
+test("a failed draft blocks replacement and survives restoring a copy", async (t) => {
+  const { page, editor, path, dialog } = await openHistory(t, "History draft");
+  await dialog.getByRole("button", { name: "Close history" }).click();
+  await page.route("**/api/notes" + path, (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({ status: 503, json: { error: "Save unavailable" } })
+      : route.fallback(),
+  );
+  await editor.fill("Keep my unfinished draft");
+  await page.getByText("Save failed", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await dialog.getByRole("button").filter({ hasText: "History draft" }).click();
+  assert.ok(
+    await dialog
+      .getByRole("button", { name: "Replace current note" })
+      .isDisabled(),
+  );
+  await dialog.getByRole("button", { name: "Restore as copy" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page
+    .locator("[data-note-row]")
+    .filter({ hasText: "Keep my unfinished draft" })
+    .click();
+  await editor.getByText("Keep my unfinished draft").waitFor();
+  assert.equal((await notes(path)).markdown, "Second saved version");
+});

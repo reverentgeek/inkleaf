@@ -7,7 +7,7 @@ CodeMirror, title or tags
   → Zustand draft + recovery copy in localStorage
   → per-note save queue (400 ms debounce)
   → PUT /api/notes/:id with expectedUpdatedAt
-  → SQLite commit → Saved locally
+  → SQLite commit of the note and any prior version → Saved locally
   → background sync → Atlas document → version-checked embedding
 ```
 
@@ -34,3 +34,27 @@ If the request exceeds 5 MB, shorten the draft or export it before discarding. R
 [The sync loop](../backend/src/services/sync.service.ts) pushes dirty rows using version-checked updates. A newer remote version wins. Pull compares IDs and timestamps before fetching changed bodies. A local edit arriving during that read protects its row from replacement. Clean records missing remotely are permanently removed locally, including those in Trash.
 
 The queue checks that Atlas and SQLite still have the same active version before calling the embedding provider. Mismatched records remain pending without incurring repeated provider calls. Both the remote vector write and local pending-flag reset check the note version. No provider key is needed for editing, offline search or Atlas text search. See [hybrid search](hybrid-search.md) for query handling.
+
+## Revision history
+
+A draft is unfinished work in the current webview. A revision is a snapshot of a previously saved note. Its title, Markdown, tags and notebook are stored together. Each stored version takes roughly the space of the full note, plus database and index overhead. Fifty 100 KB snapshots use about 5 MB per device and another 5 MB in Atlas before compression. Large notes can fill a small Atlas tier quickly.
+
+The first change in a five-minute editing interval saves the previous version in the same SQLite transaction as the edit. A failed save rolls both changes back. Autosaves within the interval still update the current note. An explicit replacement or an incoming version starts a fresh interval. A new library has no earlier history to reconstruct. The migration leaves existing notes intact.
+
+### Using history
+
+1. Open **History** and select a timestamp. The comparison uses the last saved note. Unsaved drafts stay separate.
+2. Choose **Restore as copy** to create a separate note with the earlier contents and a new ID. The original keeps its history.
+3. To replace the original, save or discard any pending draft and confirm **Replace current note**. The server checks the version you saw. If the note changed, reopen history to compare again or restore a copy.
+
+The local Express server serves history from SQLite even without Atlas. The list endpoint at `GET /api/notes/:id/revisions` returns summaries. Selecting a revision fetches its body from `GET /api/notes/:id/revisions/:revisionId`. A POST to the same path with `/restore` appended defaults to copy mode. Replace mode requires `expectedUpdatedAt`.
+
+### Device recovery and retention
+
+[Revision sync](../backend/src/services/revision-sync.service.ts) uses a separate `note_revisions` collection in the configured database. Upgrade all devices for consistent capture and purge behavior. The database user needs permission to create the collection and its ordinary index, and to read and write both collections. Use a transaction-capable MongoDB deployment such as Atlas. No new API key, Search index, seed or re-embedding is needed.
+
+The sync loop uploads a changed note and queued snapshots in a MongoDB transaction. A content-based ID includes the note ID and original version timestamp, so retries converge. A history token in the note lets other devices fetch missing snapshots even when the current content did not change. During a conflict, the newest note wins and the displaced edit is preserved. Only current notes enter search and embedding jobs.
+
+Each store retains up to 50 snapshots per note, newest original versions first. Moving a note to Trash keeps its history. Restore the note to view it. Permanent deletion removes the note and its snapshots from Atlas together and from SQLite when the purge is acknowledged. Other devices remove clean copies on their next sync. Switching the configured database re-uploads retained history along with notes.
+
+To recover after losing a device, start an upgraded client with a fresh SQLite store and the same Atlas database, then let sync finish. Only successfully uploaded versions can be recovered this way. Keep an independent backup for accidental purges, retention expiry and database loss.
