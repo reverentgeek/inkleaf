@@ -6,11 +6,11 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 | --- | --- | --- | --- |
 | [1.6.3](#163-reliable-edits-and-sync) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.6.3) | Recover interrupted edits and trust local save status | 1.6.2 |
 | [1.7.0](#170-revision-history) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.7.0) | Compare and recover saved versions across devices | Reliable version checks in 1.6.3 |
-| [1.8.0](#180-explain-search-results) | Planned | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
+| [1.8.0](#180-explain-search-results) | In development | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
 | [1.9.0](#190-linked-notes-and-library-export) | Planned | Connect notes and move a library safely | History and stable note IDs |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
 
-Versions after 1.7.0 describe the proposed order of work. Dates depend on passing the checks below.
+Versions after 1.8.0 describe the proposed order of work. Dates depend on passing the checks below.
 
 ## 1.6.3 Reliable edits and sync
 
@@ -52,6 +52,8 @@ Run `pnpm test:release` on macOS with Docker running. Local and CI checks use fr
 1. Extend the common search result with optional explanation data. Reuse positive pipeline ranks and configured weights to show each contribution to reciprocal rank fusion. Preserve existing badges and server-side fallback.
 2. Add an expandable explanation, a compact fallback reason and filters for tag and modification date. Save named queries locally. Keep provider keys, connection details and raw errors out of diagnostics.
 3. Add fixed demo queries and expected properties for keyword-only, vector-only and overlapping results. Compare response size and latency against 1.6.3.
+
+See the [Atlas Local demo queries](hybrid-search.md#search-demo) and the [SQLite comparison with 1.6.3](hybrid-search.md#local-search-benchmark).
 
 **Release when** rank contributions match the fused score within rounding tolerance, the keyboard can reach explanations, and text-only and offline results remain usable without vector metadata.
 

@@ -183,6 +183,16 @@ pnpm dev
 
 Then open [http://localhost:5173](http://localhost:5173) and start typing. `Cmd+N` makes a new note.
 
+## Searching your notes
+
+Press `Cmd+K` or `Ctrl+K` and type a phrase. Use the arrow keys to select a result and Enter to open it.
+
+- **Filters** narrows results and title suggestions. Enter comma-separated tags to match any of them, including their descendants. For example, `garden` includes `garden/spring`. **Modified from** and **Through** include both dates in your local time zone. **Clear filters** keeps your search text.
+- To reuse a search, open **Filters**, name the query and choose **Save**. Select a saved name to run it again or use its delete button to remove it. Saved searches stay in the current browser or desktop profile and do not sync between devices.
+- **Why?** shows how a note ranked. Click it or use Tab and then Enter or Space to see the keyword and semantic contributions when available. If Inkleaf switches to keyword search, the palette explains why and where it searched.
+
+The [search walkthrough](docs/hybrid-search.md) shows how Inkleaf checks the numbers against MongoDB’s score.
+
 ## Saving and recovering edits
 
 **Saved locally** means the local server has written the note to SQLite. Cloud sync runs separately. After an interrupted save, open the same browser or desktop profile to recover your draft. Choose **Retry** to finish saving or **Save as copy** to keep a separate version if the original changed elsewhere. [How note saving works](docs/save-note.md) explains the recovery limits.

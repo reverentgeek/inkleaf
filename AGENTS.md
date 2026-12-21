@@ -50,11 +50,11 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 ## Search
 
 - `GET /api/search` returns one ranked `SearchResult` shape. `search.service.ts` falls back from hybrid retrieval to Atlas text search to SQLite FTS5. Keep engine selection server-side. `GET /api/search/autocomplete` suggests titles. `GET /api/semantic/related/:noteId` provides online-only note similarity and returns 503 with code `OFFLINE` when disconnected.
-- Exclude trash everywhere. Apply `activeNoteFilter(tags)` to text, vector and highlight pipelines. Match literal hierarchical tags consistently with SQLite. Filter FTS by `deleted=0` and quote each escaped token before `MATCH` to handle punctuation.
+- Exclude trash everywhere. Apply `activeNoteFilter(tags, dates)` to text, vector, highlight and autocomplete pipelines. Match literal hierarchical tags and inclusive start, exclusive end instants consistently with SQLite. Filter FTS by `deleted=0` and quote each escaped token before `MATCH` to handle punctuation.
 - Hybrid retrieval requires MongoDB 8.0+. Keep 40 candidates per retriever for overlap and 20 final results. Inkleaf has no pagination. Fusion inputs select and order documents, including a text `$limit`. Keep `$project` outside the fusion inputs.
-- Read the fused score from `$meta: "score"`. Reciprocal rank fusion sums `weight / (rank + 60)`. Map positive ranks in `scoreDetails` to `matchedBy` badges. A missing vector index can produce text-only hits without throwing.
+- Read the fused score from `$meta: "score"`. Reciprocal rank fusion sums `weight / (rank + 60)`. Map positive ranks in `scoreDetails` to `matchedBy` badges. Only expose contributions that sum to the fused score within tolerance. A missing vector index can produce text-only hits without throwing. Use fixed `X-Inkleaf-Search-Fallback` codes even for empty results. Keep raw errors and driver details out of responses.
 - Fusion loses `searchHighlights`. Run a second highlighted `$search` in parallel and join on `_id`. For vector-only hits, use `buildHighlight` or `buildExcerpt` in `snippet.ts`. Escape user input in regexes. See [hybrid search](docs/hybrid-search.md).
-- `useSearch(query)` returns results, suggestions and request state. Debounce for 200 ms, abort both requests on query change or close, and ignore stale completions. Keep palette results as cmdk `Command.Item` entries for arrow keys and Enter. Stabilize any new callback exposed by the hook with `useCallback`.
+- `useSearch(query, filters)` returns results, suggestions, fallback messages and request state. Debounce for 200 ms, abort both requests on query or filter changes or close, and ignore stale completions. Keep palette results as cmdk `Command.Item` entries for arrow keys and Enter. Stabilize any new callback exposed by the hook with `useCallback`.
 
 ## Atlas maintenance
 

@@ -13,13 +13,13 @@ There used to be two searches here: `Cmd+K` for keyword, `Cmd+Shift+K` for seman
  setCommandPaletteOpen(true)                GET /api/search?q=...
    |  (App.tsx → Zustand)                      |  (routes/search.ts)
    v                                            v
- CommandPalette.tsx                           searchService.searchNotes(q)
+ CommandPalette.tsx                           searchWithContext(q, tags, dates)
    |  200ms debounce on query                   |  picks a strategy, degrades
    v                                            v
- useSearch(query)                     hybridSearch(q)
+ useSearch(query, filters)                   hybridSearch(q, tags, dates)
    |  (hooks/useSearch.ts)                      |  (services/hybrid-search.service.ts)
    v                                            v
- api.search.query(query)                     generateEmbedding(q, "query")
+ api.search.query(query, filters)            generateEmbedding(q, "query")
    |  (api/client.ts)                           |  Voyage voyage-4-lite (or OpenAI)
    |  GET request ───────────────────>          v
    |                                         $rankFusion
@@ -31,9 +31,9 @@ There used to be two searches here: `Cmd+K` for keyword, `Cmd+Shift+K` for seman
    v                                            |  joined back by _id
  SearchResult[]                                 v
    |                                         Response: SearchResult[]
-   v                                            score, highlights, matchedBy
+   v                                            score, highlights, matchedBy, explanation
  SearchResults.tsx
-   highlights + retriever badges
+   highlights + badges + Why?
 ```
 
 ---
@@ -79,58 +79,37 @@ No tabs. One input, one placeholder that hedges toward both halves of the search
 />
 ```
 
-The palette passes the current query to [useSearch](../frontend/src/hooks/useSearch.ts). Arrow keys move between ranked results and Enter opens the selected note.
+The palette passes the query and filters to [useSearch](../frontend/src/hooks/useSearch.ts). **Filters** also lets you save a name, query and filters in local storage under `inkleaf-saved-searches`. Selecting a saved search restores all three search fields (tags and two dates) along with the query. A storage failure leaves the current search usable.
+
+Arrow keys move between ranked results and Enter opens the selected note.
 
 ---
 
 ## Step 3: useSearch Hook
 
-The hook waits 200 ms after the latest change, then starts search and title autocomplete together. A single AbortController covers both requests. Editing the query or closing the palette cancels the previous timer and requests. Late responses cannot overwrite newer results or clear their loading indicator. Any embedding call already started on the server may still incur a charge.
+The hook waits 200 ms after the latest change, then starts search and title autocomplete together. A single AbortController covers both requests. Editing the query, changing filters or closing the palette cancels the previous timer and requests. Late responses cannot overwrite newer results or clear their loading indicator. Any embedding call already started on the server may still incur a charge.
 
-The palette shows a spinner during the search and distinguishes a failed request from an empty result. Autocomplete can fail independently. Tag filters on the search endpoint match literal names and descendants in each retriever before fusion.
+The palette shows a spinner during the search and distinguishes a failed request from an empty result. Autocomplete can fail independently. Both requests use the same filters.
+
+- `tags` accepts comma-separated paths. Any path can match, including its descendants. A dot is literal and `garden` matches `garden/spring` but excludes `gardener`.
+- `modifiedFrom` includes its instant and `modifiedBefore` excludes it. The UI converts local calendar dates to midnight at the start of the first day and midnight after the last day. This handles daylight saving changes.
+- The API accepts UTC timestamps ending in `Z` with seconds and up to three fractional digits. Invalid dates and empty or reversed time ranges return HTTP 400.
 
 ---
 
-## Step 4: The Strategy Ladder
+## Step 4: Choosing a search engine
 
-`GET /api/search` is the only query surface, and `searchNotes()` decides how to answer it:
+[searchWithContext](../backend/src/services/search.service.ts) selects the engine. The route returns a `SearchResult[]` and, on fallback, an `X-Inkleaf-Search-Fallback` header. This lets the palette explain the search even when the response body is `[]`. The client maps known codes to messages and ignores unknown values. Driver exceptions and provider responses stay out of the diagnostics.
 
-**`backend/src/services/search.service.ts`**
+| Condition | Engine | Header value |
+| --- | --- | --- |
+| Hybrid search succeeds | MongoDB `$rankFusion` | Absent |
+| No embedding provider configured | Atlas text search | `no-provider` |
+| Embedding or fusion unavailable | Atlas text search | `hybrid-unavailable` |
+| Offline | SQLite FTS5 | `offline` |
+| Atlas text search fails | SQLite FTS5 | `atlas-unavailable` |
 
-```ts
-export async function searchNotes(
-  query: string,
-  tags?: string[],
-): Promise<SearchResult[]> {
-  if (!isOnline()) return localSearch(query, tags);
-
-  if (isEmbeddingConfigured()) {
-    try {
-      const results = await hybridSearch(query, tags);
-      if (results) return results;
-    } catch (err) {
-      console.warn("Hybrid search failed, falling back to text search:", err);
-    }
-  }
-
-  try {
-    return await atlasSearch(query, tags);
-  } catch (err) {
-    console.warn("Atlas Search failed, falling back to local search:", err);
-    return localSearch(query, tags);
-  }
-}
-```
-
-Three rungs, each returning the identical wire shape:
-
-| Condition                                        | Engine                              |
-| ------------------------------------------------ | ----------------------------------- |
-| Online, embedding provider configured            | Hybrid `$rankFusion`                |
-| Online, no embedding available (or it failed)     | Text-only `$search`                 |
-| Offline                                          | SQLite FTS5                         |
-
-This is why the frontend never asks which engine answered. It's also the design that lets an M0 cluster on MongoDB 7 run this app: `$rankFusion` throws, the warning gets logged, and the user gets full-text search.
+An empty successful hybrid search is final. A missing vector index can also yield only keyword matches without causing an error.
 
 ---
 
@@ -160,7 +139,7 @@ Returning `null` rather than `[]` is deliberate. It's the signal that says "no e
       pipelines: {
         text: [
           buildSearchStage(query, false),
-          { $match: activeNoteFilter(tags) },
+          { $match: activeNoteFilter(tags, dates) },
           { $limit: CANDIDATES },
         ],
         vector: [
@@ -173,7 +152,7 @@ Returning `null` rather than `[]` is deliberate. It's the signal that says "no e
               limit: CANDIDATES,
             },
           },
-          { $match: activeNoteFilter(tags) },
+          { $match: activeNoteFilter(tags, dates) },
         ],
       },
     },
@@ -202,8 +181,10 @@ A few things the constants are doing:
 | `CANDIDATES = 40`           | Wider than the final 20 on purpose. With no overlap between the two lists, RRF just interleaves them   |
 | `numCandidates: 200`        | ANN search space for the vector half, 5× its own limit                                                 |
 | `weights: 0.4 / 0.6`        | Vector leads slightly, because the text retriever already dominates on exact keyword matches. Tunable via `HYBRID_TEXT_WEIGHT` / `HYBRID_VECTOR_WEIGHT` |
-| `$match: activeNoteFilter(tags)` | Trashed notes are still in Atlas. This has to be in **both** sub-pipelines                            |
-| `scoreDetails: true`        | Per-pipeline ranks, which become the UI badges                                                         |
+| `$match: activeNoteFilter(tags, dates)` | Apply trash, tag and date filters in **both** sub-pipelines                            |
+| `scoreDetails: true`        | Per-pipeline ranks for badges and explanations                                                         |
+
+The vector pipeline applies tag, date and trash filters **after** retrieving up to 40 candidates. A narrow filter can leave fewer semantic matches even if qualifying notes exist outside those 40. The text pipeline filters before its limit.
 
 Use **MongoDB 8.0 or later** with both indexes for hybrid search. Inkleaf returns the top 20 fused results without exposing pagination. MongoDB permits `$limit` and `$skip` within input pipelines, as described in the [`$rankFusion` reference](https://www.mongodb.com/docs/manual/reference/operator/aggregation/rankfusion/).
 
@@ -220,7 +201,7 @@ The workaround is to run the text retriever a second time, on its own, purely to
 ```ts
 const highlightPipeline = [
   buildSearchStage(query, true),  // withHighlight
-  { $match: activeNoteFilter(tags) },
+  { $match: activeNoteFilter(tags, dates) },
   { $project: { highlights: { $meta: "searchHighlights" } } },
   { $limit: CANDIDATES },
 ];
@@ -244,24 +225,20 @@ return built.length > 0 ? built : buildExcerpt(doc.markdown);
 
 ---
 
-## Step 8: Provenance
+## Step 8: Explaining a result
 
-`scoreDetails` reports the rank each sub-pipeline gave a document. A pipeline that didn't return it reports no positive rank, which makes ranks a usable "who found this" signal:
+[explainRanking](../backend/src/services/ranking.ts) reads positive integer ranks from the existing `scoreDetails`. Each matching retriever gets one badge and at most one contribution. For example, a first-place keyword match at weight 0.4 contributes `0.4 / 61`. A hybrid result found only by that retriever can carry this explanation.
 
-```ts
-function matchedBy(doc: FusedDoc): SearchResult["matchedBy"] {
-  const matched: SearchResult["matchedBy"] = [];
-  for (const detail of doc.scoreDetails?.details ?? []) {
-    const name = detail.inputPipelineName;
-    if ((name === "text" || name === "vector") && (detail.rank ?? 0) > 0) {
-      matched.push(name);
-    }
-  }
-  return matched;
+```json
+{
+  "engine": "hybrid",
+  "contributions": [
+    { "pipeline": "text", "rank": 1, "weight": 0.4, "contribution": 0.006557377049180328 }
+  ]
 }
 ```
 
-This ships to the frontend as `matchedBy: ["text", "vector"]` and renders as small icons on each result: a magnifier for a keyword match, a sparkle for a semantic one, both when both retrievers agreed. It's the honest version of a search demo, since you can see the fusion working instead of taking it on faith.
+The backend uses the same weights as the fusion query. It sends the breakdown only if the contributions sum to MongoDB’s score within an absolute tolerance of `1e-9`, before display rounding. Missing ranks, invalid weights or a score mismatch leave the breakdown unavailable. No additional query or embedding call is needed.
 
 ---
 
@@ -276,10 +253,21 @@ interface SearchResult {
   score: number;                        // fused RRF score, ~0.01-0.03
   highlights: SearchHighlight[];
   matchedBy?: Array<"text" | "vector">; // absent on text-only and offline results
+  explanation?: {
+    engine: "hybrid" | "atlas" | "local";
+    contributions?: Array<{
+      pipeline: "text" | "vector";
+      rank: number;
+      weight: number;
+      contribution: number;
+    }>;
+  };
 }
 ```
 
-Two small rendering details follow from fusion. Scores print to **three** decimals, because RRF sums `weight / (rank + 60)` and neighboring results differ in the third place. And since Atlas returns a highlight per matching passage and the first one doesn't always contain a marked term, the component prefers a passage that does:
+Each result shows a three-decimal score. Select **Why?** with the mouse or use Tab and Enter or Space to expand it without opening the note. Hybrid results show verified contributions and the combined score to six decimal places when available. Atlas text and SQLite results explain their respective keyword ranking methods.
+
+The renderer prefers a passage with a marked term when Atlas returns multiple highlights.
 
 **`frontend/src/components/search/SearchResults.tsx`**
 
@@ -293,6 +281,48 @@ Clicking a result sets `activeNoteId` in the Zustand store and closes the palett
 
 ---
 
+## Search demo
+
+Run `pnpm test:atlas` with Docker running. The [integration fixture](../backend/tests/live/search.test.ts) creates disposable notes in Atlas Local and supplies a synthetic query vector of `[1, 0, 0]`. These examples use the fixture data and require no hosted database or paid embeddings.
+
+Search for `amber` with `tags=parent.a`. **Keyword** contains a highlighted hit and **Vector** appears through semantic retrieval alone. The trashed note and a tag spelled `parentXa/child` are excluded.
+
+For a reproducible comparison of all three match types, the test runs the equivalent of this request.
+
+```http
+GET /api/search?q=grafting&tags=garden.a&modifiedFrom=2025-04-01T00:00:00.000Z&modifiedBefore=2025-04-02T00:00:00.000Z
+```
+
+| Note | Expected result | Reason |
+| --- | --- | --- |
+| Orchard glossary | Keyword only | Contains “grafting” and has no embedding |
+| Orchard journal | Semantic only | Matches the vector and contains no matching term |
+| Orchard tools | Both | Contains “grafting” and has a matching vector |
+| Orchard excluded | Absent | Modified exactly at the exclusive upper bound |
+
+The fixture checks the sum for each hybrid hit. With the provider disabled or returning HTTP 503, only the glossary and tools appear. Title autocomplete for `Orch` with the same filters returns the three in-range notes.
+
+## Local search benchmark
+
+From a checkout with the `v1.6.3` tag, installed dependencies, Git and tar, run the following command.
+
+```bash
+pnpm --filter backend exec tsx scripts/benchmark-search.ts
+```
+
+The [benchmark](../backend/scripts/benchmark-search.ts) extracts the tagged backend source into a temporary directory. Both versions use the current dependencies and separate in-memory SQLite databases with 200 synthetic notes of about 1 KB each. Each query returns 20 results. The script alternates request order, warms up each case 30 times and times 200 requests per case over loopback HTTP through reading the response body.
+
+One run on Apple silicon with Node.js 26.15.1 produced these measurements.
+
+| Query | Version | JSON bytes | Median (ms) | p95 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| `grafting` | 1.6.3 | 26,656 | 0.381 | 0.491 |
+| `grafting` | 1.8.0 development | 27,316 | 0.390 | 0.487 |
+| `grafting` with `tags=garden` | 1.6.3 | 26,696 | 0.317 | 0.352 |
+| `grafting` with `tags=garden` | 1.8.0 development | 27,356 | 0.356 | 0.401 |
+
+The local explanation added 33 bytes per hit, or 660 bytes per uncompressed response. Timing varies by machine and run. These figures cover SQLite keyword search only and exclude startup, JSON parsing, UI debounce and rendering. Atlas network latency, hybrid payloads and embedding calls are outside this measurement.
+
 ## Summary
 
 | Layer          | File                                        | What happens                                                        |
@@ -301,13 +331,13 @@ Clicking a result sets `activeNoteId` in the Zustand store and closes the palett
 | Palette        | `components/search/CommandPalette.tsx`      | Passes the query to `useSearch` and handles selection        |
 | Hook           | `hooks/useSearch.ts`                        | Debounces and cancels search and autocomplete together                           |
 | API Client     | `api/client.ts`                             | `GET /api/search?q=...`                                             |
-| Route          | `routes/search.ts`                          | Validates `q`, delegates to the service                             |
+| Route          | `routes/search.ts`                          | Validates query and filters, sets the fallback header                             |
 | Strategy       | `services/search.service.ts`                | hybrid → text-only → local FTS5, same shape from each               |
 | Embedding      | `services/embeddings.ts`                    | Voyage `voyage-4-lite` (1024-dim) with `input_type: "query"`         |
 | Fusion         | `services/hybrid-search.service.ts`         | `$rankFusion` over `$search` + `$vectorSearch`, weights 0.4 / 0.6   |
 | Highlights     | `services/hybrid-search.service.ts`         | Parallel `$search` run, joined by `_id`                             |
 | Snippets       | `services/snippet.ts`                       | Synthesized highlights for vector-only hits                         |
-| Results        | `components/search/SearchResults.tsx`       | Highlighted passage plus keyword/semantic badges                    |
+| Results        | `components/search/SearchResults.tsx`       | Highlights, badges and expandable ranking details                    |
 
 ## Related
 
