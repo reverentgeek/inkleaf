@@ -159,6 +159,7 @@ CREATE TABLE IF NOT EXISTS library_import_entries (
   fingerprint  TEXT,                       -- importFingerprint; NULL for placeholders
   archive_updated_at INTEGER,              -- modification time in the archive (provenance)
   applied_version INTEGER,                 -- notes.updated_at written or reused
+  retired      INTEGER NOT NULL DEFAULT 0, -- 1 = a note took this placeholder's ID, now or before
   PRIMARY KEY (import_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_library_import_entries_source ON library_import_entries(source_id);
@@ -205,6 +206,22 @@ export function getSqlite(): DatabaseSync {
   return db;
 }
 
+/**
+ * Run an upgrade in one transaction if it's needed. Another process may be
+ * upgrading the same store, so ask again once this one holds the write lock.
+ */
+function upgradeIf(database: DatabaseSync, needed: () => boolean, upgrade: () => void): void {
+  if (!needed()) return;
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    if (needed()) upgrade();
+    database.exec("COMMIT");
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 // Additive schema migrations for stores created before a column existed.
 // CREATE TABLE IF NOT EXISTS won't add columns to an existing table, so we
 // add them here, guarded by a table_info check (idempotent).
@@ -232,11 +249,6 @@ function migrate(database: DatabaseSync): void {
     database.exec("ALTER TABLE notes ADD COLUMN synced_version INTEGER");
   if (!cols.has("history_version"))
     database.exec("ALTER TABLE notes ADD COLUMN history_version TEXT");
-  if (!cols.has("search_markdown"))
-    database.exec("ALTER TABLE notes ADD COLUMN search_markdown TEXT");
-  if (!cols.has("search_source"))
-    database.exec("ALTER TABLE notes ADD COLUMN search_source TEXT");
-  ensureSearchIndex(database);
   const columnsOf = (table: string) =>
     new Set(
       (
@@ -245,44 +257,75 @@ function migrate(database: DatabaseSync): void {
         }[]
       ).map((c) => c.name),
     );
-  const linkCols = columnsOf("note_links");
-  const stateCols = columnsOf("link_index_state");
-  const missingLinkCols = [
-    "context_before",
-    "context_text",
-    "context_after",
-  ].filter((column) => !linkCols.has(column));
-  const requeue =
-    missingLinkCols.length > 0 || !stateCols.has("format_version");
-  const missingStateCols = [
+  const lacking = (table: string, columns: [string, string][]) => {
+    const present = columnsOf(table);
+    return columns.filter(([column]) => !present.has(column));
+  };
+  const add = (table: string, columns: [string, string][]) => {
+    for (const [column, type] of lacking(table, columns))
+      database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  };
+  const searchCols: [string, string][] = [
+    ["search_markdown", "TEXT"],
+    ["search_source", "TEXT"],
+  ];
+  upgradeIf(
+    database,
+    () => lacking("notes", searchCols).length > 0,
+    () => add("notes", searchCols),
+  );
+  ensureSearchIndex(database);
+  const linkCols: [string, string][] = [
+    ["context_before", "TEXT"],
+    ["context_text", "TEXT"],
+    ["context_after", "TEXT"],
+  ];
+  const stateCols: [string, string][] = [
+    ["format_version", "INTEGER"],
     ["too_large_generation", "INTEGER"],
     ["too_large_versions", "TEXT"],
-  ].filter(([column]) => !stateCols.has(column));
-  if (requeue || missingStateCols.length) {
-    // Add the columns and requeue every source together, so an interrupted
-    // upgrade never leaves current-looking rows without excerpts.
-    database.exec("BEGIN IMMEDIATE");
-    try {
-      for (const column of missingLinkCols)
-        database.exec(`ALTER TABLE note_links ADD COLUMN ${column} TEXT`);
-      if (!stateCols.has("format_version"))
-        database.exec(
-          "ALTER TABLE link_index_state ADD COLUMN format_version INTEGER",
-        );
-      for (const [column, type] of missingStateCols)
-        database.exec(
-          `ALTER TABLE link_index_state ADD COLUMN ${column} ${type}`,
-        );
+  ];
+  upgradeIf(
+    database,
+    () => lacking("note_links", linkCols).length + lacking("link_index_state", stateCols).length > 0,
+    () => {
+      // Add the columns and requeue every source together, so an interrupted
+      // upgrade never leaves current-looking rows without excerpts.
+      const requeue =
+        lacking("note_links", linkCols).length > 0 ||
+        !columnsOf("link_index_state").has("format_version");
+      add("note_links", linkCols);
+      add("link_index_state", stateCols);
       if (requeue)
         database.exec(
           "UPDATE link_index_state SET pending = 1, generation = generation + 1, indexed_hash = NULL",
         );
-      database.exec("COMMIT");
-    } catch (error) {
-      database.exec("ROLLBACK");
-      throw error;
-    }
-  }
+    },
+  );
+  // Receipts written before 'retired' existed: a placeholder was taken if an
+  // import wrote a note under its ID, or a note has it now.
+  upgradeIf(
+    database,
+    () => !columnsOf("library_import_entries").has("retired"),
+    () =>
+      database.exec(`
+        ALTER TABLE library_import_entries ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;
+        UPDATE library_import_entries SET retired = 1
+        WHERE kind = 'placeholder' AND (
+          local_id IN (SELECT local_id FROM library_import_entries WHERE kind = 'imported')
+          OR local_id IN (SELECT id FROM notes));
+      `),
+  );
+  // A trigger covers every way a note can take the ID: an import, a sync pull
+  // or an older build sharing the file.
+  database.exec(`
+    CREATE INDEX IF NOT EXISTS idx_library_import_placeholders
+      ON library_import_entries(local_id) WHERE kind = 'placeholder';
+    CREATE TRIGGER IF NOT EXISTS library_import_retire AFTER INSERT ON notes BEGIN
+      UPDATE library_import_entries SET retired = 1
+      WHERE local_id = new.id AND kind = 'placeholder' AND retired = 0;
+    END;
+  `);
   // Enqueue every note without link state exactly once, trash included.
   // Existing state rows are left alone, so a second run changes nothing.
   database.exec(

@@ -239,10 +239,11 @@ export interface LibraryImportPreviewRequest {
 /**
  * - `new`: no local copy is known. Importing allocates a fresh ID.
  * - `exact`: a local note has this content, trash state and metadata, either
- *   under the same ID (from sync or the original library) or recorded by an
- *   earlier import and unchanged since. It can be reused.
- * - `divergent`: a local note has the same source but different content.
- *   The user must choose to import a copy or skip it.
+ *   under the same ID (from sync or the original library) or as a copy an
+ *   earlier import wrote, unchanged since. The copy counts even if the note
+ *   with the same ID differs. It can be reused.
+ * - `divergent`: only notes with the same source but different content are
+ *   here. The user must choose to import a copy or skip it.
  */
 export type ImportMatchStatus = "new" | "exact" | "divergent";
 
@@ -254,14 +255,22 @@ export interface LibraryImportPreviewResult {
   match: "same-id" | "receipt" | null;
   local: { id: string; title: string; updatedAt: string; trashed: boolean } | null;
   /**
-   * For an `exact` match from a receipt: where that import pointed each of
-   * this note's targets. A reused note keeps those links, so the webview
-   * flags it when this import maps a target elsewhere.
+   * For an `exact` match from a receipt: where the import that wrote the
+   * local note pointed each of its targets. Later imports that reused it
+   * didn't change its links, so their maps don't count. The webview flags the
+   * note when this import maps a target elsewhere.
    */
   previousTargets: Record<string, string> | null;
   /**
+   * For an `exact` match: targets whose link in the local note leads to no
+   * note here, such as an unfilled placeholder or a purged note. A target in
+   * Trash is still here.
+   */
+  missingTargets: string[];
+  /**
    * For a `new` note: the placeholder ID an earlier import gave links to
-   * it. Importing the note uses that ID, so those links resolve.
+   * it. Importing the note uses that ID, so those links resolve. Null once
+   * any note has had that ID, even if it was deleted since.
    */
   placeholder: string | null;
   /** Other local notes with the same normalized title. A warning only. */

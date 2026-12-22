@@ -84,7 +84,7 @@ async function exportArchive(page, includeTrash = false) {
   if (includeTrash) await dialog.getByRole("checkbox").check();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    dialog.getByRole("button", { name: /^Export \d+ notes?$/ }).click(),
+    dialog.getByRole("button", { name: /^Export [\d,]+ notes?$/ }).click(),
   ]);
   const bytes = await readFile(await download.path());
   await dialog.getByRole("button", { name: "Done" }).click();
@@ -93,7 +93,8 @@ async function exportArchive(page, includeTrash = false) {
 
 /** Open the import dialog, choose the archive and wait for the review. */
 async function chooseArchive(page, bytes, name = "library.zip") {
-  await page.getByRole("button", { name: "Import library" }).click();
+  // Not by role: that takes 20 seconds beside a sidebar of 10,000 notes.
+  await page.locator('button[aria-label="Import library"]').click();
   const dialog = page.getByRole("dialog", { name: "Import library" });
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"),
@@ -490,12 +491,16 @@ test("a reused note is flagged when its target maps elsewhere, and new notes fil
   await dialog.locator("[data-import-done]").waitFor();
   await dialog.getByRole("button", { name: "Done" }).click();
 
-  // Reimport, skipping the target: Source is reused but its link keeps the
-  // earlier mapping, which this import would replace with a placeholder.
+  // Reimport with a copy of the target: Source is reused, and its link still
+  // leads to the first Target. Skipping Target makes no other copy.
   dialog = await chooseArchive(page, archive);
   await dialog.locator("[data-import-exact]").locator("summary").click();
   assert.equal(await dialog.locator("[data-import-reuse-warnings]").count(), 0);
+  await dialog.getByLabel("Choice for Target").selectOption("import");
+  await dialog.locator("[data-import-reuse-warnings]").getByText("Source").waitFor();
   await dialog.getByLabel("Choice for Target").selectOption("skip");
+  await dialog.locator("[data-import-reuse-warnings]").waitFor({ state: "detached" });
+  await dialog.getByLabel("Choice for Target").selectOption("import");
   await dialog.locator("[data-import-reuse-warnings]").getByText("Source").waitFor();
   await dialog.getByLabel("Choice for Target").selectOption("reuse");
   await dialog.locator("[data-import-reuse-warnings]").waitFor({ state: "detached" });
@@ -523,7 +528,7 @@ test("a reused note is flagged when its target maps elsewhere, and new notes fil
   await dialog.getByRole("button", { name: "Done" }).click();
   const [, placeholder] = rows()[0].markdown.match(/inkleaf:note\/([0-9a-f]{24})/);
   dialog = await chooseArchive(page, targetArchive);
-  await dialog.locator("[data-import-fills]").getByText("1 new note will complete links").waitFor();
+  await dialog.locator("[data-import-fills]").getByText("An earlier import kept an ID for 1 of these new notes. Any link that still uses it will work").waitFor();
   await dialog.getByRole("button", { name: "Import 1 note" }).click();
   await dialog.locator("[data-import-done]").waitFor();
   assert.equal(row(placeholder).title, "Target");
@@ -1085,4 +1090,366 @@ test("comparing with the library has a Cancel button", async (t) => {
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await dialog.getByRole("status").getByText("Import cancelled").waitFor();
   held.resolve();
+});
+
+const hex = (n) => n.toString(16).padStart(24, "0");
+function insertNotes(notes) {
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at, deleted, deleted_at) VALUES (?, ?, ?, '[]', 'default', ?, 2, ?, ?)",
+  );
+  getSqlite().exec("BEGIN");
+  for (const [n, title, markdown = title, trashed = false] of notes)
+    insert.run(hex(n), title, markdown, n, trashed ? 1 : 0, trashed ? 2 : null);
+  getSqlite().exec("COMMIT");
+}
+/** Export the notes, then leave an empty library behind. */
+async function archiveOf(page, notes, includeTrash = false) {
+  reset();
+  insertNotes(notes);
+  await page.reload();
+  const archive = await exportArchive(page, includeTrash);
+  reset();
+  await page.reload();
+  return archive;
+}
+/** Confirm the open review and close the dialog. */
+async function finishImport(dialog, text) {
+  await dialog.locator("[data-import-confirm]").click();
+  await dialog.locator("[data-import-done]").getByText(text).waitFor();
+  await dialog.getByRole("button", { name: "Done" }).click();
+}
+const openList = (dialog, name) => dialog.locator(`[data-import-${name}] > summary`).click();
+const selection = (dialog) => dialog.locator("[data-import-selection]").innerText();
+const titles = () => rows().filter((r) => !r.purge_pending).map((r) => r.title).sort();
+
+test("a reused note stays flagged on every later import that maps its target elsewhere", async (t) => {
+  const page = await openApp(t);
+  const archive = await archiveOf(page, [[1, "Source", `To ${link("T", hex(2))}\n`], [2, "Target"]]);
+  await finishImport(await chooseArchive(page, archive), "Imported 2 notes.");
+  let dialog = await chooseArchive(page, archive);
+  await openList(dialog, "exact");
+  await dialog.getByLabel("Choice for Target").selectOption("import");
+  await dialog.locator("[data-import-reuse-warnings]").getByText("Source").waitFor();
+  await finishImport(dialog, "Imported 1 note · reused 1 existing note.");
+  // Both are reused now, and Source still links to the first Target.
+  dialog = await chooseArchive(page, archive);
+  await dialog.locator("[data-import-counts]").waitFor();
+  assert.equal((await counts(dialog))["Already in this library, unchanged"], 2);
+  await dialog.locator("[data-import-reuse-warnings]").getByText("Source").waitFor();
+});
+
+test("importing a permanently deleted note again doesn't claim to repair its old links", async (t) => {
+  const page = await openApp(t);
+  const source = await archiveOf(page, [[1, "Source", `To ${link("T", hex(2))}\n`]]);
+  const target = await archiveOf(page, [[2, "Target"]]);
+  const both = await archiveOf(page, [[1, "Source", `To ${link("T", hex(2))}\n`], [2, "Target"]]);
+  await finishImport(await chooseArchive(page, source), "Imported 1 note.");
+  let dialog = await chooseArchive(page, target);
+  await dialog.locator("[data-import-fills]").waitFor();
+  await finishImport(dialog, "Imported 1 note.");
+  const deleted = rows().find((r) => r.title === "Target").id;
+  await api(`/notes/${deleted}`, "DELETE");
+  await api(`/notes/${deleted}/permanent`, "DELETE");
+  getSqlite().prepare("DELETE FROM notes WHERE id = ?").run(deleted);
+
+  dialog = await chooseArchive(page, both);
+  await dialog.locator("[data-import-counts]").waitFor();
+  assert.equal(await dialog.locator("[data-import-fills]").count(), 0);
+  // The stored link leads nowhere, whether or not Target comes back.
+  const broken = dialog.locator("[data-import-reuse-broken]");
+  await broken.getByText("1 reused note keeps a link that leads nowhere").waitFor();
+  assert.equal(await broken.getByRole("listitem").innerText(), "Source");
+  assert.equal(await dialog.locator("[data-import-reuse-warnings]").count(), 0);
+  await openList(dialog, "new");
+  await dialog.getByLabel("Choice for Target").selectOption("skip");
+  await broken.waitFor();
+  await dialog.getByLabel("Choice for Target").selectOption("import");
+  await finishImport(dialog, "Imported 1 note · reused 1 existing note.");
+  assert.notEqual(rows().find((r) => r.title === "Target").id, deleted);
+});
+
+test("an untouched copy is offered for reuse when the original was edited", async (t) => {
+  reset();
+  const original = await api("/notes", "POST", { title: "Plan", markdown: "Archived" });
+  const page = await openApp(t);
+  const archive = await exportArchive(page);
+  await api(`/notes/${original._id}`, "PUT", { markdown: "Edited" });
+  let dialog = await chooseArchive(page, archive);
+  await dialog.getByLabel("Choice for Plan").selectOption("import");
+  // The import is saved, but its confirmation never arrives.
+  const lost = (route) => route.abort();
+  await page.route("**/api/library/imports/*/commit", async (route) => {
+    await api(new URL(route.request().url()).pathname.replace("/api", ""), "POST");
+    await route.abort();
+  });
+  await page.route(/\/api\/library\/imports\/[0-9a-f]{32}$/, (route) =>
+    route.request().method() === "GET" ? lost(route) : route.fallback(),
+  );
+  await dialog.locator("[data-import-confirm]").click();
+  await dialog.getByRole("alert").getByText("couldn’t confirm the import").waitFor({ timeout: 30000 });
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await page.unroute("**/api/library/imports/*/commit");
+  assert.equal(rows().length, 2);
+
+  dialog = await chooseArchive(page, archive);
+  await openList(dialog, "exact");
+  const choice = dialog.getByLabel("Choice for Plan");
+  assert.equal(await choice.inputValue(), "reuse");
+  assert.deepEqual(await choice.locator("option").allInnerTexts(), ["Reuse unchanged", "Import as copy", "Skip"]);
+  await finishImport(dialog, "No new notes imported · reused 1 existing note.");
+  assert.equal(rows().length, 2);
+});
+
+test("any new note can be left out, and links to it are reported", async (t) => {
+  const page = await openApp(t);
+  const archive = await archiveOf(
+    page,
+    [[1, "Source", `To ${link("T", hex(2))}\n`], [2, "Target"], [3, "Other"], [4, "Binned", "b", true]],
+    true,
+  );
+  const dialog = await chooseArchive(page, archive);
+  const confirm = dialog.locator("[data-import-confirm]");
+  await openList(dialog, "new");
+  assert.equal(await confirm.innerText(), "Import 3 notes");
+  assert.equal(await dialog.getByLabel("Choice for Binned").count(), 0);
+  // By keyboard: the control is a native select.
+  await dialog.getByLabel("Choice for Target").focus();
+  await page.keyboard.press("S");
+  assert.equal(await dialog.getByLabel("Choice for Target").inputValue(), "skip");
+  assert.equal(await confirm.innerText(), "Import 2 notes");
+  assert.equal(await selection(dialog), "Importing 2 notes and leaving out 2.");
+  assert.equal((await counts(dialog))["Notes with links to notes not imported"], 1);
+  await dialog.locator("[data-import-unresolved]").getByText("1 note links to notes that won’t be imported").waitFor();
+  // Trash joins the same list once it's ticked.
+  await dialog.getByRole("checkbox", { name: "Import 1 note from Trash" }).check();
+  await dialog.getByLabel("Choice for Binned").waitFor();
+  assert.equal(await selection(dialog), "Importing 3 notes (1 in Trash) and leaving out 1.");
+  await dialog.getByRole("button", { name: "Skip all new notes" }).click();
+  assert.equal(await selection(dialog), "Every note is left out.");
+  assert.equal(await confirm.isDisabled(), true);
+  assert.equal(await confirm.innerText(), "Nothing to import");
+  assert.equal((await counts(dialog))["Notes with links to notes not imported"], 0);
+  await dialog.getByLabel("Choice for Source").selectOption("import");
+  await dialog.getByLabel("Choice for Binned").selectOption("import");
+  await finishImport(dialog, "Imported 2 notes (1 in Trash).");
+  assert.deepEqual(titles(), ["Binned", "Source"]);
+});
+
+test("choices survive a stale preview only while they still mean the same", async (t) => {
+  const page = await openApp(t);
+  const keep = await archiveOf(page, [[1, "Arrives"], [4, "Skipped"]]);
+  const archive = await archiveOf(page, [[1, "Arrives"], [2, "Left out"], [3, "Wanted"], [4, "Skipped"]]);
+  const dialog = await chooseArchive(page, archive);
+  await openList(dialog, "new");
+  await dialog.getByLabel("Choice for Left out").selectOption("skip");
+  await dialog.getByRole("button", { name: "Import all new notes" }).click();
+  await dialog.getByLabel("Choice for Left out").selectOption("skip");
+  await dialog.getByLabel("Choice for Skipped").selectOption("skip");
+  // Another window imports two of the notes first.
+  const other = await openApp(t);
+  await finishImport(await chooseArchive(other, keep), "Imported 2 notes.");
+  await dialog.locator("[data-import-confirm]").click();
+  await dialog.locator("[data-import-notice]").getByText("Another import finished").waitFor();
+  // The note that arrived is reused, not copied because it was chosen as new.
+  assert.equal(await selection(dialog), "Importing 1 note, reusing 1 and leaving out 2.");
+  await openList(dialog, "new");
+  assert.equal(await dialog.getByLabel("Choice for Left out").inputValue(), "skip");
+  // Skip stays, although the note now matches one here.
+  await openList(dialog, "exact");
+  assert.equal(await dialog.getByLabel("Choice for Skipped").inputValue(), "skip");
+  await finishImport(dialog, "Imported 1 note · reused 1 existing note.");
+  assert.deepEqual(titles(), ["Arrives", "Skipped", "Wanted"]);
+});
+
+test("choices survive the return to review after an unreadable note", async (t) => {
+  const page = await openApp(t);
+  const archive = await archiveOf(page, [
+    [1, "Dense", link("Fine", hex(2))],
+    [2, "Fine"],
+    [3, "Left out"],
+  ]);
+  let commits = 0;
+  await page.route("**/api/library/imports/*/commit", (route) =>
+    ++commits === 1
+      ? route.fulfill({ status: 422, json: { error: "Unreadable", code: "IMPORT_NOTE_UNREADABLE", notes: [hex(1)] } })
+      : route.fallback(),
+  );
+  const dialog = await chooseArchive(page, archive);
+  await openList(dialog, "new");
+  await dialog.getByLabel("Choice for Left out").selectOption("skip");
+  await dialog.getByRole("button", { name: "Import 2 notes" }).click();
+  await dialog.locator("[data-import-notice]").getByText("1 note couldn’t be imported").waitFor();
+  assert.equal(await selection(dialog), "Importing 1 note and leaving out 1.");
+  await finishImport(dialog, "Imported 1 note.");
+  assert.deepEqual(titles(), ["Fine"]);
+});
+
+test("every list pages through a library of 10,000 notes", async (t) => {
+  const page = await openApp(t, { timeout: 60000 });
+  const count = 10_000;
+  const archive = await archiveOf(page, Array.from({ length: count }, (_, i) => [i + 1, `Note ${i + 1}`, "tiny"]));
+  let dialog = await chooseArchive(page, archive);
+  await openList(dialog, "new");
+  const list = dialog.locator("[data-import-new]");
+  const items = list.getByRole("listitem");
+  assert.equal(await items.count(), 100);
+  const more = list.getByRole("button", { name: /^Show more/ });
+  assert.equal(await more.innerText(), "Show more (9,900)");
+  await dialog.getByLabel("Choice for Note 7", { exact: true }).selectOption("skip");
+  await more.focus();
+  await page.keyboard.press("Enter");
+  // Keyboard focus continues at the first note that appeared.
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Choice for Note 101");
+  assert.equal(await items.count(), 600);
+  while (await more.count()) await more.click();
+  assert.equal(await items.count(), count);
+  // With every row rendered, a choice still answers promptly.
+  const took = await page.evaluate(async () => {
+    const select = document.querySelector('[aria-label="Choice for Note 10000"]');
+    const start = performance.now();
+    select.value = "skip";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    return performance.now() - start;
+  });
+  t.diagnostic(`one choice among 10,000 rows took ${Math.round(took)} ms`);
+  assert.ok(took < 1500, `${took} ms`);
+  assert.equal(await selection(dialog), "Importing 9,998 notes and leaving out 2.");
+  assert.equal(await dialog.getByLabel("Choice for Note 7", { exact: true }).inputValue(), "skip");
+  await finishImport(dialog, "Imported 9,998 notes.");
+  assert.equal(rows().length, count - 2);
+  assert.ok(!titles().includes("Note 7") && !titles().includes("Note 10000"));
+
+  // Changed and unchanged notes page the same way.
+  getSqlite().exec("UPDATE notes SET markdown = 'edited', updated_at = updated_at + 1 WHERE created_at <= 5000");
+  dialog = await chooseArchive(page, archive);
+  const divergent = dialog.locator("[data-import-divergent]");
+  await divergent.getByRole("button", { name: "Skip all changed notes" }).click();
+  await divergent.getByRole("button", { name: /^Show more/ }).click();
+  assert.equal(await divergent.getByRole("listitem").count(), 600);
+  await dialog.getByLabel("Choice for Note 300", { exact: true }).selectOption("import");
+  await openList(dialog, "exact");
+  const exact = dialog.locator("[data-import-exact]");
+  await exact.getByRole("button", { name: "Skip all unchanged notes" }).click();
+  await exact.getByRole("button", { name: /^Show more/ }).click();
+  await dialog.getByLabel("Choice for Note 5400", { exact: true }).selectOption("reuse");
+  assert.equal(await selection(dialog), "Importing 3 notes (1 as a copy), reusing 1 and leaving out 9,996.");
+});
+
+test("rejected notes and link warnings page too, and say how many remain", async (t) => {
+  const page = await openApp(t, { timeout: 60000 });
+  const notes = [[1, "Hub", "h"]];
+  for (let i = 2; i <= 131; i++) notes.push([i, `Spoke ${i}`, link("Hub", hex(1))]);
+  const archive = await archiveOf(page, notes);
+  await finishImport(await chooseArchive(page, archive), "Imported 131 notes.");
+  let dialog = await chooseArchive(page, archive);
+  await openList(dialog, "exact");
+  await dialog.getByLabel("Choice for Hub").selectOption("import");
+  const warnings = dialog.locator("[data-import-reuse-warnings]");
+  await warnings.getByText("130 reused notes").waitFor();
+  assert.equal(await warnings.getByRole("listitem").count(), 100);
+  await warnings.getByRole("button", { name: "Show more (30)" }).click();
+  assert.equal(await warnings.getByRole("listitem").count(), 130);
+  await page.waitForFunction(() => document.activeElement?.textContent === "Spoke 102");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  // The commit can't read any spoke: all of them are rejected.
+  reset();
+  await page.route("**/api/library/imports/*/commit", (route) =>
+    route.fulfill({
+      status: 422,
+      json: { error: "Unreadable", code: "IMPORT_NOTE_UNREADABLE", notes: notes.slice(1).map(([n]) => hex(n)) },
+    }),
+  );
+  dialog = await chooseArchive(page, archive);
+  await dialog.getByRole("button", { name: "Import 131 notes" }).click();
+  const rejected = dialog.locator("[data-import-rejected]");
+  await rejected.getByText("130 notes can’t be imported").waitFor();
+  assert.equal(await rejected.getByRole("listitem").count(), 100);
+  await rejected.getByRole("button", { name: "Show more (30)" }).click();
+  assert.equal(await rejected.getByRole("listitem").count(), 130);
+});
+
+test("a reused note whose links still work isn't flagged when its target stays out", async (t) => {
+  const page = await openApp(t);
+  const both = [[1, "Source", `To ${link("T", hex(2))}\n`], [2, "Target"]];
+  const archive = await archiveOf(page, both);
+  const withoutTarget = await archiveOf(page, both.slice(0, 1));
+  await finishImport(await chooseArchive(page, archive), "Imported 2 notes.");
+  const flags = (dialog) => dialog.locator("[data-import-reuse-warnings], [data-import-reuse-broken]").count();
+  const review = async (bytes) => {
+    const dialog = await chooseArchive(page, bytes);
+    await dialog.locator("[data-import-counts]").waitFor();
+    return dialog;
+  };
+  // The archive omits Target, which an earlier import brought in.
+  let dialog = await review(withoutTarget);
+  assert.equal(await flags(dialog), 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  // Target is in Trash here: nothing false, until a copy is chosen.
+  const target = rows().find((r) => r.title === "Target").id;
+  await api(`/notes/${target}`, "DELETE");
+  dialog = await review(archive);
+  assert.equal(await flags(dialog), 0);
+  await dialog.getByLabel("Choice for Target").selectOption("skip");
+  assert.equal(await flags(dialog), 0);
+  await dialog.getByLabel("Choice for Target").selectOption("import");
+  const warning = dialog.locator("[data-import-reuse-warnings]");
+  await warning.getByText("1 reused note keeps its links. At least one leads to another version").waitFor();
+  assert.equal(await dialog.locator("[data-import-reuse-broken]").count(), 0);
+});
+
+test("a new note that fills a placeholder clears the broken link warning", async (t) => {
+  const page = await openApp(t);
+  const both = [[1, "Source", `To ${link("T", hex(2))}\n`], [2, "Target"]];
+  const archive = await archiveOf(page, both);
+  const source = await archiveOf(page, both.slice(0, 1));
+  await finishImport(await chooseArchive(page, source), "Imported 1 note.");
+  const dialog = await chooseArchive(page, archive);
+  await openList(dialog, "new");
+  const broken = dialog.locator("[data-import-reuse-broken]");
+  assert.equal(await broken.count(), 0);
+  await dialog.locator("[data-import-fills]").waitFor();
+  await dialog.getByLabel("Choice for Target").selectOption("skip");
+  await broken.getByText("Source").waitFor();
+  assert.equal(await dialog.locator("[data-import-fills]").count(), 0);
+});
+
+test("notes with the same title have distinct rows and names", async (t) => {
+  const page = await openApp(t);
+  reset();
+  insertNotes([[1, "Plan"], [2, "plan "], [3, "Plan"], [4, "Alone"], [5, ""], [6, "Untitled"]]);
+  const set = getSqlite().prepare("UPDATE notes SET updated_at = ? WHERE id = ?");
+  set.run(Date.UTC(2026, 2, 2, 9, 30), hex(1));
+  set.run(Date.UTC(2026, 2, 2, 9, 30, 20), hex(2));
+  set.run(Date.UTC(2026, 2, 2, 11, 45), hex(3));
+  await page.reload();
+  const archive = await exportArchive(page);
+  reset();
+  const dialog = await chooseArchive(page, archive);
+  await openList(dialog, "new");
+  const list = dialog.locator("[data-import-new]");
+  const names = await list.getByRole("combobox").evaluateAll((all) => all.map((el) => el.getAttribute("aria-label")));
+  assert.equal(new Set(names.map((n) => n.toLowerCase().replace(/\s+/g, " "))).size, 6, names.join("\n"));
+  const shown = await list.getByRole("listitem").evaluateAll((all) =>
+    all.map((el) => [...el.querySelectorAll("span")].map((s) => s.textContent.trim().toLowerCase()).join(" ")),
+  );
+  assert.equal(new Set(shown).size, 6, shown.join("\n"));
+  assert.ok(names.includes("Choice for Alone"), "a unique title needs nothing more");
+  assert.ok(names.some((n) => /11:45|:45/.test(n) && !n.includes("ID")), "the time is enough");
+  assert.equal(names.filter((n) => n.includes("ID 000001") || n.includes("ID 000002")).length, 2);
+});
+
+test("only new notes being imported are listed as sharing a title", async (t) => {
+  const page = await openApp(t);
+  const archive = await archiveOf(page, [[1, "One"], [2, "Two"]]);
+  insertNotes([[11, "One", "other"], [12, "Two", "other"]]);
+  const dialog = await chooseArchive(page, archive);
+  await openList(dialog, "new");
+  await dialog.locator("[data-import-same-title]").getByText("2 new notes share").waitFor();
+  await dialog.getByLabel("Choice for One").selectOption("skip");
+  await openList(dialog, "same-title");
+  assert.deepEqual(await dialog.locator("[data-import-same-title]").getByRole("listitem").allInnerTexts(), ["Two"]);
+  await dialog.getByLabel("Choice for Two").selectOption("skip");
+  await dialog.locator("[data-import-same-title]").waitFor({ state: "detached" });
 });

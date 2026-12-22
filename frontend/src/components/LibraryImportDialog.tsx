@@ -14,14 +14,17 @@ import {
   buildPlan,
   cancelledImport,
   defaultChoice,
+  keepChoices,
   previewArchive,
   rejectUnreadable,
   runImport,
   type ArchiveAnalysis,
   type ImportChoice,
+  type ImportPlan,
   type ImportPreview,
   type ImportProgress,
 } from "../lib/libraryImport";
+import { ChoiceList, PlainList, labelNotes } from "./LibraryImportLists";
 
 interface LibraryImportDialogProps {
   open: boolean;
@@ -47,6 +50,33 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** Non-zero counts, such as "3 to import, 1 left out". */
+function describe(parts: Array<[number, string]>) {
+  return parts
+    .filter(([count]) => count > 0)
+    .map(([count, what]) => `${count.toLocaleString()} ${what}`)
+    .join(", ") || "not decided yet";
+}
+
+/** What the import button will do, in one sentence. */
+function describeSelection({ counts, entries, undecided }: ImportPlan) {
+  if (!entries.length) return undecided.length ? "" : "Every note is left out.";
+  const parts: string[] = [];
+  const imported = counts.active + counts.trash;
+  if (imported) {
+    const notes = [
+      counts.trash && `${counts.trash.toLocaleString()} in Trash`,
+      counts.copies && `${counts.copies.toLocaleString()} as ${counts.copies === 1 ? "a copy" : "copies"}`,
+    ].filter(Boolean);
+    parts.push(`importing ${plural(imported, "note")}${notes.length ? ` (${notes.join(", ")})` : ""}`);
+  }
+  if (counts.reused) parts.push(`reusing ${counts.reused.toLocaleString()}`);
+  if (counts.skipped) parts.push(`leaving out ${counts.skipped.toLocaleString()}`);
+  const last = parts.pop()!;
+  const text = parts.length ? `${parts.join(", ")} and ${last}` : last;
+  return `${text[0].toUpperCase()}${text.slice(1)}.`;
+}
+
 /**
  * Restore notes from a library archive. Nothing is written until the user
  * confirms the preview. The import adds notes; it never overwrites or
@@ -55,8 +85,6 @@ function formatBytes(bytes: number) {
 export default function LibraryImportDialog({ open, onClose }: LibraryImportDialogProps) {
   return open ? <ImportDialog onClose={onClose} /> : null;
 }
-
-const LIST_LIMIT = 200;
 
 function ImportDialog({ onClose }: { onClose: () => void }) {
   const syncStatus = useAppStore((s) => s.syncStatus);
@@ -139,20 +167,13 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
   }, [isCurrent]);
 
   const refreshPreview = useCallback(
-    async (current: ArchiveAnalysis, abort: AbortController, changed: string[] = []) => {
+    async (current: ArchiveAnalysis, abort: AbortController, before?: ImportPreview) => {
       setPhase({ name: "checking" });
       const next = await previewArchive(current, abort.signal);
       if (!isCurrent(abort)) return;
       if (abort.signal.aborted) throw cancelledImport();
       setReview({ analysis: current, preview: next });
-      // Keep choices whose basis didn't change; changed notes choose again.
-      setChoices((previous) => {
-        const kept = new Map<string, ImportChoice>();
-        // A kept "reuse" whose note is no longer an exact match needs a new
-        // choice; buildPlan reports it as undecided.
-        for (const [id, choice] of previous) if (!changed.includes(id)) kept.set(id, choice);
-        return kept;
-      });
+      if (before) setChoices((previous) => keepChoices(previous, before, next));
       setPhase({ name: "review" });
     },
     [isCurrent],
@@ -248,8 +269,11 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
         );
         const refresh = begin();
         try {
-          if (kind === "unreadable") await refreshPreview(rejectUnreadable(analysis, details), refresh);
-          else await refreshPreview(analysis, refresh, details);
+          await refreshPreview(
+            kind === "unreadable" ? rejectUnreadable(analysis, details) : analysis,
+            refresh,
+            preview,
+          );
         } catch (again) {
           fail(refresh, again, "Couldn’t check the archive again.");
         } finally {
@@ -267,17 +291,20 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
     "px-4 py-2 rounded-lg text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ink-accent";
   const secondary = `${button} text-ink-text-tertiary hover:bg-ink-bg-secondary disabled:opacity-50`;
   const primary = `${button} bg-ink-accent hover:bg-ink-accent-hover text-white disabled:opacity-50`;
-  const select =
-    "shrink-0 rounded border border-ink-border-strong bg-ink-bg-secondary text-ink-text-secondary text-xs px-1 py-0.5";
-
-  const setChoice = (id: string, choice: ImportChoice) =>
-    setChoices((previous) => new Map(previous).set(id, choice));
-  const setAll = (ids: string[], choice: ImportChoice) =>
-    setChoices((previous) => {
-      const next = new Map(previous);
-      for (const id of ids) next.set(id, choice);
-      return next;
-    });
+  const setChoice = useCallback(
+    (id: string, choice: ImportChoice) =>
+      setChoices((previous) => new Map(previous).set(id, choice)),
+    [],
+  );
+  const setAll = useCallback(
+    (ids: string[], choice: ImportChoice) =>
+      setChoices((previous) => {
+        const next = new Map(previous);
+        for (const id of ids) next.set(id, choice);
+        return next;
+      }),
+    [],
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -362,7 +389,6 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
             setIncludeTrash={setIncludeTrash}
             setChoice={setChoice}
             setAll={setAll}
-            select={select}
             syncOnline={!!syncStatus?.online}
             footer={
               <div className="mt-5 flex justify-end gap-3">
@@ -377,7 +403,9 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
                 >
                   {plan.counts.active + plan.counts.trash > 0
                     ? `Import ${plural(plan.counts.active + plan.counts.trash, "note")}`
-                    : "Record as imported"}
+                    : plan.entries.length > 0
+                      ? "Record as imported"
+                      : "Nothing to import"}
                 </button>
               </div>
             }
@@ -442,11 +470,15 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
               {phase.message}
             </p>
             {phase.details.length > 0 && (
-              <ul data-import-issues className="mt-2 max-h-40 overflow-y-auto space-y-1 text-xs text-ink-text-muted">
-                {phase.details.slice(0, 50).map((detail, i) => (
-                  <li key={i}>{detail}</li>
-                ))}
-              </ul>
+              <div data-import-issues>
+                <PlainList
+                  items={phase.details.map((text, i) => ({ id: String(i), text }))}
+                  name="problems"
+                  className="mt-2 max-h-40 space-y-1"
+                >
+                  {(issue) => issue.text}
+                </PlainList>
+              </div>
             )}
             <div className="mt-5 flex justify-end gap-3">
               <button onClick={close} className={secondary}>
@@ -480,36 +512,47 @@ function Review({
   setIncludeTrash,
   setChoice,
   setAll,
-  select,
   syncOnline,
   footer,
 }: {
   analysis: ArchiveAnalysis;
   preview: ImportPreview;
-  plan: ReturnType<typeof buildPlan>;
+  plan: ImportPlan;
   choices: Map<string, ImportChoice>;
   includeTrash: boolean;
   trashId: string;
   setIncludeTrash: (value: boolean) => void;
   setChoice: (id: string, choice: ImportChoice) => void;
   setAll: (ids: string[], choice: ImportChoice) => void;
-  select: string;
   syncOnline: boolean;
   footer: React.ReactElement;
 }) {
   const { candidates, rejected } = analysis;
-  const result = (id: string) => preview.results.get(id)!;
-  const visible = candidates.filter((c) => includeTrash || c.deletedAt === null);
-  const trashCount = candidates.filter((c) => c.deletedAt !== null).length;
-  const exact = visible.filter((c) => result(c.id).status === "exact");
-  const divergent = visible.filter((c) => result(c.id).status === "divergent");
-  const fresh = visible.filter((c) => result(c.id).status === "new");
-  const sameTitle = visible.filter((c) => result(c.id).sameTitle > 0 && result(c.id).status === "new");
+  const { trashCount, exact, divergent, fresh, sameTitle } = useMemo(() => {
+    const visible = candidates.filter((c) => includeTrash || c.deletedAt === null);
+    const having = (status: string) =>
+      visible.filter((c) => preview.results.get(c.id)!.status === status);
+    const fresh = having("new");
+    return {
+      trashCount: candidates.filter((c) => c.deletedAt !== null).length,
+      exact: having("exact"),
+      divergent: having("divergent"),
+      fresh,
+      sameTitle: fresh.filter((c) => preview.results.get(c.id)!.sameTitle > 0),
+    };
+  }, [candidates, preview, includeTrash]);
+  // A note in Trash takes the ID too, but links to it don't work.
   const fills = plan.entries.filter(
-    (e) => e.action === "import" && e.result.placeholder !== null,
+    (e) => e.action === "import" && e.result.placeholder !== null && e.candidate.deletedAt === null,
   ).length;
-  const choiceOf = (id: string) => choices.get(id) ?? defaultChoice(result(id));
+  const choiceOf = (id: string) => choices.get(id) ?? defaultChoice(preview.results.get(id)!);
+  const tally = (notes: typeof candidates, choice: ImportChoice) =>
+    notes.filter((c) => choiceOf(c.id) === choice).length;
+  const sameTitleImported = sameTitle.filter((c) => choiceOf(c.id) === "import");
+  const copiesHere = exact.filter((c) => preview.results.get(c.id)!.match === "receipt").length;
   const label = (title: string) => title || "Untitled";
+  const labels = useMemo(() => labelNotes(candidates), [candidates]);
+  const lists = { labels, choiceOf, setChoice, setAll };
 
   return (
     <>
@@ -528,7 +571,8 @@ function Review({
 
       {fills > 0 && (
         <p data-import-fills className="mt-2 text-xs text-ink-text-muted">
-          {plural(fills, "new note")} will complete links left unresolved by an earlier import.
+          An earlier import kept {fills === 1 ? "an ID" : "IDs"} for {fills.toLocaleString()} of these
+          new notes. Any link that still uses {fills === 1 ? "it" : "one"} will work after this import.
         </p>
       )}
 
@@ -545,6 +589,18 @@ function Review({
         </label>
       )}
 
+      {fresh.length > 0 && (
+        <details className="mt-4" data-import-new>
+          <summary className="text-sm text-ink-text-secondary cursor-pointer">
+            {plural(fresh.length, "new note")}: {describe([
+              [tally(fresh, "import"), "to import"],
+              [tally(fresh, "skip"), "left out"],
+            ])}
+          </summary>
+          <ChoiceList notes={fresh} status="new" name="new notes" {...lists} />
+        </details>
+      )}
+
       {divergent.length > 0 && (
         <section className="mt-4" aria-label="Changed notes" data-import-divergent>
           <p className="text-sm text-ink-text-secondary">
@@ -552,92 +608,73 @@ function Review({
               ? "This note differs from the version in this library. Choose what to do with it."
               : `These ${divergent.length.toLocaleString()} notes differ from the versions in this library. Choose what to do with each.`}
           </p>
-          <div className="mt-1 flex gap-2 text-xs">
-            <button className="underline text-ink-text-tertiary" onClick={() => setAll(divergent.map((c) => c.id), "import")}>
-              Import all as copies
-            </button>
-            <button className="underline text-ink-text-tertiary" onClick={() => setAll(divergent.map((c) => c.id), "skip")}>
-              Skip all
-            </button>
-          </div>
-          <ul className="mt-2 max-h-40 overflow-y-auto space-y-1 text-sm">
-            {divergent.slice(0, LIST_LIMIT).map((c) => (
-              <li key={c.id} className="flex items-center justify-between gap-3 text-ink-text-secondary">
-                <span className="truncate">{label(c.title)}</span>
-                <select
-                  aria-label={`Choice for ${label(c.title)}`}
-                  className={select}
-                  value={choiceOf(c.id) ?? ""}
-                  onChange={(e) => setChoice(c.id, e.target.value as ImportChoice)}
-                >
-                  <option value="" disabled>
-                    Choose…
-                  </option>
-                  <option value="import">Import as copy</option>
-                  <option value="skip">Skip</option>
-                </select>
-              </li>
-            ))}
-          </ul>
-          {divergent.length > LIST_LIMIT && (
-            <p className="mt-1 text-xs text-ink-text-muted">
-              And {plural(divergent.length - LIST_LIMIT, "more note")}. Use a choice for all.
-            </p>
-          )}
+          <ChoiceList notes={divergent} status="divergent" name="changed notes" {...lists} />
         </section>
       )}
 
       {exact.length > 0 && (
         <details className="mt-4" data-import-exact>
           <summary className="text-sm text-ink-text-secondary cursor-pointer">
-            {plural(exact.length, "note")} already here and unchanged: reused, not copied
+            {plural(exact.length, "note")} already here and unchanged: {describe([
+              [tally(exact, "reuse"), "to reuse"],
+              [tally(exact, "import"), "to copy"],
+              [tally(exact, "skip"), "left out"],
+            ])}
           </summary>
-          <ul className="mt-2 max-h-40 overflow-y-auto space-y-1 text-sm">
-            {exact.slice(0, LIST_LIMIT).map((c) => (
-              <li key={c.id} className="flex items-center justify-between gap-3 text-ink-text-secondary">
-                <span className="truncate">{label(c.title)}</span>
-                <select
-                  aria-label={`Choice for ${label(c.title)}`}
-                  className={select}
-                  value={choiceOf(c.id) ?? "reuse"}
-                  onChange={(e) => setChoice(c.id, e.target.value as ImportChoice)}
-                >
-                  <option value="reuse">Reuse unchanged</option>
-                  <option value="import">Import as copy</option>
-                  <option value="skip">Skip</option>
-                </select>
-              </li>
-            ))}
-          </ul>
+          {copiesHere > 0 && (
+            <p className="mt-1 text-xs text-ink-text-muted">
+              Reuse keeps an untouched copy from an earlier import for{" "}
+              {plural(copiesHere, "note")}, even if the original here has changed.
+            </p>
+          )}
+          <ChoiceList notes={exact} status="exact" name="unchanged notes" {...lists} />
         </details>
       )}
 
       {plan.reuseWarnings.length > 0 && (
         <div className="mt-3 text-xs text-ink-text-muted" data-import-reuse-warnings>
           <p>
-            {plural(plan.reuseWarnings.length, "reused note")} keep{plan.reuseWarnings.length === 1 ? "s" : ""}{" "}
-            {plan.reuseWarnings.length === 1 ? "its" : "their"} existing links, which point
-            somewhere other than this import’s copy of a linked note:
+            {plan.reuseWarnings.length === 1
+              ? "1 reused note keeps its links. At least one leads"
+              : `${plural(plan.reuseWarnings.length, "reused note")} keep their links. At least one in each leads`}{" "}
+            to another version of a linked note than the one this import adds or reuses:
           </p>
-          <ul className="mt-1 list-disc pl-5">
-            {plan.reuseWarnings.slice(0, 20).map((w) => (
-              <li key={w.id}>{label(w.title)}</li>
-            ))}
-          </ul>
+          <PlainList
+            items={plan.reuseWarnings.map((id) => ({ id }))}
+            name="reused notes that link to another version"
+          >
+            {(w) => labels.get(w.id)!.name}
+          </PlainList>
         </div>
       )}
 
-      {sameTitle.length > 0 && (
+      {plan.reuseBroken.length > 0 && (
+        <div className="mt-3 text-xs text-ink-text-muted" data-import-reuse-broken>
+          <p>
+            {plan.reuseBroken.length === 1
+              ? "1 reused note keeps a link that leads nowhere."
+              : `${plural(plan.reuseBroken.length, "reused note")} keep links that lead nowhere.`}{" "}
+            This import doesn’t change {plan.reuseBroken.length === 1 ? "it" : "them"}, even if it adds the
+            linked note:
+          </p>
+          <PlainList
+            items={plan.reuseBroken.map((id) => ({ id }))}
+            name="reused notes with links that lead nowhere"
+          >
+            {(w) => labels.get(w.id)!.name}
+          </PlainList>
+        </div>
+      )}
+
+      {sameTitleImported.length > 0 && (
         <details className="mt-3" data-import-same-title>
           <summary className="text-xs text-ink-text-muted cursor-pointer">
-            {plural(sameTitle.length, "new note")} {sameTitle.length === 1 ? "shares" : "share"} a title with a
-            different note here. They import as separate notes.
+            {plural(sameTitleImported.length, "new note")} {sameTitleImported.length === 1 ? "shares" : "share"} a
+            title with a different note here. They import as separate notes.
           </summary>
-          <ul className="mt-1 max-h-32 overflow-y-auto list-disc pl-5 text-xs text-ink-text-muted">
-            {sameTitle.slice(0, LIST_LIMIT).map((c) => (
-              <li key={c.id}>{label(c.title)}</li>
-            ))}
-          </ul>
+          <PlainList items={sameTitleImported} name="notes sharing a title">
+            {(c) => labels.get(c.id)!.name}
+          </PlainList>
         </details>
       )}
 
@@ -647,13 +684,9 @@ function Review({
             {plural(plan.unresolved.length, "note")} {plan.unresolved.length === 1 ? "links" : "link"} to notes that
             won’t be imported. Those links stay unresolved, never pointing to another note here.
           </summary>
-          <ul className="mt-1 max-h-32 overflow-y-auto list-disc pl-5 text-xs text-ink-text-muted">
-            {plan.unresolved.slice(0, LIST_LIMIT).map((u) => (
-              <li key={u.id}>
-                {label(u.title)}: {plural(u.missing, "missing note")}
-              </li>
-            ))}
-          </ul>
+          <PlainList items={plan.unresolved} name="notes with unresolved links">
+            {(u) => `${labels.get(u.id)!.name}: ${plural(u.missing, "missing note")}`}
+          </PlainList>
         </details>
       )}
 
@@ -662,13 +695,9 @@ function Review({
           <p className="text-xs text-ink-text-muted">
             {plural(rejected.length, "note")} can’t be imported and will be left out:
           </p>
-          <ul className="mt-1 max-h-32 overflow-y-auto list-disc pl-5 text-xs text-ink-text-muted">
-            {rejected.slice(0, LIST_LIMIT).map((r) => (
-              <li key={r.id}>
-                {label(r.title)} {r.reason}
-              </li>
-            ))}
-          </ul>
+          <PlainList items={rejected} name="notes that can’t be imported">
+            {(r) => `${label(r.title)} ${r.reason}`}
+          </PlainList>
         </div>
       )}
 
@@ -677,6 +706,9 @@ function Review({
         database{syncOnline ? "" : " when it’s available"}. If an embedding provider is
         configured, Inkleaf requests embeddings for them, which may be billed by the
         provider. Nothing is saved until you import.
+      </p>
+      <p role="status" data-import-selection className="mt-2 text-sm text-ink-text-secondary">
+        {describeSelection(plan)}
       </p>
       {plan.undecided.length > 0 && (
         <p role="status" className="mt-2 text-xs text-ink-danger">

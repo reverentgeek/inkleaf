@@ -1,12 +1,13 @@
 import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   IMPORT_CHUNK_BYTES,
   MAX_NOTE_BYTES,
@@ -1078,3 +1079,290 @@ test("a failure after COMMIT doesn't fail the import", async (t) => {
   assert.equal(noteCount(), 3);
   assert.equal(((await (await commit(job.id)).json()) as LibraryImportReceipt).replayed, true);
 });
+
+const purge = async (id: string) => {
+  assert.equal((await call(`/notes/${id}`, "DELETE")).status < 300, true);
+  assert.equal((await call(`/notes/${id}/permanent`, "DELETE")).status < 300, true);
+  assert.equal(row(id)!.purge_pending, 1);
+};
+/** What sync does after Atlas confirms a purge, or when it pulls a remote one. */
+const hardDelete = (id: string) => getSqlite().prepare("DELETE FROM notes WHERE id = ?").run(id);
+function insertNote(r: LibraryExportRecord, updatedAt = Date.parse(r.updatedAt)) {
+  getSqlite()
+    .prepare(
+      "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run(r.id, r.title, r.markdown, JSON.stringify(r.tags), r.notebookId, Date.parse(r.createdAt), updatedAt);
+}
+
+test("previousTargets follows the stored note's own import, however often it's reused", async () => {
+  const records = [rec(200, "Source", `To ${link("Target", 201)}\n`), rec(201, "Target", "t\n")];
+  const first = await importAll(records);
+  const source = first.receipt.idMap[hex(200)].localId;
+  const target = first.receipt.idMap[hex(201)].localId;
+  // Import 2 reuses Source and copies Target.
+  const second = await importAll(records, (r) => (r.id === hex(200) ? "reuse" : "import"));
+  const copy = second.receipt.idMap[hex(201)].localId;
+  assert.notEqual(copy, target);
+  // Import 3 reuses both. Source still links to the original Target.
+  for (let i = 0; i < 2; i++) {
+    const { view } = await importAll(records);
+    assert.deepEqual(view.notes.map((n) => [n.status, n.local!.id]), [["exact", source], ["exact", copy]]);
+    assert.deepEqual(view.notes[0].previousTargets, { [hex(201)]: target });
+    assert.ok(String(row(source)!.markdown).includes(target));
+  }
+  // A Source imported as a copy reports its own links, not the first one's.
+  const fourth = await importAll(records, (r) => (r.id === hex(200) ? "import" : "reuse"));
+  const view = await preview(records);
+  assert.equal(view.notes[0].local!.id, fourth.receipt.idMap[hex(200)].localId);
+  assert.deepEqual(view.notes[0].previousTargets, { [hex(201)]: copy });
+});
+
+test("previousTargets keeps a placeholder after its note was imported or purged", async () => {
+  const a = rec(205, "A", `See ${link("M", 206)}\n`);
+  const m = rec(206, "M", "Target\n");
+  const placeholder = (await importAll([a])).receipt.idMap[hex(206)].localId;
+  await importAll([a, m]);
+  let view = await preview([a, m]);
+  // A's link resolves to M, so reusing both changes nothing.
+  assert.deepEqual(view.notes[0].previousTargets, { [hex(206)]: placeholder });
+  assert.equal(view.notes[1].local!.id, placeholder);
+  await purge(placeholder);
+  view = await preview([a, m]);
+  assert.deepEqual(view.notes[0].previousTargets, { [hex(206)]: placeholder });
+  assert.equal(view.notes[1].status, "new");
+  assert.equal(view.notes[1].placeholder, null, "M can't take the deleted ID, so A is flagged");
+});
+
+for (const how of ["purged here", "deleted on another device"])
+  test(`a consumed placeholder is retired for good: ${how}`, async () => {
+    const a = rec(210, "A", `See ${link("M", 211)}\n`);
+    const m = rec(211, "M", "Target\n");
+    const first = await importAll([a]);
+    const placeholder = first.receipt.idMap[hex(211)].localId;
+    // A second receipt records the same placeholder.
+    const again = await importAll([rec(212, "B", `Also ${link("M", 211)}\n`)]);
+    assert.equal(again.receipt.idMap[hex(211)].localId, placeholder);
+    assert.equal((await importAll([m])).receipt.idMap[hex(211)].localId, placeholder);
+    if (how === "purged here") {
+      await purge(placeholder);
+      assert.equal((await preview([m])).notes[0].placeholder, null, "still queued for purge");
+    }
+    hardDelete(placeholder);
+
+    const view = await preview([m]);
+    assert.equal(view.notes[0].status, "new");
+    assert.equal(view.notes[0].placeholder, null);
+    const { receipt } = await importAll([m]);
+    const fresh = receipt.idMap[hex(211)].localId;
+    assert.notEqual(fresh, placeholder);
+    assert.equal(row(placeholder), undefined);
+    // A's link stays unresolved, and a new reference gets a new placeholder.
+    assert.ok(String(row(first.receipt.idMap[hex(210)].localId)!.markdown).includes(placeholder));
+    const later = [rec(213, "C", `To ${link("M", 211)}\n`)];
+    assert.deepEqual((await preview(later)).placeholders, {});
+    const next = (await importAll(later)).receipt.idMap[hex(211)].localId;
+    assert.ok(![placeholder, fresh].includes(next));
+    // That one is open, so it's shared and can still be filled once.
+    assert.deepEqual((await preview(later)).placeholders, { [hex(211)]: next });
+  });
+
+test("a placeholder that arrived as a note through sync is retired when it's deleted", async () => {
+  const a = rec(215, "A", `See ${link("M", 216)}\n`);
+  const placeholder = (await importAll([a])).receipt.idMap[hex(216)].localId;
+  insertNote({ ...rec(216, "M", "Target\n"), id: placeholder });
+  hardDelete(placeholder);
+  const { receipt } = await importAll([rec(216, "M", "Target\n")]);
+  assert.notEqual(receipt.idMap[hex(216)].localId, placeholder);
+});
+
+test("a placeholder retired just before the transaction makes the commit stale", async () => {
+  const placeholder = (await importAll([rec(217, "A", `${link("M", 218)}\n`)])).receipt.idMap[hex(218)].localId;
+  const m = [rec(218, "M", "Target\n")];
+  const job = await openJob(m, await preview(m));
+  await upload(job.id, m, job.entries);
+  importSettings.beforeTransaction = () => {
+    insertNote({ ...m[0], id: placeholder });
+    hardDelete(placeholder);
+  };
+  const response = await commit(job.id);
+  assert.equal(response.status, 409);
+  assert.equal(row(placeholder), undefined);
+});
+
+test("receipts written before placeholders were retired are upgraded once", async () => {
+  const sources = [rec(220, "A", `${link("M", 221)} ${link("N", 222)} ${link("O", 223)}\n`)];
+  const { receipt } = await importAll(sources);
+  const [m, n, o] = [221, 222, 223].map((id) => receipt.idMap[hex(id)].localId);
+  await importAll([rec(221, "M", "m\n")]);
+  hardDelete(m);
+  await importAll([rec(222, "N", "n\n")]);
+  // Back to the older schema, with M purged and N still here.
+  const db = getSqlite();
+  db.exec("DROP TRIGGER IF EXISTS library_import_retire; DROP INDEX IF EXISTS idx_library_import_placeholders;");
+  const columns = () =>
+    (getSqlite().prepare("PRAGMA table_info(library_import_entries)").all() as Array<{ name: string }>).map((c) => c.name);
+  if (columns().includes("retired")) db.exec("ALTER TABLE library_import_entries DROP COLUMN retired");
+  closeSqlite();
+  getSqlite();
+  closeSqlite();
+  hardDelete(n);
+  const { notes } = await preview([rec(221, "M", "m\n"), rec(222, "N", "n\n"), rec(223, "O", "o\n")]);
+  assert.deepEqual(notes.map((x) => x.placeholder), [null, null, o]);
+});
+
+test("an untouched copy is offered when the note with the archive's ID changed", async () => {
+  const archived = rec(230, "Plan", `See ${link("Other", 231)}\n`);
+  insertNote({ ...archived, markdown: "Edited original\n" }, Date.parse(archived.updatedAt) + 1);
+  assert.deepEqual((await preview([archived])).notes.map((x) => [x.status, x.match]), [["divergent", "same-id"]]);
+  const first = await importAll([archived]);
+  const copy = first.receipt.idMap[hex(230)].localId;
+  const placeholder = first.receipt.idMap[hex(231)].localId;
+
+  const offered = async () => {
+    const [x] = (await preview([archived])).notes;
+    return [x.status, x.match, x.local!.id];
+  };
+  assert.deepEqual(await offered(), ["exact", "receipt", copy]);
+  assert.deepEqual((await preview([archived])).notes[0].previousTargets, { [hex(231)]: placeholder });
+  const before = noteCount();
+  const reused = await importAll([archived]);
+  assert.deepEqual(reused.receipt.idMap[hex(230)], { localId: copy, kind: "reused" });
+  assert.equal(noteCount(), before);
+  assert.equal(row(hex(230))!.markdown, "Edited original\n");
+
+  // With several untouched copies, the newest is offered, then the older one.
+  const second = (await importAll([archived], () => "import")).receipt.idMap[hex(230)].localId;
+  assert.deepEqual(await offered(), ["exact", "receipt", second]);
+  assert.equal((await call(`/notes/${second}`, "DELETE")).status < 300, true);
+  assert.deepEqual(await offered(), ["exact", "receipt", copy], "a trashed copy no longer matches");
+
+  // The copy changes between preview and commit.
+  const view = await preview([archived]);
+  const job = await openJob([archived], view);
+  const saved = await notesService.getNoteById(copy);
+  await notesService.updateNote(copy, { markdown: "Edited copy" }, saved!.updatedAt);
+  const response = await commit(job.id);
+  assert.equal(response.status, 409);
+  assert.deepEqual(((await response.json()) as { notes: string[] }).notes, [hex(230)]);
+  assert.deepEqual(await offered(), ["divergent", "same-id", hex(230)]);
+
+  // Another archived version of the note never matches a copy of this one.
+  const other = { ...archived, markdown: "Another version\n" };
+  assert.equal((await preview([other])).notes[0].status, "divergent");
+  // The original restored to the archived content wins over any copy.
+  getSqlite().prepare("UPDATE notes SET markdown = ? WHERE id = ?").run(archived.markdown, hex(230));
+  assert.deepEqual(await offered(), ["exact", "same-id", hex(230)]);
+});
+
+test("a changed original doesn't hide a change to it just before the transaction", async () => {
+  const archived = rec(235, "Plan", "Archived\n");
+  insertNote({ ...archived, markdown: "Edited\n" });
+  await importAll([archived]);
+  const job = await openJob([archived], await preview([archived]));
+  importSettings.beforeTransaction = () => {
+    getSqlite().prepare("UPDATE notes SET markdown = 'Archived\n', updated_at = updated_at + 1 WHERE id = ?").run(hex(235));
+  };
+  assert.equal((await commit(job.id)).status, 409);
+});
+
+test("missingTargets names the stored links of an exact match that lead to no note", async () => {
+  const records = [
+    rec(240, "Source", `${link("T", 241)} ${link("Gone", 242)}\n`),
+    rec(241, "Target", "t\n"),
+  ];
+  const target = (await importAll(records)).receipt.idMap[hex(241)].localId;
+  const missing = async () => (await preview(records)).notes[0].missingTargets;
+  assert.deepEqual(await missing(), [hex(242)], "an unfilled placeholder");
+  await call(`/notes/${target}`, "DELETE");
+  assert.deepEqual(await missing(), [hex(242)], "a note in Trash is still here");
+  await call(`/notes/${target}/permanent`, "DELETE");
+  assert.deepEqual(await missing(), [hex(241), hex(242)], "pending purge");
+  // A same-ID match keeps the archive's own IDs.
+  insertNote(records[0]);
+  assert.deepEqual(await missing(), [hex(241), hex(242)]);
+  insertNote(records[1]);
+  assert.deepEqual(await missing(), [hex(242)]);
+});
+
+test("a placeholder an older build records again after it was retired stays retired", async () => {
+  const { receipt } = await importAll([rec(245, "A", `${link("M", 246)}\n`)]);
+  const placeholder = receipt.idMap[hex(246)].localId;
+  insertNote({ ...rec(246, "M", "m\n"), id: placeholder });
+  hardDelete(placeholder);
+  await importAll([rec(247, "B", "b\n")]);
+  getSqlite()
+    .prepare(
+      `INSERT INTO library_import_entries (import_id, source_id, local_id, kind)
+       SELECT import_id, ?, ?, 'placeholder' FROM library_import_receipts ORDER BY seq DESC LIMIT 1`,
+    )
+    .run(hex(246), placeholder);
+  const view = await preview([rec(246, "M", "m\n"), rec(248, "C", link("M", 246))]);
+  assert.equal(view.notes[0].placeholder, null);
+  assert.deepEqual(view.placeholders, {});
+});
+
+test("the upgrade retires a placeholder that only a synced note has", async () => {
+  const { receipt } = await importAll([rec(250, "A", `${link("M", 251)}\n`)]);
+  const placeholder = receipt.idMap[hex(251)].localId;
+  insertNote({ ...rec(251, "M", "m\n"), id: placeholder });
+  getSqlite().exec(OLD_RECEIPTS);
+  closeSqlite();
+  getSqlite();
+  hardDelete(placeholder);
+  assert.equal((await preview([rec(251, "M", "m\n")])).notes[0].placeholder, null);
+});
+
+const OLD_RECEIPTS = `
+  DROP TRIGGER library_import_retire;
+  DROP INDEX idx_library_import_placeholders;
+  ALTER TABLE library_import_entries DROP COLUMN retired;`;
+for (const [what, older] of [
+  ["import receipts", OLD_RECEIPTS],
+  ["link index", "ALTER TABLE note_links DROP COLUMN context_text; ALTER TABLE link_index_state DROP COLUMN format_version; ALTER TABLE link_index_state DROP COLUMN too_large_versions;"],
+  ["search text", null],
+] as const)
+  test(`two processes can upgrade the ${what} of one store at once`, async () => {
+    const db = getSqlite();
+    const columns = (table: string) =>
+      (getSqlite().prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name).sort();
+    const tables = ["notes", "note_links", "link_index_state", "library_import_entries"];
+    const current = tables.map(columns);
+    if (older) db.exec(older);
+    else {
+      // The search index and its triggers read these columns.
+      for (const { name } of db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%search_%'")
+        .all() as Array<{ name: string }>)
+        db.exec(`DROP TRIGGER ${name}`);
+      db.exec("DROP TABLE IF EXISTS notes_fts");
+      for (const { name } of db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'view'")
+        .all() as Array<{ name: string }>)
+        db.exec(`DROP VIEW ${name}`);
+      db.exec("ALTER TABLE notes DROP COLUMN search_markdown; ALTER TABLE notes DROP COLUMN search_source;");
+    }
+    closeSqlite();
+    // Another process upgrades the store right after this one looked at it.
+    const exec = DatabaseSync.prototype.exec;
+    let raced = false;
+    DatabaseSync.prototype.exec = function (sql: string) {
+      if (!raced && (sql === "BEGIN IMMEDIATE" || sql.startsWith("ALTER TABLE"))) {
+        raced = true;
+        const other = spawnSync(
+          process.execPath,
+          ["--import", "tsx", "--input-type=module", "-e", 'const { getSqlite, closeSqlite } = await import("./src/db/sqlite.ts"); getSqlite(); closeSqlite();'],
+          { cwd: join(import.meta.dirname, ".."), encoding: "utf8" },
+        );
+        assert.equal(other.status, 0, other.stderr);
+      }
+      return exec.call(this, sql);
+    };
+    try {
+      getSqlite();
+    } finally {
+      DatabaseSync.prototype.exec = exec;
+    }
+    assert.equal(raced, true);
+    assert.deepEqual(tables.map(columns), current);
+  });

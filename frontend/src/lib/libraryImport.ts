@@ -224,8 +224,6 @@ export async function analyzeArchive(
 export interface ImportPreview {
   receiptSeq: number;
   results: Map<string, LibraryImportPreviewResult>;
-  /** Placeholders that earlier imports recorded for missing targets. */
-  placeholders: Record<string, string>;
 }
 
 // Leave room for keys, punctuation and the server's limit.
@@ -262,7 +260,6 @@ export async function previewArchive(
 ): Promise<ImportPreview> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const results = new Map<string, LibraryImportPreviewResult>();
-    const placeholders: Record<string, string> = {};
     let receiptSeq: number | null = null;
     let consistent = true;
     for (const batch of previewBatches(analysis.candidates)) {
@@ -275,9 +272,8 @@ export async function previewArchive(
       }
       receiptSeq = response.receiptSeq;
       for (const result of response.notes) results.set(result.id, result);
-      Object.assign(placeholders, response.placeholders);
     }
-    if (consistent) return { receiptSeq: receiptSeq ?? 0, results, placeholders };
+    if (consistent) return { receiptSeq: receiptSeq ?? 0, results };
   }
   throw new LibraryImportError(
     "busy",
@@ -303,8 +299,10 @@ export interface ImportPlan {
   undecided: string[];
   /** Imported notes whose links will point to placeholders. */
   unresolved: Array<{ id: string; title: string; missing: number }>;
-  /** Reused notes whose existing links map a target differently from this import. */
-  reuseWarnings: Array<{ id: string; title: string }>;
+  /** Reused notes linking to another version of a note this plan imports or reuses. */
+  reuseWarnings: string[];
+  /** Reused notes with a link that leads to no note, before and after this plan. */
+  reuseBroken: string[];
 }
 
 /** The default choice for a note: new notes import, exact repeats reuse. */
@@ -312,6 +310,28 @@ export function defaultChoice(result: LibraryImportPreviewResult): ImportChoice 
   if (result.status === "new") return "import";
   if (result.status === "exact") return "reuse";
   return null;
+}
+
+/**
+ * Choices that still mean the same after a new preview. Leaving a note out
+ * always does. Importing or reusing it was chosen against one local note, so
+ * a note that matches another one now, or another version, starts over: a
+ * new note that arrived meanwhile must not be copied because it was new.
+ */
+export function keepChoices(
+  choices: Map<string, ImportChoice>,
+  before: ImportPreview,
+  after: ImportPreview,
+): Map<string, ImportChoice> {
+  const basis = (preview: ImportPreview, id: string) => {
+    const result = preview.results.get(id);
+    return result && [result.status, result.local?.id, result.local?.updatedAt].join();
+  };
+  return new Map(
+    [...choices].filter(
+      ([id, choice]) => choice === "skip" || basis(before, id) === basis(after, id),
+    ),
+  );
 }
 
 /**
@@ -341,19 +361,7 @@ export function buildPlan(
     undecided,
     unresolved: [],
     reuseWarnings: [],
-  };
-  // The local ID this plan gives a link target, or null for a fresh ID,
-  // which never matches an earlier mapping.
-  const plannedTarget = (t: string): string | null => {
-    const target = preview.results.get(t);
-    switch (action.get(t)) {
-      case "reuse":
-        return target!.local!.id;
-      case "import":
-        return target!.placeholder;
-      default:
-        return preview.placeholders[t] ?? null;
-    }
+    reuseBroken: [],
   };
   for (const c of analysis.candidates) {
     const choice = action.get(c.id);
@@ -365,17 +373,24 @@ export function buildPlan(
     plan.entries.push({ candidate: c, action: choice, result });
     if (choice === "reuse") {
       plan.counts.reused++;
-      // Reuse doesn't rewrite the local note. Its links keep the mapping
-      // they had: the IDs an earlier import assigned, or the archive's own
-      // IDs for a same-ID note. Flag it when this import maps any target
-      // elsewhere.
-      const previous = (t: string) =>
-        result.match === "same-id" ? t : result.previousTargets?.[t];
-      if (c.targets.some((t) => {
-        const now = plannedTarget(t);
-        return now === null || now !== previous(t);
-      }))
-        plan.reuseWarnings.push({ id: c.id, title: c.title });
+      // Reuse doesn't rewrite the local note, so its links lead where the
+      // import that wrote it, or the archive for a same-ID note, put them.
+      const missing = new Set(result.missingTargets);
+      let other = false;
+      let broken = false;
+      for (const t of c.targets) {
+        const stored = result.previousTargets ? result.previousTargets[t] : t;
+        const target = preview.results.get(t);
+        const choice = action.get(t);
+        // Null for a copy, whose fresh ID never matches a stored link.
+        const planned = choice === "reuse" ? target!.local!.id : target?.placeholder ?? null;
+        const used = choice === "reuse" || choice === "import";
+        if (!stored || (used && planned === stored)) continue;
+        if (missing.has(t)) broken = true;
+        else if (used) other = true;
+      }
+      if (other) plan.reuseWarnings.push(c.id);
+      if (broken) plan.reuseBroken.push(c.id);
       continue;
     }
     if (c.deletedAt === null) plan.counts.active++;

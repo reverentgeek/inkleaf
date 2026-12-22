@@ -242,8 +242,10 @@ interface Classified {
   status: ImportMatchStatus;
   match: "same-id" | "receipt" | null;
   local: { id: string; title: string; updatedAt: number; trashed: boolean } | null;
-  /** Receipt of an exact match from an earlier import. */
+  /** For an exact receipt match, the import that wrote the local note. */
   importId: string | null;
+  /** Version of the local note with the archive's own ID, if any. */
+  sameIdVersion: number | null;
 }
 
 interface ClassifyItem {
@@ -255,12 +257,18 @@ interface ClassifyItem {
 const idList = (ids: Iterable<string>) => JSON.stringify([...ids]);
 
 /**
- * Compare archived notes with this library. A same-ID local note is exact
- * when its fingerprint matches, otherwise divergent. Without one, a receipt
- * from an earlier import whose local note is unchanged since (same version)
- * and has this fingerprint is exact. A receipt whose note still exists but
- * changed, or a different archived version, is divergent. Purged notes and
- * pending purges count as absent. Reads only.
+ * Compare archived notes with this library. In order:
+ *
+ * 1. A local note with the same ID and fingerprint is exact.
+ * 2. A copy an earlier import wrote from this fingerprint, unchanged since
+ *    (same version), is exact, even when the same-ID note differs. Of
+ *    several, the newest copy counts.
+ * 3. Otherwise a same-ID note, or the newest copy, is divergent.
+ *
+ * Only `imported` entries matter for copies. A `reused` entry names a note
+ * that one of them wrote, or the same-ID note, and its receipt's ID map
+ * doesn't describe that note's links. Purged notes and pending purges count
+ * as absent. Reads only.
  */
 async function classify(
   db: DatabaseSync,
@@ -313,9 +321,10 @@ async function classify(
         trashed: row.deleted === 1,
       },
       importId: null,
+      sameIdVersion: row.updated_at,
     });
   }
-  const rest = items.filter((item) => !result.has(item.id));
+  const rest = items.filter((item) => result.get(item.id)?.status !== "exact");
   if (rest.length) {
     const rows = db
       .prepare(
@@ -324,7 +333,7 @@ async function classify(
          FROM library_import_entries e
          JOIN library_import_receipts r ON r.import_id = e.import_id
          JOIN notes n ON n.id = e.local_id
-         WHERE e.kind != 'placeholder' AND n.purge_pending = 0
+         WHERE e.kind = 'imported' AND n.purge_pending = 0
            AND e.source_id IN (SELECT value FROM json_each(?))
          ORDER BY r.seq DESC`,
       )
@@ -350,6 +359,8 @@ async function classify(
       const exact = candidates.find(
         (c) => c.fingerprint === item.fingerprint && c.updated_at === c.applied_version,
       );
+      const sameId = result.get(item.id);
+      if (sameId && !exact) continue;
       const chosen = exact ?? candidates[0];
       result.set(item.id, {
         status: exact ? "exact" : "divergent",
@@ -361,12 +372,19 @@ async function classify(
           trashed: chosen.deleted === 1,
         },
         importId: exact ? chosen.import_id : null,
+        sameIdVersion: sameId?.sameIdVersion ?? null,
       });
     }
   }
   for (const item of items)
     if (!result.has(item.id))
-      result.set(item.id, { status: "new", match: null, local: null, importId: null });
+      result.set(item.id, {
+        status: "new",
+        match: null,
+        local: null,
+        importId: null,
+        sameIdVersion: null,
+      });
   return result;
 }
 
@@ -383,15 +401,20 @@ function receiptSeq(db: DatabaseSync): number {
 /**
  * Placeholders recorded by earlier imports for these targets, newest first,
  * that never became notes. Reusing one keeps every reference to a missing
- * note on a single repairable ID.
+ * note on a single repairable ID. The library_import_retire trigger retires
+ * a placeholder once any note takes its ID: after a purge, that ID may still
+ * be deleted on Atlas and other devices. One retired entry counts for all:
+ * an older build may record the same ID again as open.
  */
 function previousPlaceholders(db: DatabaseSync, targets: Iterable<string>): Map<string, string> {
   const rows = db
     .prepare(
       `SELECT e.source_id, e.local_id FROM library_import_entries e
        JOIN library_import_receipts r ON r.import_id = e.import_id
-       WHERE e.kind = 'placeholder' AND e.source_id IN (SELECT value FROM json_each(?))
-         AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.id = e.local_id)
+       WHERE e.kind = 'placeholder'
+         AND NOT EXISTS (SELECT 1 FROM library_import_entries x
+                         WHERE x.local_id = e.local_id AND x.kind = 'placeholder' AND x.retired = 1)
+         AND e.source_id IN (SELECT value FROM json_each(?))
        ORDER BY r.seq DESC`,
     )
     .all(idList(targets)) as unknown as Array<{ source_id: string; local_id: string }>;
@@ -453,10 +476,33 @@ export async function previewImport(
       match: c.match,
       local: c.local && { ...c.local, updatedAt: iso(c.local.updatedAt) },
       previousTargets,
+      missingTargets: [],
       placeholder: filled.get(note.id) ?? null,
       sameTitle: Math.max(0, (titles.get(key) ?? 0) - self),
     };
   });
+  // Where the links of notes that can be reused lead now. A same-ID match
+  // has the archive's own IDs.
+  const stored = results.flatMap((result, i) =>
+    result.status === "exact"
+      ? notes[i].targets.map((target) => ({
+          result,
+          target,
+          id: result.previousTargets ? result.previousTargets[target] : target,
+        }))
+      : [],
+  );
+  const here = new Set(
+    (
+      db
+        .prepare(
+          "SELECT id FROM notes WHERE purge_pending = 0 AND id IN (SELECT value FROM json_each(?))",
+        )
+        .all(idList(new Set(stored.flatMap(({ id }) => id ?? [])))) as unknown as Array<{ id: string }>
+    ).map((r) => r.id),
+  );
+  for (const { result, target, id } of stored)
+    if (id && !here.has(id)) result.missingTargets.push(target);
   const targets = new Set(notes.flatMap((n) => n.targets));
   return {
     notes: results,
@@ -1250,16 +1296,18 @@ async function runCommit(job: ImportJob): Promise<LibraryImportReceipt> {
         ]),
       ) as unknown as Array<{ id: string; updated_at: number; purge_pending: number }>;
     const versions = new Map(observed.map((r) => [r.id, r]));
+    const versionOf = (id: string) => {
+      const local = versions.get(id);
+      return local && local.purge_pending === 0 ? local.updated_at : null;
+    };
     const moved = entries
       .filter((e) => {
-        // A note with the archive's own ID that appeared since the preview,
-        // for example through a sync pull, makes it a same-ID match now.
-        const sameId = versions.get(e.id);
-        if (e.observed.localId !== e.id && sameId !== undefined && sameId.purge_pending === 0)
-          return true;
+        // A note with the archive's own ID that appeared or changed since the
+        // check above, for example through a sync pull, may match now.
+        if (versionOf(e.id) !== now.get(e.id)!.sameIdVersion) return true;
         if (!e.observed.localId) return false;
-        const local = versions.get(e.observed.localId);
-        return !local || local.purge_pending === 1 || iso(local.updated_at) !== e.observed.localUpdatedAt;
+        const version = versionOf(e.observed.localId);
+        return version === null || iso(version) !== e.observed.localUpdatedAt;
       })
       .map((e) => e.id);
     if (moved.length) throw stale(moved, "changed");
@@ -1269,6 +1317,11 @@ async function runCommit(job: ImportJob): Promise<LibraryImportReceipt> {
         idList([...map.values()].filter((v) => v.kind !== "reused").map((v) => v.localId)),
       ) as { n: number };
     if (collisions.n) throw stale([], "id-collision");
+    // A placeholder taken and deleted again since the map was built.
+    const taken = [...filled, ...earlier];
+    const open = previousPlaceholders(db, taken.map(([source]) => source));
+    if (taken.some(([source, localId]) => open.get(source) !== localId))
+      throw stale([], "id-collision");
 
     const inserted = db
       .prepare(
