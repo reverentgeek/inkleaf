@@ -333,15 +333,17 @@ export const save = async (options) => {
     build: { devUrl },
     app: {
       windows: [
-        // Unfocused, so the window can sit behind others. Without this,
-        // WebKit throttles an occluded or hidden page: timers slow down,
-        // animation frames stop and a large Preview stalls the test.
+        // Unfocused, but on top. macOS gives a covered window's web process
+        // background priority, which once stalled a large Preview for four
+        // minutes, and WebKit throttles its timers and stops its frames.
         {
           title: "Inkleaf test",
           width: 1200,
           height: 800,
           focus: false,
           backgroundThrottling: "disabled",
+          alwaysOnTop: true,
+          visibleOnAllWorkspaces: true,
         },
       ],
     },
