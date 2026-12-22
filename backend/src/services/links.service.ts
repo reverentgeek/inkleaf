@@ -8,7 +8,9 @@ import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import {
   NOTE_LINK_PARSER_VERSION,
+  PARSE_HEAP_MB,
   exceedsParseBound,
+  exceedsParseMemory,
   isObjectIdHex,
   MAX_PARAGRAPH_UNITS,
   mayContainNoteLinkSyntax,
@@ -44,7 +46,11 @@ export interface ParsedLinks {
 export type LinkParser = (markdown: string) => Promise<ParsedLinks>;
 
 export type LinkIndexFailure =
-  "timeout" | "parse-error" | "worker-exit" | "storage-error";
+  | "timeout"
+  | "out-of-memory"
+  | "parse-error"
+  | "worker-exit"
+  | "storage-error";
 
 export class LinkIndexError extends Error {
   constructor(readonly code: LinkIndexFailure | "stopped") {
@@ -52,9 +58,17 @@ export class LinkIndexError extends Error {
   }
 }
 
+/** The body itself is beyond the parse limits, so trying again won't help. */
+export function isTooLargeToParse(error: unknown): boolean {
+  return (
+    error instanceof LinkIndexError &&
+    (error.code === "timeout" || error.code === "out-of-memory")
+  );
+}
+
 // micromark is superlinear on giant paragraphs (about 13 s for a 1 MB
 // paragraph), so parsing runs in a worker thread. A body that exceeds the
-// timeout is retried later with backoff instead of starving the queue.
+// timeout or the worker's heap is marked too large instead of being retried.
 const PARSE_TIMEOUT_MS = 60_000;
 // Thread startup and loading the parser, timed separately from parsing.
 const STARTUP_TIMEOUT_MS = 15_000;
@@ -91,13 +105,18 @@ export function retryDelay(attempts: number): number {
 // Plain CommonJS evaluated in the worker. It loads the compiled package, so
 // it works the same under tsx, the test runner and the built backend. It
 // reports readiness once the parser has loaded, so per-parse timeouts never
-// include thread startup or module loading.
+// include thread startup or module loading. The memory estimate can take most
+// of a second for 8 MiB, so it runs here too.
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require("node:worker_threads");
 import(workerData.parserUrl).then(
-  ({ scanNoteLinks }) => {
+  ({ scanNoteLinks, exceedsParseMemory }) => {
     parentPort.on("message", ({ id, markdown }) => {
       try {
+        if (exceedsParseMemory(markdown, workerData.heapMb)) {
+          parentPort.postMessage({ id, tooDense: true });
+          return;
+        }
         const scan = scanNoteLinks(markdown);
         const rows = scan.occurrences.map((o) => [o.ordinal, o.targetId, o.label, o.start, o.end]);
         const malformed = scan.malformed.map((m) => [m.reason, m.label, m.start, m.end]);
@@ -121,6 +140,7 @@ type WorkerMessage =
       rows?: WorkerRow[];
       malformed?: WorkerMalformed[];
       failed?: boolean;
+      tooDense?: boolean;
     };
 interface Waiter {
   resolve: (parsed: ParsedLinks) => void;
@@ -142,16 +162,35 @@ export class ParseWorker {
     private readonly timeoutMs = PARSE_TIMEOUT_MS,
     private readonly startupTimeoutMs = STARTUP_TIMEOUT_MS,
     private readonly parserUrl = import.meta.resolve("@inkleaf/note-links"),
+    // Explicit, so a note is indexed or refused alike on every computer.
+    private readonly heapMb = PARSE_HEAP_MB,
   ) {}
   private current: WorkerHandle | null = null;
   private nextId = 0;
   private waiters = new Map<number, Waiter>();
   private busy = 0;
   private unavailable = false;
+  private last: Promise<unknown> = Promise.resolve();
+  private stops = 0;
 
-  async parse(markdown: string): Promise<ParsedLinks> {
+  /** Waits for earlier parses, so a failure only concerns the body in progress. */
+  parse(markdown: string): Promise<ParsedLinks> {
+    const stops = this.stops;
+    const result = this.last.then(() => {
+      if (this.stops !== stops) throw new LinkIndexError("stopped");
+      return this.run(markdown);
+    });
+    this.last = result.catch(() => {});
+    return result;
+  }
+
+  private async run(markdown: string): Promise<ParsedLinks> {
     const handle = this.ensure();
-    if (!handle) return parseInline(markdown);
+    if (!handle) {
+      if (exceedsParseMemory(markdown, this.heapMb))
+        throw new LinkIndexError("out-of-memory");
+      return parseInline(markdown);
+    }
     // Keep the process alive only while a parse is starting or in flight.
     this.busy++;
     handle.worker.ref();
@@ -174,6 +213,7 @@ export class ParseWorker {
   }
 
   terminate(): void {
+    this.stops++;
     if (this.current) this.fail(this.current, new LinkIndexError("stopped"));
   }
 
@@ -184,7 +224,8 @@ export class ParseWorker {
       worker = new Worker(WORKER_SOURCE, {
         eval: true,
         execArgv: [],
-        workerData: { parserUrl: this.parserUrl },
+        resourceLimits: { maxOldGenerationSizeMb: this.heapMb },
+        workerData: { parserUrl: this.parserUrl, heapMb: this.heapMb },
       });
     } catch (error) {
       this.fallBackInline((error as Error).name);
@@ -224,6 +265,10 @@ export class ParseWorker {
       if (!waiter) return;
       this.waiters.delete(message.id);
       clearTimeout(waiter.timer);
+      if (message.tooDense) {
+        waiter.reject(new LinkIndexError("out-of-memory"));
+        return;
+      }
       if (message.failed || !message.rows) {
         waiter.reject(new LinkIndexError("parse-error"));
         return;
@@ -250,9 +295,12 @@ export class ParseWorker {
       });
     });
     // Late events from a replaced worker are ignored inside fail().
-    worker.on("error", () =>
-      this.fail(handle, new LinkIndexError("worker-exit")),
-    );
+    worker.on("error", (error: NodeJS.ErrnoException) => {
+      // Without a body to parse, running out of memory isn't any note's fault.
+      const parsing = this.current === handle && this.waiters.size > 0;
+      const outOfMemory = parsing && error.code === "ERR_WORKER_OUT_OF_MEMORY";
+      this.fail(handle, new LinkIndexError(outOfMemory ? "out-of-memory" : "worker-exit"));
+    });
     worker.on("exit", () =>
       this.fail(handle, new LinkIndexError("worker-exit")),
     );
@@ -315,7 +363,7 @@ let parser: LinkParser = workerParser;
 /**
  * Parses one body off the main thread with the indexer's parser, for request
  * handlers that must verify a token before editing. Rejects with
- * `LinkIndexError("timeout")` for bodies beyond the parse limits.
+ * a `LinkIndexError` that `isTooLargeToParse` for bodies beyond the limits.
  */
 export function parseLinksForEdit(markdown: string): Promise<ParsedLinks> {
   if (!mayContainNoteLinkSyntax(markdown))
@@ -430,7 +478,7 @@ export async function indexSource(id: string): Promise<ProcessResult> {
     } catch (error) {
       const code = error instanceof LinkIndexError ? error.code : "parse-error";
       if (code === "stopped" || stopping) return "stopped";
-      if (code === "timeout") return markTooLarge(id, source);
+      if (isTooLargeToParse(error)) return markTooLarge(id, source);
       return recordFailure(id, source.generation, code) ? "failed" : "busy";
     }
   }

@@ -12,7 +12,7 @@ import type { NoteDTO } from "../types/index.js";
 import { assertNoteSize, writeNoteUpdate } from "./notes.service.js";
 import { requestSync } from "./sync.service.js";
 import {
-  LinkIndexError,
+  isTooLargeToParse,
   parseLinksForEdit,
   requestLinkIndex,
 } from "./links.service.js";
@@ -143,8 +143,7 @@ export async function createLinkedNote(
   try {
     parsed = await parseLinksForEdit(captured.markdown);
   } catch (error) {
-    if (error instanceof LinkIndexError && error.code === "timeout")
-      return { status: "too-large" };
+    if (isTooLargeToParse(error)) return { status: "too-large" };
     throw error;
   }
   const isToken =

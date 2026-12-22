@@ -767,9 +767,31 @@ test("a later import of a missing target fills its placeholder, so earlier links
   assert.equal(row(placeholder)!.title, "M");
   const a = first.receipt.idMap[hex(110)].localId;
   assert.equal(row(a)!.markdown, `See [M](inkleaf:note/${placeholder})\n`);
-  // The placeholder is consumed: a third archive linking to M reuses the note.
+  // The placeholder is consumed: a third archive linking to M gets a new one.
   const again = await preview([rec(112, "C", `To ${link("M", 111)}`)]);
   assert.deepEqual(again.placeholders, {});
+});
+
+test("links to an omitted or skipped note stay unresolved, even with an unchanged copy here", async () => {
+  // Deliberate for 1.9.0: an unchanged copy may not be the version this
+  // archive meant, and the note may have been left out on purpose.
+  const target = rec(115, "Target", "Unchanged\n");
+  const first = await importAll([target]);
+  const copy = first.receipt.idMap[hex(115)].localId;
+  const cases: [string, LibraryExportRecord[]][] = [
+    ["omitted", [rec(116, "Source", `To ${link("T", 115)}\n`)]],
+    ["skipped", [rec(117, "Source", `To ${link("T", 115)}\n`), target]],
+  ];
+  for (const [name, records] of cases) {
+    const { view, receipt } = await importAll(records, (r) => (r === target ? "skip" : "import"));
+    if (records.includes(target)) assert.equal(view.notes[1].status, "exact", name);
+    const { kind, localId } = receipt.idMap[hex(115)];
+    assert.equal(kind, "placeholder", name);
+    assert.notEqual(localId, copy, name);
+    assert.equal(row(localId), undefined, name);
+    const source = receipt.idMap[records[0].id].localId;
+    assert.equal(row(source)!.markdown, `To [T](inkleaf:note/${localId})\n`, name);
+  }
 });
 
 test("previousTargets reports the IDs an earlier import gave each target", async () => {

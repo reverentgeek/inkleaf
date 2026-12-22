@@ -1,7 +1,8 @@
 import { after, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { ObjectId } from "mongodb";
 import {
   NOTE_LINK_PARSER_VERSION,
+  exceedsParseMemory,
   parseNoteLinks,
   remapNoteLinkTargets,
 } from "@inkleaf/note-links";
@@ -33,6 +35,7 @@ const { config } = await import("../src/config.js");
 const { closeSqlite, getSqlite } = await import("../src/db/sqlite.js");
 const notes = await import("../src/services/notes.service.js");
 const links = await import("../src/services/links.service.js");
+const linkCreate = await import("../src/services/link-create.service.js");
 const { pullRemoteChanges, pushDirtyNotes } =
   await import("../src/services/sync.service.js");
 const { listRevisions } = await import("../src/services/revisions.service.js");
@@ -1508,6 +1511,183 @@ test("a body too large to parse keeps its previous links until it changes", asyn
   const half = "b".repeat(links.MAX_PARAGRAPH_UNITS / 2 + 1);
   assert.equal(links.exceedsParseBound(`${half}\n\n${half}`), false);
   assert.equal(links.exceedsParseBound(`${half}\n${half}`), true);
+});
+
+// 256 MB, far below the real limit but well above the sizes where a worker
+// that runs out of memory was seen to abort the whole process.
+const TEST_HEAP_MB = 256;
+// Many blocks: the estimate refuses it. Few blocks full of formatting: the
+// estimate passes it and the worker runs out of memory.
+const DENSE = "a\n\n".repeat(200_000);
+const DENSE_INLINE = ("*a* `b` **c** ".repeat(60) + "\n\n").repeat(8_000);
+
+for (const [what, dense, parses] of [
+  ["estimated to need too much memory", DENSE, false],
+  ["that runs the worker out of memory", DENSE_INLINE, true],
+] as const)
+  test(`a body ${what} is too large at once, and the queue goes on`, async () => {
+    assert.equal(exceedsParseMemory(dense, TEST_HEAP_MB), !parses);
+    const store = `dense-${parses}`;
+    open(store);
+    const create = (title: string, markdown: string) =>
+      notes.createNote({ title, markdown, tags: [], notebookId: "default" });
+    const target = await create("Target", "");
+    const link = `[T](inkleaf:note/${target._id})`;
+    const note = await create("Dense", link);
+    const worker = new links.ParseWorker(60_000, 15_000, undefined, TEST_HEAP_MB);
+    const asked: string[] = [];
+    links.setLinkParser((markdown) => {
+      asked.push(markdown.length > 1000 ? "dense" : markdown);
+      return worker.parse(markdown);
+    });
+    const state = (id: string) => links.getNoteLinks(id)!.index.state;
+    try {
+      await links.drainLinkIndex();
+      await notes.updateNote(note._id, { markdown: `${link}\n\n${dense}` });
+      // An ordinary note, older than the dense one, so queued behind it.
+      const behind = await create("Behind", `Behind ${link}`);
+      getSqlite().prepare("UPDATE notes SET updated_at = 1 WHERE id = ?").run(behind._id);
+      asked.length = 0;
+      await links.drainLinkIndex();
+      assert.deepEqual(asked, ["dense", `Behind ${link}`]);
+      assert.equal(state(note._id), "too_large");
+      assert.equal(state(behind._id), "current");
+      const counts = links.getLinkIndexStatus();
+      assert.deepEqual([counts.pending, counts.failed, counts.tooLarge], [0, 0, 1]);
+      // Its previous link stays, marked stale.
+      const backlinks = links.getNoteLinks(target._id)!.backlinks;
+      assert.deepEqual(backlinks.map((g) => [g.sourceId, g.stale]).sort(), [[note._id, true], [behind._id, false]].sort());
+      // "Create and link" gives the same answer instead of a server error.
+      const saved = (await notes.getNoteById(note._id))!;
+      const response = await linkCreate.createLinkedNote(note._id, {
+        operationId: `op-${store}-0000`,
+        expectedUpdatedAt: saved.updatedAt,
+        start: 0,
+        end: link.length,
+        expected: link,
+        title: "New",
+      });
+      assert.equal(response.status, "too-large");
+
+      // A restart doesn't parse it again. An edit does.
+      open(store);
+      links.recoverLinkIndex();
+      asked.length = 0;
+      await links.drainLinkIndex();
+      assert.deepEqual(asked, []);
+      assert.equal(state(note._id), "too_large");
+      await notes.updateNote(note._id, { markdown: `Short ${link}` });
+      await links.drainLinkIndex();
+      assert.equal(state(note._id), "current");
+    } finally {
+      worker.terminate();
+    }
+  });
+
+test("only the body being parsed is blamed for a failure", async () => {
+  const code = (e: unknown) => (e as { code: string }).code;
+  const ordinary = `[x](inkleaf:note/${ORCHARD_APPLES})`;
+  const worker = new links.ParseWorker(60_000, 15_000, undefined, TEST_HEAP_MB);
+  const quick = new links.ParseWorker(300);
+  const stopped = new links.ParseWorker();
+  try {
+    const [dense, behind] = await Promise.allSettled([worker.parse(DENSE_INLINE), worker.parse(ordinary)]);
+    assert.equal(dense.status === "rejected" && code(dense.reason), "out-of-memory");
+    assert.ok(behind.status === "fulfilled" && behind.value.occurrences.length === 1);
+    // Likewise for a timeout: waiting doesn't use up the next body's time.
+    const slow = "*a".repeat(400_000);
+    const [late, next] = await Promise.allSettled([quick.parse(slow), quick.parse(ordinary)]);
+    assert.equal(late.status === "rejected" && code(late.reason), "timeout");
+    assert.equal(next.status, "fulfilled");
+    // Stopping ends the parse in progress and those waiting.
+    const parses = [stopped.parse(slow), stopped.parse(ordinary)].map((p) => p.then(() => "done", code));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    stopped.terminate();
+    assert.deepEqual(await Promise.all(parses), ["stopped", "stopped"]);
+  } finally {
+    for (const w of [worker, quick, stopped]) w.terminate();
+  }
+  // Too little memory to load the parser says nothing about the body.
+  const parser = join(dir, "hungry-parser.mjs");
+  writeFileSync(parser, "const a = []; for (let i = 0; i < 200_000; i++) a.push(new Array(1000).fill(i));");
+  const hungry = new links.ParseWorker(60_000, 15_000, pathToFileURL(parser).href, TEST_HEAP_MB);
+  assert.equal(await hungry.parse(ordinary).then(() => "done", code), "worker-exit");
+  hungry.terminate();
+});
+
+const OPEN_STORE =
+  'const { getSqlite, closeSqlite } = await import("./src/db/sqlite.ts"); getSqlite(); closeSqlite();';
+const openElsewhere = (path: string, before = "") =>
+  [
+    ["--import", "tsx", "--input-type=module", "-e", before + OPEN_STORE],
+    { cwd: join(import.meta.dirname, ".."), env: { ...process.env, SQLITE_PATH: path } },
+  ] as const;
+
+test("a store another process has locked for a moment still opens", async () => {
+  // Not yet in WAL mode, so the first statement needs the lock too.
+  const path = join(dir, "briefly-locked.db");
+  const other = new DatabaseSync(path);
+  other.exec("CREATE TABLE t (x); BEGIN EXCLUSIVE;");
+  const [args, options] = openElsewhere(path, 'process.stdout.write("opening\\n");');
+  const child = spawn(process.execPath, args, options);
+  let errors = "";
+  child.stderr.on("data", (d) => (errors += d));
+  const exited = once(child, "exit");
+  await once(child.stdout, "data");
+  // It opens the store within this time, and waits up to a second.
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  other.exec("COMMIT");
+  other.close();
+  assert.equal((await exited)[0], 0, errors);
+});
+
+test("many processes can open one new store at once", async () => {
+  for (let round = 0; round < 3; round++) {
+    const [args, options] = openElsewhere(join(dir, `crowd-${round}.db`));
+    const results = await Promise.all(
+      Array.from({ length: 6 }, async () => {
+        const child = spawn(process.execPath, args, options);
+        let errors = "";
+        child.stdout.resume();
+        child.stderr.on("data", (d) => (errors += d));
+        return (await once(child, "exit"))[0] === 0 ? "ok" : errors;
+      }),
+    );
+    assert.deepEqual(results, results.map(() => "ok"));
+  }
+});
+
+test("a search index another process just rebuilt isn't rebuilt and requeued", async () => {
+  open("rebuilt");
+  await notes.createNote({ title: "S", markdown: "[[Linked]]", tags: [], notebookId: "default" });
+  getSqlite().exec("DROP TRIGGER notes_fts_update");
+  closeSqlite();
+  const exec = DatabaseSync.prototype.exec;
+  let raced: unknown;
+  const generation = () => {
+    const db = new DatabaseSync(config.sqlitePath);
+    try {
+      return db.prepare("SELECT generation FROM link_index_state").get();
+    } finally {
+      db.close();
+    }
+  };
+  DatabaseSync.prototype.exec = function (sql: string) {
+    if (!raced && sql === "BEGIN IMMEDIATE") {
+      const [args, options] = openElsewhere(config.sqlitePath);
+      const other = spawnSync(process.execPath, args, { ...options, encoding: "utf8" });
+      assert.equal(other.status, 0, other.stderr);
+      raced = generation();
+    }
+    return exec.call(this, sql);
+  };
+  try {
+    getSqlite();
+  } finally {
+    DatabaseSync.prototype.exec = exec;
+  }
+  assert.ok(raced);
+  assert.deepEqual(generation(), raced);
 });
 
 test("an index from format 1 rebuilds with label excerpts and malformed rows", async () => {

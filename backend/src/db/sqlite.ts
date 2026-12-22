@@ -10,11 +10,7 @@ import type { NoteDTO } from "../types/index.js";
 let db: DatabaseSync | null = null;
 
 const SCHEMA = `
-PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
--- Wait briefly for another connection (such as an older build sharing the
--- file) instead of failing a write immediately with SQLITE_BUSY.
-PRAGMA busy_timeout = 1000;
 
 CREATE TABLE IF NOT EXISTS notes (
   id          TEXT PRIMARY KEY,            -- ObjectId hex string
@@ -196,10 +192,32 @@ export const LINK_INDEX_TRIGGERS = [
   "note_links_follow_version",
 ] as const;
 
+// Wait this long for another connection, such as an older build sharing the
+// file, instead of failing immediately with SQLITE_BUSY.
+const BUSY_TIMEOUT_MS = 1000;
+
+// Set the timeout first: switching to WAL needs the lock too. SQLite doesn't
+// wait when two connections switch a new store at once, so try again here.
+function configureLocking(database: DatabaseSync): void {
+  database.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+  const until = Date.now() + BUSY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      database.exec("PRAGMA journal_mode = WAL");
+      return;
+    } catch (error) {
+      const busy = ((error as { errcode?: number }).errcode ?? 0) & 0xff;
+      if (busy !== 5 || Date.now() >= until) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+}
+
 export function getSqlite(): DatabaseSync {
   if (db) return db;
   mkdirSync(dirname(config.sqlitePath), { recursive: true });
   db = new DatabaseSync(config.sqlitePath);
+  configureLocking(db);
   db.exec(SCHEMA);
   migrate(db);
   console.log(`Local SQLite store ready at ${config.sqlitePath}`);
@@ -377,7 +395,8 @@ export const SEARCH_INDEX_TRIGGERS = Object.keys(SEARCH_TRIGGERS);
 
 const normalizeSql = (sql: string) => sql.replace(/\s+/g, " ").trim();
 
-function ensureSearchIndex(database: DatabaseSync): void {
+/** Whether the FTS table reads the projected body, and the whole index is current. */
+function searchIndexState(database: DatabaseSync) {
   const objects = new Map(
     (
       database
@@ -395,39 +414,42 @@ function ensureSearchIndex(database: DatabaseSync): void {
     SEARCH_INDEX_TRIGGERS.every(
       (name) => objects.get(name) === normalizeSql(SEARCH_TRIGGERS[name]),
     );
-  if (current) return;
+  return { ftsCurrent, current };
+}
+
+function ensureSearchIndex(database: DatabaseSync): void {
   // First start on this store, an index over raw markdown, or a missing or
   // outdated trigger (dropped by a tool, or from an earlier build): replace
   // the view and triggers, rebuild the index from the view, and queue
   // bodies whose projection is missing or stale. Note timestamps, dirty
   // and embedding flags are untouched.
-  database.exec("BEGIN IMMEDIATE");
-  try {
-    database.exec(`
-      DROP TRIGGER IF EXISTS notes_au;
-      DROP TRIGGER IF EXISTS notes_ai;
-      DROP TRIGGER IF EXISTS notes_ad;
-      DROP TRIGGER IF EXISTS notes_fts_update;
-      DROP VIEW IF EXISTS notes_fts_source;
-    `);
-    if (!ftsCurrent) database.exec("DROP TABLE IF EXISTS notes_fts");
-    database.exec(SEARCH_VIEW);
-    database.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-      title, markdown, tags,
-      content='notes_fts_source', content_rowid='rowid'
-    )`);
-    for (const sql of Object.values(SEARCH_TRIGGERS)) database.exec(sql);
-    database.exec("INSERT INTO notes_fts(notes_fts) VALUES ('rebuild')");
-    database.exec(
-      `UPDATE link_index_state SET pending = 1, generation = generation + 1, indexed_hash = NULL
-       WHERE source_id IN (SELECT id FROM notes WHERE search_source IS NOT markdown
-         AND (markdown LIKE '%[[%' OR markdown LIKE '%inkleaf%' OR markdown LIKE '%&%'))`,
-    );
-    database.exec("COMMIT");
-  } catch (error) {
-    database.exec("ROLLBACK");
-    throw error;
-  }
+  upgradeIf(
+    database,
+    () => !searchIndexState(database).current,
+    () => {
+      const { ftsCurrent } = searchIndexState(database);
+      database.exec(`
+        DROP TRIGGER IF EXISTS notes_au;
+        DROP TRIGGER IF EXISTS notes_ai;
+        DROP TRIGGER IF EXISTS notes_ad;
+        DROP TRIGGER IF EXISTS notes_fts_update;
+        DROP VIEW IF EXISTS notes_fts_source;
+      `);
+      if (!ftsCurrent) database.exec("DROP TABLE IF EXISTS notes_fts");
+      database.exec(SEARCH_VIEW);
+      database.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+        title, markdown, tags,
+        content='notes_fts_source', content_rowid='rowid'
+      )`);
+      for (const sql of Object.values(SEARCH_TRIGGERS)) database.exec(sql);
+      database.exec("INSERT INTO notes_fts(notes_fts) VALUES ('rebuild')");
+      database.exec(
+        `UPDATE link_index_state SET pending = 1, generation = generation + 1, indexed_hash = NULL
+         WHERE source_id IN (SELECT id FROM notes WHERE search_source IS NOT markdown
+           AND (markdown LIKE '%[[%' OR markdown LIKE '%inkleaf%' OR markdown LIKE '%&%'))`,
+      );
+    },
+  );
 }
 
 // The open connection, without opening one. Connection-scoped state such as

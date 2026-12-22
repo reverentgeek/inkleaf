@@ -1453,3 +1453,17 @@ test("only new notes being imported are listed as sharing a title", async (t) =>
   await dialog.getByLabel("Choice for Two").selectOption("skip");
   await dialog.locator("[data-import-same-title]").waitFor({ state: "detached" });
 });
+
+test("a note going to Trash isn't said to make earlier links work", async (t) => {
+  const page = await openApp(t);
+  const source = await archiveOf(page, [[1, "Source", `To ${link("T", hex(2))}\n`]]);
+  const target = await archiveOf(page, [[2, "Target", "t", true], [3, "Other"]], true);
+  await finishImport(await chooseArchive(page, source), "Imported 1 note.");
+  const dialog = await chooseArchive(page, target);
+  await dialog.getByRole("checkbox", { name: "Import 1 note from Trash" }).check();
+  await dialog.getByRole("button", { name: "Import 2 notes" }).waitFor();
+  assert.equal(await dialog.locator("[data-import-fills]").count(), 0);
+  // It does take the ID, so restoring it makes the link work.
+  await finishImport(dialog, "Imported 2 notes (1 in Trash).");
+  assert.ok(rows().find((r) => r.title === "Source").markdown.includes(rows().find((r) => r.title === "Target").id));
+});

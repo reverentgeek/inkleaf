@@ -49,7 +49,7 @@ Express builds the complete map before rewriting any Markdown:
 
 - An imported note gets a fresh ObjectId. If it's new and an earlier import left a placeholder for its source ID, it takes that placeholder ID instead, so links from the earlier import resolve. The preview reports it as `placeholder`.
 - A reused note maps to the existing local ID.
-- Each other link target gets one placeholder ID shared by every reference to it, so the link stays repairable. No note is inserted for it. If an earlier import already recorded a placeholder for that source ID, and no note has ever taken it, the same placeholder is reused.
+- Each other link target gets one placeholder ID shared by every reference to it, so the link stays repairable. No note is inserted for it. If an earlier import already recorded a placeholder for that source ID, and no note has ever taken it, the same placeholder is reused. This applies even when an earlier import brought in the target and that copy is unchanged: it may not be the version this archive meant, and the note may have been left out on purpose.
 
 A placeholder can be filled once. When any note is inserted under its ID, by an import or a sync pull, the `library_import_retire` trigger sets `retired` on every receipt entry that recorded it. One retired entry is enough to exclude the ID, even if an older build records it again. If that note is later deleted permanently, here or on another device, its ID may still be waiting for removal on Atlas or elsewhere, so importing the note again allocates a fresh ID. Links to the deleted ID stay unresolved, and you can repair them from the Links panel. The preview flags the note that holds them if it's reused.
 
@@ -156,6 +156,8 @@ Parsing links takes memory per block, not per byte. Eight megabytes of prose nee
 `exceedsParseMemory` in `@inkleaf/note-links` estimates this from the text, in well under a second for 8 MiB, and the preview rejects a linked note that would need more than 4 GB. It charges each block about 10% less than the least measured, counts only the table cells that are there, and counts nothing in code, HTML blocks and block quotes. So it is meant to err towards accepting: some notes that need more pass the preview, then fail in the commit, which names them. The tests compare it with real parses for each common shape. A few odd mixtures of blocks can still count slightly high.
 
 The commit parses in a child process with a 4 GB heap (`parseHeapMb`). The limit is explicit because Node's default depends on the machine's memory. It isn't reserved: ordinary notes use a few hundred megabytes at most, and the process ends with the commit. The child parses in a worker thread of its own, so its main thread can exit at once when Express stops, even during a parse. `--max-old-space-size` sets the heap of that thread too, and overrides `resourceLimits`. Cancelling a commit and a normal shutdown also end the child. On a computer with 8 GB, a note near the limit can cause heavy swapping. A child process is used instead of a worker thread because V8 sometimes aborts the whole process, and Express with it, when a worker runs out of memory, even with `resourceLimits`.
+
+The background link index has the same limit. An imported or edited note that would need more than 4 GB, or that runs its parser out of memory, is marked too large to index instead of being tried again. The Links panel says so, the note's earlier links stay, and an edit tries again.
 
 ### Measurements
 
