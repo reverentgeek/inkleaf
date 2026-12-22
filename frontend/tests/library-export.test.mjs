@@ -336,13 +336,13 @@ test("Escape while saving pending edits stops before any snapshot", async (t) =>
   await dialog.waitFor({ state: "detached" });
 });
 
-test("notes too large to import are listed before any snapshot, then exported or cancelled", async (t) => {
+test("notes too large for one JSON request export without a warning", async (t) => {
   reset();
   const small = await api("/notes", "POST", { title: "Small", markdown: "fits\n" });
-  const record = (await api(`/notes/${small._id}`));
+  const record = await api(`/notes/${small._id}`);
   const shape = {
     id: small._id,
-    title: "Wide!",
+    title: "Lines",
     markdown: "",
     tags: [],
     notebookId: "default",
@@ -351,106 +351,52 @@ test("notes too large to import are listed before any snapshot, then exported or
     deletedAt: null,
   };
   const room = IMPORT_REQUEST_LIMIT_BYTES - importRequestBytes(shape);
-  const insert = getSqlite().prepare(
-    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, ?, '[]', 'default', ?, ?)",
-  );
-  const at = Date.parse(record.updatedAt);
-  // Over the limit as text, and under 5 MB of UTF-8 but over once JSON
-  // escapes every line break.
-  const wide = "w".repeat(room + 1);
+  // Under 5 MB of UTF-8, but over once JSON escapes every line break. An
+  // import sends it in chunks, so the export no longer warns.
   const lines = "\n".repeat(Math.ceil(room / 2) + 1);
-  insert.run("a".repeat(24), "Wide!", wide, at, at);
-  insert.run("b".repeat(24), "Lines", lines, at, at);
-  insert.run("c".repeat(24), "Edge!", "e".repeat(room), at, at);
-
+  const at = Date.parse(record.updatedAt);
+  getSqlite()
+    .prepare(
+      "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, 'Lines', ?, '[]', 'default', ?, ?)",
+    )
+    .run("b".repeat(24), lines, at, at);
   const page = await openApp(t);
-  let downloads = 0;
-  let snapshots = 0;
-  page.on("download", () => downloads++);
+  let preflights = 0;
   page.on("request", (r) => {
-    if (r.method() === "POST" && r.url().endsWith("/api/library/exports")) snapshots++;
+    if (r.url().includes("/api/library/preflight")) preflights++;
   });
   await page.getByRole("button", { name: "Export library" }).click();
   const dialog = page.getByRole("dialog", { name: "Export library" });
-
-  // Cancel: no snapshot, no download, the options return.
-  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
-  const list = dialog.getByRole("list", { name: "Notes too large to import" });
-  await list.waitFor();
-  await dialog.getByText("2 notes are too large to import back into Inkleaf").waitFor();
-  await dialog.getByText("Escaping counts toward that limit").waitFor();
-  await dialog.getByText("The archive still includes these notes in full").waitFor();
-  // Each row shows the import request size and how far it's over.
-  const report = await api("/library/preflight?includeTrash=false");
-  const over = (n) => n.requestBytes - IMPORT_REQUEST_LIMIT_BYTES;
-  assert.deepEqual(
-    await list.locator("li > span:last-child").allTextContents(),
-    report.tooLargeToImport.notes.map(
-      (n) => `${(n.requestBytes / 1048576).toFixed(2)} MB as JSON, ${over(n)} ${over(n) === 1 ? "byte" : "bytes"} over`,
-    ),
-  );
-  // Largest import request first. Escaped line breaks make "Lines" larger.
-  assert.deepEqual(await list.locator("li > span:first-child").allTextContents(), [
-    "Lines",
-    "Wide!",
-  ]);
-  // The warning comes from the read-only preflight. No job exists yet.
-  assert.equal(snapshots, 0);
-  assert.equal(activeExportJobs(), 0);
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await dialog.getByRole("button", { name: "Export 4 notes" }).waitFor();
-  assert.equal(downloads, 0);
-  assert.equal(snapshots, 0);
-
-  // Continue: the archive includes every note, oversized ones in full.
-  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
-  await list.waitFor();
-  await page.waitForTimeout(200);
-  assert.equal(downloads, 0, "nothing is saved before the user chooses");
-  assert.equal(snapshots, 0, "no snapshot before the user chooses");
   const entries = await downloadArchive(page, () =>
-    dialog.getByRole("button", { name: "Export anyway" }).click(),
+    dialog.getByRole("button", { name: "Export 2 notes" }).click(),
   );
-  await dialog.getByRole("status").getByText("Exported 4 notes").waitFor();
+  await dialog.getByRole("status").getByText("Exported 2 notes").waitFor();
   const manifest = readManifest(entries);
-  const byTitle = Object.fromEntries(manifest.notes.map((n) => [n.title, n]));
-  assert.equal(byTitle["Wide!"].bytes, wide.length);
-  assert.equal(byTitle["Lines"].bytes, lines.length);
-  assert.ok(lines.length < IMPORT_REQUEST_LIMIT_BYTES);
-  assert.equal(Buffer.from(entries[byTitle["Lines"].path]).toString(), lines);
+  const lined = manifest.notes.find((n) => n.title === "Lines");
+  assert.equal(Buffer.from(entries[lined.path]).toString(), lines);
+  assert.equal(preflights, 0);
+  assert.equal(await dialog.getByText("too large to import").count(), 0);
   assert.equal(activeExportJobs(), 0);
+});
 
-  // Escape during the warning cancels too.
-  await dialog.getByRole("button", { name: "Done" }).click();
+test("notes over the 8 MB note limit are flagged before and after export", async (t) => {
+  reset();
+  await api("/notes", "POST", { title: "Normal", markdown: "fits" });
+  const at = Date.now();
+  getSqlite()
+    .prepare("INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, 'From Atlas', ?, '[]', 'default', ?, ?)")
+    .run("d".repeat(24), "x".repeat(8 * 1024 * 1024 + 1), at, at);
+  const page = await openApp(t);
   await page.getByRole("button", { name: "Export library" }).click();
-  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
-  await list.waitFor();
-  await page.keyboard.press("Escape");
-  await dialog.getByRole("button", { name: "Export 4 notes" }).waitFor();
-  assert.equal(activeExportJobs(), 0);
-  assert.equal(downloads, 1);
-  assert.equal(snapshots, 1);
-
-  // If the oversized set changes after the warning, the export stops.
-  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
-  await list.waitFor();
-  insert.run("d".repeat(24), "Grown", "g".repeat(room + 50), at, at);
-  await dialog.getByRole("button", { name: "Export anyway" }).click();
-  await dialog
-    .getByRole("alert")
-    .getByText("list of notes too large to import is out of date")
-    .waitFor();
-  assert.equal(snapshots, 2);
-  await until(() => activeExportJobs() === 0);
-  assert.equal(downloads, 1);
-
-  // Trying again shows the new set. The sidebar hasn't loaded the note
-  // inserted behind its back, so the button count is unchanged.
-  await dialog.getByRole("button", { name: "Try again" }).click();
-  await dialog.getByRole("button", { name: "Export 4 notes" }).click();
-  await dialog.getByText("3 notes are too large to import back into Inkleaf").waitFor();
-  await page.keyboard.press("Escape");
-  await dialog.getByRole("button", { name: "Export 4 notes" }).waitFor();
+  const dialog = page.getByRole("dialog", { name: "Export library" });
+  await dialog.locator("[data-over-limit]").getByText("This note is larger than the 8 MB note limit").waitFor();
+  await dialog.locator("[data-over-limit]").getByText("From Atlas").waitFor();
+  const entries = await downloadArchive(page, () =>
+    dialog.getByRole("button", { name: "Export 2 notes" }).click(),
+  );
+  await dialog.locator("[data-over-limit]").getByText("1 note in this archive is larger").waitFor();
+  const manifest = readManifest(entries);
+  assert.equal(manifest.notes.find((n) => n.title === "From Atlas").bytes, 8 * 1024 * 1024 + 1);
 });
 
 async function until(check) {

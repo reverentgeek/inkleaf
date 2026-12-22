@@ -157,3 +157,28 @@ export function scanInWorker(
 ): Promise<LinkScanResult> {
   return scanChannel.run(text, timeoutMs);
 }
+
+// A separate queue for library import: every body must be scanned, so no
+// job is superseded, and an import never delays the Links panel.
+const importScanChannel = new WorkerChannel<LinkScanResult>(
+  () =>
+    new Worker(new URL("../workers/scanWorker.ts", import.meta.url), {
+      type: "module",
+    }),
+  async (text) => (await import("./linkScan")).scanLinks(text),
+);
+
+/**
+ * Bound note-link targets of an archived body, in source order with
+ * duplicates removed. Rejects with WorkerTimeout after `timeoutMs`.
+ */
+export async function scanImportTargets(
+  text: string,
+  timeoutMs = 30_000,
+): Promise<string[]> {
+  const { tokens } = await importScanChannel.run(text, timeoutMs);
+  const targets = new Set<string>();
+  for (const token of tokens)
+    if (token.kind === "bound" && token.targetId) targets.add(token.targetId);
+  return [...targets];
+}

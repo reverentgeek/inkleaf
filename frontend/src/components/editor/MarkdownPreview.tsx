@@ -7,12 +7,12 @@ import {
   useRef,
 } from "react";
 import ReactMarkdown, { type Components, type Options } from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
 import { invoke } from "@tauri-apps/api/core";
 import { isInternalNoteUrl } from "@inkleaf/note-links";
 import "highlight.js/styles/github.css";
 import "./markdown-preview.css";
-import { splitMarkdownBlocks } from "../../lib/markdownBlocks";
+import { groupMarkdownBlocks, splitMarkdownBlocks } from "../../lib/markdownBlocks";
+import { rehypeSharedHighlight } from "../../lib/previewHighlight";
 import { NOTE_LINK_ELEMENT, remarkInkleaf } from "../../lib/previewLinks";
 import { targetInfo } from "../../lib/noteLinks";
 import { useAppStore } from "../../stores/appStore";
@@ -188,14 +188,16 @@ function NoteLink({
 const remarkPlugins = [remarkInkleaf] as unknown as NonNullable<
   Options["remarkPlugins"]
 >;
-const rehypePlugins = [rehypeHighlight];
+const rehypePlugins = [rehypeSharedHighlight] as unknown as NonNullable<
+  Options["rehypePlugins"]
+>;
 const components = {
   a: ExternalLink,
   [NOTE_LINK_ELEMENT]: NoteLink,
 } as unknown as Components;
 
-// One parsed chunk. Memoized by its source so typing re-renders only the
-// chunk being edited, and React can yield between chunks.
+// One parsed group of chunks. Memoized by its source so typing re-renders
+// only the group being edited.
 const MarkdownBlock = memo(function MarkdownBlock({
   source,
   chunkKey,
@@ -227,11 +229,12 @@ const MarkdownPreview = memo(function MarkdownPreview({
     // Key by content so inserting a chunk leaves later chunks untouched.
     const seen = new Map<string, number>();
     let offset = 0;
-    return (chunked ? splitMarkdownBlocks(content) : [content]).map((source) => {
+    const sources = chunked ? groupMarkdownBlocks(splitMarkdownBlocks(content)) : [content];
+    return sources.map((source) => {
       const n = seen.get(source) ?? 0;
       seen.set(source, n + 1);
       const block = { key: `${n}:${source}`, source, offset };
-      // Chunks are separated by one line feed.
+      // Groups are separated by one line feed.
       offset += source.length + 1;
       return block;
     });

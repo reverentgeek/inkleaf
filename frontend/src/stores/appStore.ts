@@ -45,6 +45,12 @@ interface AppState {
   ) => void;
   trashNotes: Note[];
   setTrashNotes: (notes: Note[]) => void;
+  /**
+   * Bumped after a library import commits. useNotes refetches notes and
+   * Trash, merging like a sync pull, so drafts stay untouched.
+   */
+  libraryRevision: number;
+  bumpLibraryRevision: () => void;
   activeNoteId: string | null;
   setActiveNoteId: (id: string | null) => void;
 
@@ -221,6 +227,8 @@ export const useAppStore = create<AppState>((set) => ({
     }),
   trashNotes: [],
   setTrashNotes: (trashNotes) => set({ trashNotes }),
+  libraryRevision: 0,
+  bumpLibraryRevision: () => set((s) => ({ libraryRevision: s.libraryRevision + 1 })),
 
   sidebarView: "notes",
   setSidebarView: (sidebarView) => set({ sidebarView }),

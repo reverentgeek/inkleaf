@@ -12,17 +12,13 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  IMPORT_ENVELOPE_RESERVE_BYTES,
-  IMPORT_REQUEST_LIMIT_BYTES,
   LIBRARY_ARCHIVE_LIMITS,
-  importRequestBytes,
   MAX_ISO_TIME,
+  MAX_NOTE_BYTES,
   MIN_ISO_TIME,
   type LibraryExportJob,
   type LibraryExportPage,
-  type LibraryExportPreflight,
   type LibraryExportRecord,
-  type OversizedNote,
 } from "@inkleaf/library-archive";
 import { currentSqlite, getSqlite, parseTags } from "../db/sqlite.js";
 
@@ -167,9 +163,11 @@ export function createExportJob(includeTrash: boolean): LibraryExportJob {
     const stats = db
       .prepare(
         `SELECT COUNT(*) AS total, SUM(deleted) AS trash, SUM(dirty) AS unsynced,
-                SUM(length(CAST(markdown AS BLOB))) AS bytes ${SELECTED}`,
+                SUM(length(CAST(markdown AS BLOB))) AS bytes,
+                SUM(length(CAST(markdown AS BLOB)) > ${MAX_NOTE_BYTES}) AS over ${SELECTED}`,
       )
       .get(trashFlag) as {
+      over: number | null;
       total: number;
       trash: number | null;
       unsynced: number | null;
@@ -184,8 +182,8 @@ export function createExportJob(includeTrash: boolean): LibraryExportJob {
       counts: { active: total - trash, trash, total },
       bodyBytes: Number(stats.bytes ?? 0),
       unsynced: Number(stats.unsynced ?? 0),
+      overNoteLimit: Number(stats.over ?? 0),
       cursor: "0",
-      tooLargeToImport: { count: 0, ids: [], notes: [] },
     };
     if (
       total > exportSettings.maxNotes ||
@@ -222,8 +220,6 @@ export function createExportJob(includeTrash: boolean): LibraryExportJob {
         `“${String(unexportable.title) || "Untitled"}” has a date outside the years 0000–9999, so it can’t be exported. Edit or remove that note, then try again.`,
         { noteId: unexportable.id },
       );
-
-    summary.tooLargeToImport = findOversized(db, trashFlag);
 
     db.exec(`CREATE TEMP TABLE ${table} (
       seq INTEGER PRIMARY KEY,
@@ -279,72 +275,6 @@ export function createExportJob(includeTrash: boolean): LibraryExportJob {
   sweeper ??= setInterval(sweepExportJobs, 30_000);
   sweeper.unref?.();
   return withExpiry(job);
-}
-
-const OVERSIZED_LISTED = 50;
-
-/**
- * Notes too large to import again under the shared `importRequestBytes` rule,
- * found without loading bodies into JavaScript. SQLite's json_quote escapes
- * text exactly as JSON.stringify does, so the quoted body length stands in
- * for the body inside the request, and the rule runs on the other fields.
- * The prefilter only over-selects: it counts tags twice and adds a margin for
- * the fixed fields.
- */
-function findOversized(
-  db: DatabaseSync,
-  trashFlag: number,
-): LibraryExportJob["tooLargeToImport"] {
-  const quoted = (column: string) => `length(CAST(json_quote(${column}) AS BLOB))`;
-  const candidates = db
-    .prepare(
-      // Materialized, so each body is quoted once and only metadata is kept.
-      `WITH sized AS MATERIALIZED (
-         SELECT id, title, tags, notebook_id, created_at, updated_at, deleted, deleted_at,
-           ${quoted("markdown")} AS quoted_body, length(CAST(markdown AS BLOB)) AS body_bytes
-         ${SELECTED})
-       SELECT * FROM sized
-       WHERE quoted_body + ${quoted("title")} + ${quoted("notebook_id")}
-         + 2 * length(CAST(tags AS BLOB)) + 1024 > ?`,
-    )
-    .all(
-      trashFlag,
-      IMPORT_REQUEST_LIMIT_BYTES - IMPORT_ENVELOPE_RESERVE_BYTES,
-    ) as unknown as (Omit<SnapshotRow, "markdown" | "seq"> & {
-    quoted_body: number;
-    body_bytes: number;
-  })[];
-  const oversized: OversizedNote[] = [];
-  for (const row of candidates) {
-    const record = toRecord({ ...row, seq: 0, markdown: "" });
-    // An empty body serializes as "", two bytes.
-    const requestBytes = importRequestBytes(record) - 2 + Number(row.quoted_body);
-    if (requestBytes > IMPORT_REQUEST_LIMIT_BYTES)
-      oversized.push({
-        id: record.id,
-        title: record.title,
-        bodyBytes: Number(row.body_bytes),
-        requestBytes,
-      });
-  }
-  oversized.sort((a, b) => b.requestBytes - a.requestBytes || (a.id < b.id ? -1 : 1));
-  return {
-    count: oversized.length,
-    ids: oversized.map((n) => n.id).sort(),
-    notes: oversized.slice(0, OVERSIZED_LISTED),
-  };
-}
-
-/**
- * The import-size report for the notes an export would select, without
- * creating a job. The dialog shows it before the save dialog. The job repeats
- * the check on its snapshot, and the client stops if the two differ.
- */
-export function exportPreflight(includeTrash: boolean): LibraryExportPreflight {
-  return {
-    includesTrash: includeTrash,
-    tooLargeToImport: findOversized(getSqlite(), includeTrash ? 1 : 0),
-  };
 }
 
 function toRecord(row: SnapshotRow): LibraryExportRecord {

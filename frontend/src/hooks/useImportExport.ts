@@ -12,7 +12,8 @@ import {
 /**
  * Import a `.md` file as a new note, export the active note to a `.md` file,
  * and open the library export dialog. These also fire from the native Tauri
- * File menu (`menu-import`, `menu-export` and `menu-export-library` events). Store reads go through `getState()` so the callbacks
+ * File menu (`menu-import`, `menu-export`, `menu-export-library` and
+ * `menu-import-library` events). Store reads go through `getState()` so the callbacks
  * stay stable for the menu-event listeners.
  */
 export function useImportExport() {
@@ -23,6 +24,9 @@ export function useImportExport() {
     () => setLibraryExportOpen(false),
     [],
   );
+  const [libraryImportOpen, setLibraryImportOpen] = useState(false);
+  const openLibraryImport = useCallback(() => setLibraryImportOpen(true), []);
+  const closeLibraryImport = useCallback(() => setLibraryImportOpen(false), []);
 
   const importFile = useCallback(async () => {
     try {
@@ -74,6 +78,7 @@ export function useImportExport() {
         listen("menu-import", () => importFile()),
         listen("menu-export", () => exportActiveNote()),
         listen("menu-export-library", () => openLibraryExport()),
+        listen("menu-import-library", () => openLibraryImport()),
       ]),
     );
     void subscriptions.catch((err) =>
@@ -85,7 +90,7 @@ export function useImportExport() {
         () => {},
       );
     };
-  }, [importFile, exportActiveNote, openLibraryExport]);
+  }, [importFile, exportActiveNote, openLibraryExport, openLibraryImport]);
 
   return {
     importFile,
@@ -94,5 +99,8 @@ export function useImportExport() {
     libraryExportOpen,
     openLibraryExport,
     closeLibraryExport,
+    libraryImportOpen,
+    openLibraryImport,
+    closeLibraryImport,
   };
 }

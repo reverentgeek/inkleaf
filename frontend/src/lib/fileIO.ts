@@ -80,6 +80,55 @@ export async function chooseLibraryDestination(
   return typeof path === "string" && path ? path : null;
 }
 
+export interface PickedArchive {
+  /** File name only, never the full path. */
+  name: string;
+  bytes: Uint8Array;
+}
+
+/** The chosen file is larger than any archive Inkleaf can import. */
+export class ArchiveTooLarge extends Error {}
+
+/**
+ * Prompt for a library archive and read its bytes. The desktop app uses the
+ * native open dialog, then `stat` and a binary read of the path the dialog
+ * granted; no other path is readable this way. The browser uses a file
+ * input. Resolves to `null`
+ * if the user cancels. Rejects with ArchiveTooLarge above `maxBytes`, before
+ * reading in the browser.
+ */
+export async function pickLibraryArchive(maxBytes: number): Promise<PickedArchive | null> {
+  if (isTauri()) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const { readFile, stat } = await import("@tauri-apps/plugin-fs");
+    const selected = await open({ multiple: false, filters: [ZIP_FILTER] });
+    if (typeof selected !== "string") return null;
+    // Check the size before reading, so a huge file fails at once. Both
+    // calls work only on the path the dialog just granted.
+    if ((await stat(selected)).size > maxBytes) throw new ArchiveTooLarge("too large");
+    const bytes = await readFile(selected);
+    if (bytes.length > maxBytes) throw new ArchiveTooLarge("too large");
+    return { name: selected.split(/[\\/]/).pop() || "library.zip", bytes };
+  }
+
+  return new Promise((resolve, reject) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".zip,application/zip";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return resolve(null);
+      if (file.size > maxBytes) return reject(new ArchiveTooLarge("too large"));
+      file.arrayBuffer().then(
+        (buffer) => resolve({ name: file.name, bytes: new Uint8Array(buffer) }),
+        reject,
+      );
+    };
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
+
 function triggerDownload(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

@@ -12,6 +12,8 @@ Accurate descriptions of code that actually exists:
 
 - [save-note.md](save-note.md): end-to-end walkthrough of editing a note, from keystrokes through to Atlas and async embedding generation
 - [hybrid-search.md](hybrid-search.md): end-to-end walkthrough of a search, from `Cmd+K` through the query embedding to `$rankFusion` over `$search` + `$vectorSearch`
+- [library-export.md](library-export.md): library archive format v1 and how an export snapshots, streams and saves it
+- [library-import.md](library-import.md): how an archive is checked, previewed, uploaded in pieces and committed in one transaction
 - [project-structure.md](project-structure.md): quick tour of how the backend and frontend are laid out
 
 ## Possible future ideas

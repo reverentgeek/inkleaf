@@ -9,7 +9,7 @@ The archive holds current saved note content only. It isn't a full device backup
 - Active notes by default. Notes in Trash are included only when you check **Include notes in Trash**. Notes waiting for permanent deletion are never included.
 - The last version SQLite acknowledged, including local saves that haven't synced. The dialog says when Atlas is offline or changes are waiting to sync.
 - Before the snapshot, the dialog sends pending edits with `flushNote`. If any draft still differs from SQLite, it lists those notes. You can cancel, or export only their saved versions. Drafts are never written into the archive and stay available for **Retry**.
-- Notes too large to import back are still exported. Before the save dialog, the dialog lists them and asks whether to continue. See [Import size](#import-size).
+- Every note exports in full, whatever its size. Notes over the 8 MiB note limit, which only sync can store, are listed before the export and counted afterwards (`overNoteLimit` in the job), because import leaves them out. Notes within the limit but too large for one JSON request don't warn: [Import library](library-import.md) restores them in 1 MiB pieces. See [Import size](#import-size).
 
 ## Format v1
 
@@ -66,7 +66,7 @@ Non-Latin titles keep their characters. The full ID makes each path unique. Vali
 
 ## Import size
 
-Express parses JSON requests with `express.json({ limit: "5mb" })`, which body-parser counts as 5,242,880 bytes of request body. A restore uploads notes as JSON batches, so the limit applies to the escaped note, not the Markdown file. The shared package defines the batch body F will send to `PUT /api/library/imports/:id/batches/:number` as `LibraryImportBatch`, `{ "notes": [LibraryImportNote] }`, where each note is the exported record plus `bytes` and `sha256`. The job ID and batch number travel in the URL. A batch holding one note is the smallest request that can carry that note, so it must fit:
+Express parses JSON requests with `express.json({ limit: "5mb" })`, which body-parser counts as 5,242,880 bytes of request body. A restore uploads small notes as JSON batches, so the limit applies to the escaped note, not the Markdown file. The shared package defines the batch body for `PUT /api/library/imports/:id/batches/:number` as `LibraryImportBatch`, `{ "notes": [LibraryImportNote] }`, where each note is the exported record plus `bytes` and `sha256`. The job ID and batch number travel in the URL. A batch holding one note is the smallest request that can carry that note, so it must fit:
 
 ```text
 importRequestBytes = UTF-8 length of JSON.stringify({ id, title, markdown, tags,
@@ -75,11 +75,11 @@ importRequestBytes = UTF-8 length of JSON.stringify({ id, title, markdown, tags,
 fits when importRequestBytes <= IMPORT_REQUEST_LIMIT_BYTES (5,242,880)
 ```
 
-The reserve is `IMPORT_BATCH_ENVELOPE_BYTES`, 106 bytes, plus a 64-byte margin. The envelope is the `{"notes":[…]}` wrapper (12 bytes), `"bytes"` sized at the 9-digit body limit (18 bytes) and `"sha256"` (76 bytes). A test serializes the largest valid one-note batch and checks it against the rule byte for byte. F must use these constants and not add members to the note or the batch without updating the envelope.
+The reserve is `IMPORT_BATCH_ENVELOPE_BYTES`, 106 bytes, plus a 64-byte margin. The envelope is the `{"notes":[…]}` wrapper (12 bytes), `"bytes"` sized at the 9-digit body limit (18 bytes) and `"sha256"` (76 bytes). A test serializes the largest valid one-note batch and checks it against the rule byte for byte. Don't add members to the note or the batch without updating the envelope.
 
-Inkleaf's own save request carries only `title`, `markdown`, `tags`, `notebookId` and `expectedUpdatedAt`. The one-note batch also carries `id`, `createdAt`, `updatedAt`, `deletedAt`, the digest and the wrapper, which adds 272 bytes regardless of the body. So a note saved within 272 bytes of the limit can still be flagged as too large to import. Escaping counts. Line breaks, tabs, quotes and backslashes take 2 bytes, and other control characters take 6. So the largest importable body is just under 5 MiB of plain text, but only about 2.6 MB of blank lines. In the benchmark library below, each 4.9 MB prose note is over the limit because of its paragraph breaks.
+Escaping counts. Line breaks, tabs, quotes and backslashes take 2 bytes, and other control characters take 6. A note that doesn't fit isn't rejected: the import sends its metadata as JSON and its exact UTF-8 bytes in 1 MiB binary chunks, and Express verifies the reassembled length and SHA-256 before the commit. See [library import](library-import.md#uploads). The two reference notes in `largeNoteFixtures()` exercise both sides of the rule: **Almost full** has 5,119,373 Markdown bytes and a 5,242,848-byte save request that fits, but its one-note import batch doesn't. **Short paragraphs** has 4,899,984 Markdown bytes and a 5,308,438-byte save request.
 
-Express finds these notes without loading bodies, both in the read-only preflight and while creating the snapshot. SQLite's `json_quote` escapes text exactly as `JSON.stringify` does, so the quoted body length replaces the body in the rule. A backend test checks this on NUL, DEL, C1 and other control characters, quotes, backslashes, line separators, emoji and Cyrillic and CJK text, including notes exactly at the limit and one byte over. The scan took 3 ms for 2,000 ordinary notes and 126 ms with forty-nine 4.9 MB notes.
+1.9.0 development briefly warned about these notes before exporting, with a read-only `GET /api/library/preflight`. Chunked import replaced that warning, so the route and the **Export anyway** step are gone. The archive format is unchanged.
 
 ## Export API
 
@@ -87,8 +87,7 @@ Express owns the snapshot. The webview owns the file dialog, destination and ZIP
 
 | Request | Result |
 | --- | --- |
-| `GET /api/library/preflight?includeTrash=true\|false` | `200` with `{ includesTrash, tooLargeToImport: { count, ids, notes: [{ id, title, bodyBytes, requestBytes }] } }`. Read-only: it creates no job and no temporary table. `ids` lists every oversized note, sorted. `notes` lists at most 50, largest request first. `400 INVALID_REQUEST` unless `includeTrash` is exactly `true` or `false`. |
-| `POST /api/library/exports` with `{ "includeTrash": boolean }` | `201` with `{ id, snapshotAt, expiresAt, includesTrash, counts: { active, trash, total }, bodyBytes, unsynced, cursor, tooLargeToImport }`, where `tooLargeToImport` repeats the preflight report for this snapshot. `400 INVALID_REQUEST` without an explicit boolean. `413 EXPORT_TOO_LARGE` with counts and limits when over a limit. `422 EXPORT_INVALID_NOTE` with `noteId` when a note's date can't be exported. With two jobs already open, the oldest job that has never served a page is released to make room. Such a job was most likely abandoned before its first read. `429 EXPORT_BUSY` only when both open jobs are mid-stream. `507 EXPORT_NO_SPACE` when the temporary copy runs out of disk space. |
+| `POST /api/library/exports` with `{ "includeTrash": boolean }` | `201` with `{ id, snapshotAt, expiresAt, includesTrash, counts: { active, trash, total }, bodyBytes, unsynced, overNoteLimit, cursor }`. `400 INVALID_REQUEST` without an explicit boolean. `413 EXPORT_TOO_LARGE` with counts and limits when over a limit. `422 EXPORT_INVALID_NOTE` with `noteId` when a note's date can't be exported. With two jobs already open, the oldest job that has never served a page is released to make room. Such a job was most likely abandoned before its first read. `429 EXPORT_BUSY` only when both open jobs are mid-stream. `507 EXPORT_NO_SPACE` when the temporary copy runs out of disk space. |
 | `GET /api/library/exports/:id?cursor=<cursor>` | `200` with `{ notes: [{ id, title, markdown, tags, notebookId, createdAt, updatedAt, deletedAt }], nextCursor }`. Pages are read once and in order. Repeating only the latest cursor serves the same page again, including the final one, so a lost reply can be retried. Another cursor returns `409 EXPORT_CURSOR`. The final page has `nextCursor: null`. Unknown, expired or released jobs return `404 EXPORT_NOT_FOUND`. |
 | `DELETE /api/library/exports/:id` | Releases the job. `204`, whether or not it still exists. The client sends it after finishing, failing or cancelling, and with `keepalive` on `pagehide`, so closing or reloading the window releases the job too. |
 
@@ -96,7 +95,7 @@ Creating a job reads the totals from `notes` first, then checks the limits and t
 
 ## Writing the file
 
-The dialog first asks the read-only preflight which notes are too large to import. If there are any, it lists each one with its import request size and how far that is over the limit, explains that the limit counts JSON escaping, and waits for **Export anyway** or **Cancel**. Escape cancels too. Then the desktop app shows the save dialog, and only then does the export create its snapshot, so time spent in either dialog can't expire a job. The snapshot repeats the size check. If its oversized notes differ from the list the user accepted, because a note grew, shrank, moved to Trash or was added in between, the export stops before writing anything and asks the user to export again and review the list. `sameOversizedNotes` compares the two reports.
+The desktop app shows the save dialog first, and only then does the export create its snapshot, so time spent in the dialog can't expire a job.
 
 - **Browser** — collects compressed chunks into Blobs and starts a download only after the archive is complete.
 - **Desktop** — asks for a destination before creating the snapshot. Only after the snapshot passes its checks does it create `<name>.<random>.inkleaf-partial` beside the destination and stream into it. It checks that every write stores all bytes, compares the final size with the bytes written, then renames the temporary file over the destination. The destination itself is never opened, truncated or removed. Cancellation or any error removes only the temporary file, so an existing archive stays intact and the destination never holds a partial archive.
@@ -113,7 +112,7 @@ Errors name the cause without the path: cancellation, a location outside the all
 | Total Markdown | 256 MiB, measured as UTF-8 bytes |
 | Filename stem | 100 UTF-8 bytes |
 
-These limits stop an export. The [import size](#import-size) rule only warns.
+These limits stop an export. [Import](library-import.md#limits) applies the same archive limits and an 8 MiB limit per note.
 
 Express checks the limits when it creates the snapshot, before copying anything or serving a page. The webview checks them again while reading pages. Either way, the export fails before anything reaches the destination.
 
@@ -136,7 +135,7 @@ Those runs predate `bytes` and `sha256`. Running the same bundle with and withou
 | 2,000 notes, three runs each | 479–528 ms, median 497 ms | 529–594 ms, median 547 ms | 3.27 MB to 3.37 MB |
 | 2,000 notes and 49 4.9 MB notes, two runs each | 10.8–10.9 s | 11.2–11.4 s | 52.13 MB to 52.23 MB |
 
-The second row includes the import-size question, which the benchmark answered at once. With the final flow, where a preflight asks the question before the snapshot, three more runs of that library took 9.7–10.1 s and the warning appeared 0.9–1.1 s after the click. The preflight reads every body in SQLite once, and the snapshot repeats that scan. Peak heap growth was within run-to-run noise, 25–43 MB and 269–336 MB. Digests add about 100 bytes per manifest entry, and hex compresses poorly. Directly in Node, WebCrypto hashed 5 MB in 2 ms and the JavaScript fallback in 100 ms.
+The second row included an import-size question that 1.9.0 development asked before exporting and has since removed. Peak heap growth was within run-to-run noise, 25–43 MB and 269–336 MB. Digests add about 100 bytes per manifest entry, and hex compresses poorly. Directly in Node, WebCrypto hashed 5 MB in 2 ms and the JavaScript fallback in 100 ms.
 
 Peak heap growth is sampled before garbage collection, so it mostly reflects short-lived page strings and compressor buffers. With collection forced during a 2,000-note run, retained heap stayed near 6 MB. The desktop runner checks native output against Chromium output for the shared fixtures, but doesn't measure WKWebView memory.
 

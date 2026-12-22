@@ -348,6 +348,10 @@ importers:
         version: 8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)
 
   packages/library-archive:
+    dependencies:
+      fflate:
+        specifier: ^0.8.4
+        version: 0.8.4
     devDependencies:
       '@types/node':
         specifier: ^26.6.12

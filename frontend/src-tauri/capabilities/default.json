@@ -9,6 +9,7 @@
       "identifier": "fs:allow-read-text-file",
       "allow": [{ "path": "$HOME/**" }]
     },
+    "fs:allow-read-file",
     {
       "identifier": "fs:allow-write-text-file",
       "allow": [{ "path": "$HOME/**" }]

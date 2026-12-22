@@ -337,6 +337,35 @@ export function sameLinkOccurrences(before: string, after: string): boolean {
   );
 }
 
+// micromark is superlinear in the inline content of one paragraph. Measured
+// on an M-series Mac: a 0.5 MB paragraph dense with brackets or emphasis
+// takes 1.5-3 s, 1 MB about 13 s, so roughly 2 MB would exceed the parse
+// timeout. Plain text without inline syntax parses quickly at any size, but
+// a single paragraph that large is not worth the risk. Bodies with no
+// paragraph over this bound are parsed; the timeout still applies.
+export const MAX_PARAGRAPH_UNITS = 2_000_000;
+
+/** True when one blank-line-separated block exceeds MAX_PARAGRAPH_UNITS. */
+export function exceedsParseBound(markdown: string): boolean {
+  if (markdown.length <= MAX_PARAGRAPH_UNITS) return false;
+  const blankLine = /\n[ \t]*\r?\n/g;
+  let start = 0;
+  for (let match; (match = blankLine.exec(markdown));) {
+    if (match.index - start > MAX_PARAGRAPH_UNITS) return true;
+    start = match.index + match[0].length;
+  }
+  return markdown.length - start > MAX_PARAGRAPH_UNITS;
+}
+
+/**
+ * False only when the document cannot contain a bound link: a binding needs
+ * the literal, lowercase `inkleaf:note/` prefix in its source. Imports use it
+ * to skip parsing bodies whose links need no ID remapping.
+ */
+export function mayContainBoundNoteLinks(markdown: string): boolean {
+  return markdown.includes(NOTE_LINK_PREFIX);
+}
+
 /**
  * False only when the document cannot contain an occurrence: every one needs
  * a literal `[[` or `inkleaf:note/`. Lets indexers skip parsing most notes.

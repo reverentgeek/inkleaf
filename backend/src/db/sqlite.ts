@@ -136,6 +136,33 @@ CREATE TABLE IF NOT EXISTS link_create_receipts (
   created_at     INTEGER NOT NULL
 );
 
+-- Receipts for library imports (1.9.0), written in the same transaction as
+-- the imported notes. They recognize an exact repeat of an earlier import and
+-- answer a retried commit after a lost reply. Metadata only, never note
+-- bodies. Local only; never synced. seq orders commits, so a preview taken
+-- before another import committed is detected as stale.
+CREATE TABLE IF NOT EXISTS library_import_receipts (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  import_id    TEXT NOT NULL UNIQUE,       -- client-generated operation ID
+  request_hash TEXT NOT NULL,              -- sha256 of the canonical job request
+  exported_at  INTEGER NOT NULL,           -- the archive's snapshot time
+  committed_at INTEGER NOT NULL,
+  counts       TEXT NOT NULL               -- JSON counts returned to the client
+);
+-- The ID map of each import: every imported or reused note and every
+-- placeholder allocated for a link target without a destination.
+CREATE TABLE IF NOT EXISTS library_import_entries (
+  import_id    TEXT NOT NULL REFERENCES library_import_receipts(import_id) ON DELETE CASCADE,
+  source_id    TEXT NOT NULL,              -- ID in the archive
+  local_id     TEXT NOT NULL,              -- ID in this library
+  kind         TEXT NOT NULL CHECK(kind IN ('imported','reused','placeholder')),
+  fingerprint  TEXT,                       -- importFingerprint; NULL for placeholders
+  archive_updated_at INTEGER,              -- modification time in the archive (provenance)
+  applied_version INTEGER,                 -- notes.updated_at written or reused
+  PRIMARY KEY (import_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_library_import_entries_source ON library_import_entries(source_id);
+
 -- Enqueue in the writer's own transaction: inserts (create, restore as copy,
 -- import, sync pull) and actual markdown changes (edit, revision restore,
 -- sync pull). Flag-only writes such as trash, restore, purge markers, dirty

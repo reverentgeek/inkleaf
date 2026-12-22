@@ -1,7 +1,17 @@
-import type {
-  LibraryExportJob,
-  LibraryExportPreflight,
-  LibraryExportPage,
+import {
+  JSON_REQUEST_LIMIT_BYTES,
+  NOTE_REQUEST_CONTENT_TYPE,
+  encodeNoteRequest,
+  utf8Encode,
+  type LibraryExportJob,
+  type LibraryExportPage,
+  type LibraryImportJobRequest,
+  type LibraryImportNote,
+  type LibraryImportNoteHeader,
+  type LibraryImportPreviewNote,
+  type LibraryImportPreviewResponse,
+  type LibraryImportReceipt,
+  type LibraryImportStatus,
 } from "@inkleaf/library-archive";
 
 const API_BASE =
@@ -20,6 +30,8 @@ async function response(
     throw Object.assign(new Error(err.error || "Request failed"), {
       status: res.status,
       code: typeof err.code === "string" ? err.code : undefined,
+      // The parsed error body, for details such as missing import chunks.
+      body: err && typeof err === "object" ? err : undefined,
     });
   }
   return res;
@@ -27,6 +39,25 @@ async function response(
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return (await response(path, options)).json();
+}
+
+/**
+ * Body for a note create or save. JSON when it fits the server's 5 MB JSON
+ * limit. Larger notes (up to 8 MB of Markdown) go as one framed request:
+ * a JSON metadata line, then the exact UTF-8 body, so escaping can't push a
+ * note over the limit. Both reach the same validation and SQL.
+ */
+function noteRequest(fields: Record<string, unknown>): RequestInit {
+  const json = JSON.stringify(fields);
+  // Every UTF-16 unit encodes to at most 3 bytes; skip the count when small.
+  if (json.length * 3 <= JSON_REQUEST_LIMIT_BYTES || utf8Encode(json).length <= JSON_REQUEST_LIMIT_BYTES)
+    return { body: json };
+  const { markdown, ...metadata } = fields;
+  const body = encodeNoteRequest(metadata, utf8Encode(String(markdown ?? "")));
+  return {
+    headers: { "Content-Type": NOTE_REQUEST_CONTENT_TYPE },
+    body: body as BodyInit,
+  };
 }
 
 export interface SearchFilters {
@@ -221,12 +252,12 @@ export const api = {
     create: (data: Partial<Note>) =>
       request<Note>("/notes", {
         method: "POST",
-        body: JSON.stringify(data),
+        ...noteRequest({ ...data }),
       }),
     update: (id: string, data: Partial<Note>, expectedUpdatedAt?: string) =>
       request<Note>(`/notes/${id}`, {
         method: "PUT",
-        body: JSON.stringify({ ...data, expectedUpdatedAt }),
+        ...noteRequest({ ...data, expectedUpdatedAt }),
       }),
     delete: (id: string) =>
       request<{ success: boolean }>(`/notes/${id}`, { method: "DELETE" }),
@@ -322,11 +353,6 @@ export const api = {
   // Library archives. The server snapshots saved notes; the webview builds
   // the ZIP and owns the destination.
   library: {
-    preflight: (includeTrash: boolean, signal?: AbortSignal) =>
-      request<LibraryExportPreflight>(
-        `/library/preflight?includeTrash=${includeTrash}`,
-        { signal },
-      ),
     createExport: (includeTrash: boolean, signal?: AbortSignal) =>
       request<LibraryExportJob>("/library/exports", {
         method: "POST",
@@ -350,6 +376,55 @@ export const api = {
      */
     releaseExportOnExit: (id: string) => {
       fetch(`${API_BASE}/library/exports/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        keepalive: true,
+      }).catch(() => {});
+    },
+
+    // Import: preview writes nothing; a job stages uploads until one commit.
+    previewImport: (notes: LibraryImportPreviewNote[], signal?: AbortSignal) =>
+      request<LibraryImportPreviewResponse>("/library/imports/preview", {
+        method: "POST",
+        body: JSON.stringify({ notes }),
+        signal,
+      }),
+    createImport: (job: LibraryImportJobRequest, signal?: AbortSignal) =>
+      request<LibraryImportStatus>("/library/imports", {
+        method: "POST",
+        body: JSON.stringify(job),
+        signal,
+      }),
+    importStatus: (id: string, signal?: AbortSignal) =>
+      request<LibraryImportStatus>(`/library/imports/${id}`, { signal }),
+    uploadBatch: (id: string, number: number, notes: LibraryImportNote[], signal?: AbortSignal) =>
+      request<{ staged: number }>(`/library/imports/${id}/batches/${number}`, {
+        method: "PUT",
+        body: JSON.stringify({ notes }),
+        signal,
+      }),
+    uploadNoteHeader: (id: string, header: LibraryImportNoteHeader, signal?: AbortSignal) =>
+      request<{ ok: true }>(`/library/imports/${id}/notes/${header.id}`, {
+        method: "PUT",
+        body: JSON.stringify(header),
+        signal,
+      }),
+    uploadChunk: (id: string, noteId: string, index: number, data: Uint8Array, signal?: AbortSignal) =>
+      request<{ ok: true }>(`/library/imports/${id}/notes/${noteId}/chunks/${index}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: data as BodyInit,
+        signal,
+      }),
+    commitImport: (id: string, signal?: AbortSignal) =>
+      request<LibraryImportReceipt>(`/library/imports/${id}/commit`, {
+        method: "POST",
+        signal,
+      }),
+    cancelImport: async (id: string) => {
+      await response(`/library/imports/${id}`, { method: "DELETE" });
+    },
+    cancelImportOnExit: (id: string) => {
+      fetch(`${API_BASE}/library/imports/${id}`, {
         method: "DELETE",
         keepalive: true,
       }).catch(() => {});

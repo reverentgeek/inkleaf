@@ -1,15 +1,8 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
-  IMPORT_REQUEST_LIMIT_BYTES,
-  type ImportSizeReport,
+  MAX_NOTE_BYTES,
+  utf8Encode,
   type LibraryExportJob,
 } from "@inkleaf/library-archive";
 import { useAppStore } from "../stores/appStore";
@@ -22,7 +15,6 @@ import {
 } from "../lib/fileIO";
 import {
   LibraryExportError,
-  checkImportSizes,
   exportLibraryArchive,
   type LibraryExportResult,
 } from "../lib/libraryExport";
@@ -36,8 +28,6 @@ type Phase =
   | { name: "options" }
   | { name: "flushing" }
   | { name: "drafts"; drafts: NoteDraft[] }
-  | { name: "checking" }
-  | { name: "oversized"; report: ImportSizeReport }
   | { name: "exporting"; done: number; total: number; job: LibraryExportJob | null }
   | { name: "done"; result: LibraryExportResult; fileName: string }
   | { name: "error"; message: string };
@@ -85,8 +75,6 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
   const [includeTrash, setIncludeTrash] = useState(false);
   const [phase, setPhase] = useState<Phase>({ name: "options" });
   const controller = useRef<AbortController | null>(null);
-  // Settles the oversized-note question: true continues, false cancels.
-  const decide = useRef<((proceed: boolean) => void) | null>(null);
   const firstButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const trashId = useId();
@@ -134,26 +122,8 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
       const cancelled = () =>
         new LibraryExportError("cancelled", "Export cancelled.");
       try {
-        // A read-only size check comes before the save dialog. The snapshot
-        // is created only after a destination is chosen, so time spent in
-        // either dialog can't expire it.
-        setPhase({ name: "checking" });
-        const accepted = await checkImportSizes(includeTrash, abort.signal);
-        if (stopped(abort)) throw cancelled();
-        if (accepted.count > 0) {
-          const proceed = await new Promise<boolean>((resolve) => {
-            const settle = (value: boolean) => {
-              abort.signal.removeEventListener("abort", onAbort);
-              decide.current = null;
-              resolve(value);
-            };
-            const onAbort = () => settle(false);
-            abort.signal.addEventListener("abort", onAbort);
-            decide.current = settle;
-            setPhase({ name: "oversized", report: accepted });
-          });
-          if (!proceed || stopped(abort)) throw cancelled();
-        }
+        // The snapshot is created only after a destination is chosen, so
+        // time spent in the save dialog can't expire it.
         const chosen = isTauri()
           ? await chooseLibraryDestination(fileName)
           : null;
@@ -161,7 +131,6 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
         setPhase({ name: "exporting", done: 0, total: 0, job: null });
         const result = await exportLibraryArchive({
           includeTrash,
-          acceptedTooLarge: accepted,
           // Opened only after the snapshot passes its checks.
           openSink: async () =>
             chosen
@@ -227,14 +196,21 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
     } else await runExport(abort);
   }, [runExport]);
 
-  const busy =
-    phase.name === "flushing" ||
-    phase.name === "checking" ||
-    phase.name === "exporting" ||
-    phase.name === "oversized";
+  const busy = phase.name === "flushing" || phase.name === "exporting";
   const total = includeTrash
     ? notes.length + trashNotes.length
     : notes.length;
+  // Saved notes over the note limit, such as ones pulled from Atlas, export
+  // in full but can't be imported again.
+  const overLimit = useMemo(
+    () =>
+      (includeTrash ? [...notes, ...trashNotes] : notes).filter(
+        (n) =>
+          n.markdown.length * 3 > MAX_NOTE_BYTES &&
+          utf8Encode(n.markdown).length > MAX_NOTE_BYTES,
+      ),
+    [notes, trashNotes, includeTrash],
+  );
   const button =
     "px-4 py-2 rounded-lg text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ink-accent";
   const secondary = `${button} text-ink-text-tertiary hover:bg-ink-bg-secondary`;
@@ -295,6 +271,23 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
             </p>
             {syncNote && (
               <p className="mt-2 text-xs text-ink-text-muted">{syncNote}</p>
+            )}
+            {overLimit.length > 0 && (
+              <div data-over-limit className="mt-2 text-xs text-ink-text-muted">
+                <p>
+                  {overLimit.length === 1
+                    ? "This note is"
+                    : `${overLimit.length.toLocaleString()} notes are`}{" "}
+                  larger than the {MAX_NOTE_BYTES / 1024 / 1024} MB note limit. The archive
+                  includes {overLimit.length === 1 ? "it" : "them"} in full, but Import
+                  library will leave {overLimit.length === 1 ? "it" : "them"} out.
+                </p>
+                <ul className="mt-1 list-disc pl-5">
+                  {overLimit.slice(0, 20).map((n) => (
+                    <li key={n._id}>{n.title || "Untitled"}</li>
+                  ))}
+                </ul>
+              </div>
             )}
             <div className="mt-5 flex justify-end gap-3">
               <button onClick={close} className={secondary}>
@@ -359,21 +352,6 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
           </>
         )}
 
-        {phase.name === "checking" && (
-          <p role="status" className="mt-3 text-sm text-ink-text-muted">
-            Checking note sizes…
-          </p>
-        )}
-
-        {phase.name === "oversized" && (
-          <OversizedWarning
-            report={phase.report}
-            firstButton={firstButton}
-            buttonClass={{ primary, secondary }}
-            onChoose={(proceed) => decide.current?.(proceed)}
-          />
-        )}
-
         {phase.name === "exporting" && (
           <>
             <p role="status" className="mt-3 text-sm text-ink-text-muted">
@@ -408,6 +386,13 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
                 : ""}{" "}
               to {phase.fileName} · {formatBytes(phase.result.archiveBytes)}
             </p>
+            {phase.result.job.overNoteLimit > 0 && (
+              <p data-over-limit className="mt-2 text-xs text-ink-text-muted">
+                {plural(phase.result.job.overNoteLimit, "note")} in this archive{" "}
+                {phase.result.job.overNoteLimit === 1 ? "is" : "are"} larger than the{" "}
+                {MAX_NOTE_BYTES / 1024 / 1024} MB note limit and can’t be imported again.
+              </p>
+            )}
             {phase.result.job.unsynced > 0 && (
               <p className="mt-2 text-xs text-ink-text-muted">
                 {plural(phase.result.job.unsynced, "note")} in this archive{" "}
@@ -444,76 +429,5 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
         )}
       </div>
     </div>
-  );
-}
-
-function OversizedWarning({
-  report,
-  firstButton,
-  buttonClass,
-  onChoose,
-}: {
-  report: ImportSizeReport;
-  firstButton: RefObject<HTMLButtonElement | null>;
-  buttonClass: { primary: string; secondary: string };
-  onChoose: (proceed: boolean) => void;
-}) {
-  const { count, notes } = report;
-  const limit = `${IMPORT_REQUEST_LIMIT_BYTES / 1024 / 1024} MB`;
-  const listId = useId();
-  return (
-    <>
-      <p className="mt-2 text-sm text-ink-text-muted">
-        {count === 1
-          ? "This note is too large to import back into Inkleaf."
-          : `${count.toLocaleString()} notes are too large to import back into Inkleaf.`}{" "}
-        An import sends each note with its title, tags and dates as JSON, up
-        to {limit}. Escaping counts toward that limit, so each line break, tab
-        or quote takes 2 bytes. The archive still includes{" "}
-        {count === 1 ? "this note" : "these notes"} in full, so you can open{" "}
-        {count === 1 ? "it" : "them"} in another app or split{" "}
-        {count === 1 ? "it" : "them"} before importing.
-      </p>
-      <ul
-        id={listId}
-        aria-label="Notes too large to import"
-        data-too-large
-        className="mt-3 max-h-40 overflow-y-auto space-y-1 text-sm"
-      >
-        {notes.map((n) => (
-          <li
-            key={n.id}
-            className="flex justify-between gap-3 text-ink-text-secondary"
-          >
-            <span className="truncate">{n.title || "Untitled"}</span>
-            <span className="shrink-0 text-ink-text-muted">
-              {(n.requestBytes / 1024 / 1024).toFixed(2)} MB as JSON,{" "}
-              {formatBytes(n.requestBytes - IMPORT_REQUEST_LIMIT_BYTES)} over
-            </span>
-          </li>
-        ))}
-      </ul>
-      {count > notes.length && (
-        <p className="mt-1 text-xs text-ink-text-muted">
-          And {plural(count - notes.length, "more note")}.
-        </p>
-      )}
-      <div className="mt-5 flex justify-end gap-3">
-        <button
-          ref={firstButton}
-          onClick={() => onChoose(false)}
-          className={buttonClass.secondary}
-        >
-          Cancel
-        </button>
-        <button
-          onClick={() => onChoose(true)}
-          aria-describedby={listId}
-          className={buttonClass.primary}
-        >
-          Export anyway
-        </button>
-      </div>
-    </>
   );
 }

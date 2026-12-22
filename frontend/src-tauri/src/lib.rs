@@ -58,6 +58,10 @@ pub fn run() {
                 .id("export_library")
                 .build(app)?;
 
+            let import_library = MenuItemBuilder::new("Import Library…")
+                .id("import_library")
+                .build(app)?;
+
             let app_submenu = SubmenuBuilder::new(app, "Inkleaf")
                 .about(Some(AboutMetadata {
                     ..Default::default()
@@ -77,6 +81,7 @@ pub fn run() {
                 .item(&export_note)
                 .separator()
                 .item(&export_library)
+                .item(&import_library)
                 .build()?;
 
             let edit_submenu = SubmenuBuilder::new(app, "Edit")
@@ -118,6 +123,8 @@ pub fn run() {
                     let _ = app.emit("menu-export", ());
                 } else if event.id() == export_library.id() {
                     let _ = app.emit("menu-export-library", ());
+                } else if event.id() == import_library.id() {
+                    let _ = app.emit("menu-import-library", ());
                 }
             });
 

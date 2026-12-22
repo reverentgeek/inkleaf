@@ -1,6 +1,12 @@
-import { Router, Request, Response } from "express";
+import express, { Router, Request, Response, NextFunction } from "express";
 import type { Router as IRouter } from "express";
 import { z } from "zod";
+import {
+  MAX_NOTE_BYTES,
+  MAX_NOTE_METADATA_BYTES,
+  NOTE_REQUEST_CONTENT_TYPE,
+  decodeNoteRequest,
+} from "@inkleaf/library-archive";
 import * as notesService from "../services/notes.service.js";
 import { parseTags } from "../db/sqlite.js";
 import * as revisionsService from "../services/revisions.service.js";
@@ -27,6 +33,45 @@ const fields = z.object({
 const updateFields = fields.extend({
   expectedUpdatedAt: z.iso.datetime().optional(),
 });
+
+// A save or create whose JSON would exceed the 5 MB JSON limit arrives as
+// one line of JSON metadata, a line feed and the exact UTF-8 body
+// (NOTE_REQUEST_CONTENT_TYPE). Only these two routes accept it, with their
+// own limit: a note of up to MAX_NOTE_BYTES plus its metadata. The result
+// goes through exactly the same validation and service call as JSON.
+const rawNote = express.raw({
+  type: NOTE_REQUEST_CONTENT_TYPE,
+  limit: MAX_NOTE_BYTES + MAX_NOTE_METADATA_BYTES + 1,
+});
+function noteBody(req: Request, res: Response, next: NextFunction) {
+  rawNote(req, res, (error?: unknown) => {
+    if (error) return next(error);
+    if (!req.is(NOTE_REQUEST_CONTENT_TYPE)) return next();
+    if (!Buffer.isBuffer(req.body)) {
+      res.status(400).json({ error: "Invalid note request" });
+      return;
+    }
+    const decoded = decodeNoteRequest(req.body);
+    if (!decoded.ok) {
+      res
+        .status(decoded.error === "note too large" ? 413 : 400)
+        .json({
+          error:
+            decoded.error === "note too large"
+              ? "Note exceeds the 8 MB limit"
+              : "Invalid note request",
+          code: decoded.error === "note too large" ? "TOO_LARGE" : "INVALID_REQUEST",
+        });
+      return;
+    }
+    if ("markdown" in decoded.metadata) {
+      res.status(400).json({ error: "Invalid note request" });
+      return;
+    }
+    req.body = { ...decoded.metadata, markdown: decoded.markdown };
+    next();
+  });
+}
 
 router.get("/", async (req: Request, res: Response) => {
   const { notebookId } = req.query;
@@ -208,7 +253,7 @@ router.post(
   },
 );
 
-router.post("/", async (req: Request, res: Response) => {
+router.post("/", noteBody, async (req: Request, res: Response) => {
   const input = fields.safeParse(req.body);
   if (!input.success) {
     res.status(400).json({ error: "Invalid note fields" });
@@ -229,7 +274,7 @@ router.post("/", async (req: Request, res: Response) => {
   res.status(201).json(note);
 });
 
-router.put("/:id", async (req: Request, res: Response) => {
+router.put("/:id", noteBody, async (req: Request, res: Response) => {
   const input = updateFields.safeParse(req.body);
   if (!input.success) {
     res.status(400).json({ error: "Invalid note update" });

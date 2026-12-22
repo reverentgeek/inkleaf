@@ -5,7 +5,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
-import { splitMarkdownBlocks } from "../src/lib/markdownBlocks.js";
+import {
+  GROUP_MAX,
+  GROUP_MIN,
+  groupMarkdownBlocks,
+  splitMarkdownBlocks,
+} from "../src/lib/markdownBlocks.js";
+import { rehypeSharedHighlight } from "../src/lib/previewHighlight.js";
 
 // Same plugins as MarkdownPreview. React separates top-level blocks with a
 // newline, so joining chunk renders with one must reproduce the whole.
@@ -179,6 +185,12 @@ test("note links render identically chunked and whole", () => {
       whole,
       `random ${i}: ${JSON.stringify(markdown)} split as ${JSON.stringify(blocks)}`,
     );
+    const min = 1 + (next() % 30);
+    assert.equal(
+      groupMarkdownBlocks(blocks, min, min * 2).map(renderLinks).join("\n"),
+      whole,
+      `random ${i} grouped: ${JSON.stringify(markdown)}`,
+    );
     if (blocks.length > 1) split++;
     if (whole.includes("<note-link")) links++;
     // Nothing inside double brackets becomes an external link.
@@ -207,3 +219,76 @@ test("the preview's remark tree scans exactly like scanNoteLinks", () => {
     );
   }
 });
+
+// The preview renders groups of adjacent chunks with one shared
+// highlighter. Grouped, chunked and whole renders must all agree.
+const renderShared = (markdown) =>
+  renderToStaticMarkup(
+    createElement(
+      ReactMarkdown,
+      { remarkPlugins: [remarkGfm], rehypePlugins: [rehypeSharedHighlight] },
+      markdown,
+    ),
+  );
+
+function assertGrouped(markdown, label, min, max) {
+  const blocks = splitMarkdownBlocks(markdown);
+  const groups = groupMarkdownBlocks(blocks, min, max);
+  assert.equal(groups.join("\n"), markdown, `${label}: groups lose bytes`);
+  const whole = render(markdown);
+  assert.equal(renderShared(markdown), whole, `${label}: shared highlighter differs`);
+  assert.equal(groups.map(renderShared).join("\n"), whole, `${label}: grouped differs`);
+  assert.equal(blocks.map(render).join("\n"), whole, `${label}: chunked differs`);
+  return groups;
+}
+
+test("grouped renders match chunked and whole renders", () => {
+  for (const [name, markdown] of Object.entries(counterexamples))
+    for (const [min, max] of [[1, 1], [10, 40], [GROUP_MIN, GROUP_MAX]])
+      assertGrouped(markdown, `${name} ${min}/${max}`, min, max);
+  const fragments = [
+    "# Heading", "Paragraph *text*", "- item", "  indented", "    code",
+    "1. first", "> quote", "```", "```js", "```python", "```nohighlight",
+    "```unknownlang", "const x = 1;", "def f(): pass", "~~~", "| a | b |",
+    "| - | - |", "| 1 | 2 |", "---", "- [ ] task", "Setext", "===", "\t",
+    ...Array(12).fill(""),
+  ];
+  let seed = 13;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  let grouped = 0;
+  for (let i = 0; i < 1500; i++) {
+    const lines = [];
+    for (let n = 3 + (next() % 20); n > 0; n--)
+      lines.push(fragments[next() % fragments.length]);
+    const min = 1 + (next() % 40);
+    const groups = assertGrouped(lines.join("\n"), "random " + i, min, min * 2);
+    if (groups.length > 1) grouped++;
+  }
+  assert.ok(grouped > 300, `only ${grouped} of 1500 notes were grouped`);
+});
+
+test("groups stay near their size bounds and survive edits", () => {
+  const paragraphs = [];
+  for (let i = 0; i < 4000; i++)
+    paragraphs.push(`Paragraph ${i} about the orchard, ${"row ".repeat(i % 30)}end.`);
+  const note = paragraphs.join("\n\n");
+  const groups = assertGroupedLarge(note);
+  // Every group but the last holds at least GROUP_MIN and at most about
+  // GROUP_MAX characters, plus the chunk that crossed it.
+  for (const g of groups.slice(0, -1)) {
+    assert.ok(g.length + 1 >= GROUP_MIN, `group of ${g.length}`);
+    assert.ok(g.length < GROUP_MAX + 400, `group of ${g.length}`);
+  }
+  // An edit in the middle changes only the groups around it.
+  const edited = note.replace("Paragraph 2000 about", "Paragraph 2000 now longer, about");
+  const after = new Set(groupMarkdownBlocks(splitMarkdownBlocks(edited)));
+  const changed = groups.filter((g) => !after.has(g)).length;
+  assert.ok(groups.length > 20 && changed <= 3, `${changed} of ${groups.length} groups changed`);
+});
+
+function assertGroupedLarge(markdown) {
+  const groups = groupMarkdownBlocks(splitMarkdownBlocks(markdown));
+  assert.equal(groups.join("\n"), markdown);
+  assert.equal(groups.map(renderShared).join("\n"), render(markdown));
+  return groups;
+}

@@ -128,8 +128,9 @@ export const IMPORT_ENVELOPE_RESERVE_BYTES =
 /**
  * Bytes a note needs in an import request: its UTF-8 `JSON.stringify` length
  * plus the envelope reserve. JSON escaping counts, so line breaks, quotes and
- * backslashes take two bytes and other control characters six. The export
- * warning and the importer share this rule.
+ * backslashes take two bytes and other control characters six. The importer
+ * sends a note in a JSON batch only when it fits; larger bodies go in
+ * `IMPORT_CHUNK_BYTES` binary chunks.
  */
 export function importRequestBytes(note: LibraryExportRecord): number {
   const record: LibraryExportRecord = {
@@ -145,49 +146,9 @@ export function importRequestBytes(note: LibraryExportRecord): number {
   return utf8ByteLength(JSON.stringify(record)) + IMPORT_ENVELOPE_RESERVE_BYTES;
 }
 
-/** Whether a note fits in one import request under the Express limit. */
+/** Whether a note fits in one JSON import batch under the Express limit. */
 export function fitsImportRequest(note: LibraryExportRecord): boolean {
   return importRequestBytes(note) <= IMPORT_REQUEST_LIMIT_BYTES;
-}
-
-/** A note in an export snapshot too large to import again. */
-export interface OversizedNote {
-  id: string;
-  title: string;
-  /** UTF-8 length of the body. */
-  bodyBytes: number;
-  /** `importRequestBytes` for the note. */
-  requestBytes: number;
-}
-
-/**
- * Notes that exceed `IMPORT_REQUEST_LIMIT_BYTES` under `importRequestBytes`.
- * They're still exported.
- */
-export interface ImportSizeReport {
-  count: number;
-  /** Every oversized note ID, sorted, to compare a preflight with a job. */
-  ids: string[];
-  /** At most 50 notes for display, largest request first. */
-  notes: OversizedNote[];
-}
-
-/** `GET /api/library/preflight?includeTrash=` response. Read-only. */
-export interface LibraryExportPreflight {
-  includesTrash: boolean;
-  tooLargeToImport: ImportSizeReport;
-}
-
-/** Whether two reports name the same oversized notes. */
-export function sameOversizedNotes(
-  a: ImportSizeReport,
-  b: ImportSizeReport,
-): boolean {
-  return (
-    a.count === b.count &&
-    a.ids.length === b.ids.length &&
-    a.ids.every((id, i) => id === b.ids[i])
-  );
 }
 
 /** `POST /api/library/exports` response. */
@@ -201,10 +162,13 @@ export interface LibraryExportJob {
   bodyBytes: number;
   /** Notes in the snapshot with local changes that Atlas hasn't acknowledged. */
   unsynced: number;
+  /**
+   * Notes larger than the 8 MiB note limit, for example ones pulled from
+   * Atlas. They export in full but can't be imported again.
+   */
+  overNoteLimit: number;
   /** Pass to the first `GET /api/library/exports/:id?cursor=`. */
   cursor: string;
-  /** The same report as the preflight, for this snapshot. */
-  tooLargeToImport: ImportSizeReport;
 }
 
 /** `GET /api/library/exports/:id?cursor=` response. */
@@ -717,3 +681,5 @@ export async function verifyNoteBody(
     return issue(at, "doesn’t match the manifest’s SHA-256");
   return null;
 }
+
+export * from "./import.js";

@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
-import { Search, PanelLeftClose, PanelLeft, Sun, Moon, HelpCircle, FileInput, FileOutput, Archive } from "lucide-react";
+import { Search, PanelLeftClose, PanelLeft, Sun, Moon, HelpCircle, FileInput, FileOutput, Archive, ArchiveRestore } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import KeyboardShortcutsDialog from "../KeyboardShortcutsDialog";
 import LibraryExportDialog from "../LibraryExportDialog";
+import LibraryImportDialog from "../LibraryImportDialog";
 import SyncStatusIndicator from "../SyncStatusIndicator";
 import { useAppStore } from "../../stores/appStore";
 import { useImportExport } from "../../hooks/useImportExport";
@@ -30,6 +31,9 @@ export default function Header({
     libraryExportOpen,
     openLibraryExport,
     closeLibraryExport,
+    libraryImportOpen,
+    openLibraryImport,
+    closeLibraryImport,
   } = useImportExport();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -97,6 +101,14 @@ export default function Header({
         >
           <Archive size={16} />
         </button>
+        <button
+          onClick={openLibraryImport}
+          className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors"
+          title="Import library from ZIP"
+          aria-label="Import library"
+        >
+          <ArchiveRestore size={16} />
+        </button>
         <div className="w-px h-4 bg-ink-border-strong mx-0.5" />
         <button
           onClick={toggleTheme}
@@ -126,6 +138,7 @@ export default function Header({
     </header>
     <KeyboardShortcutsDialog open={shortcutsOpen} onClose={closeShortcuts} />
     <LibraryExportDialog open={libraryExportOpen} onClose={closeLibraryExport} />
+    <LibraryImportDialog open={libraryImportOpen} onClose={closeLibraryImport} />
     </>
   );
 }

@@ -329,10 +329,13 @@ export default function Layout() {
       : undefined,
   );
 
+  // Edits apply to the note the input was rendered for, never to whichever
+  // note is active when the event arrives.
   const handleTitleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (!activeNoteId) return;
-      updateNote(activeNoteId, { title: e.target.value });
+      const id = e.currentTarget.dataset.noteId;
+      if (!id || id !== activeNoteId) return;
+      updateNote(id, { title: e.target.value });
     },
     [activeNoteId, updateNote],
   );
@@ -595,10 +598,15 @@ export default function Layout() {
             <div className="flex-1 flex flex-col min-w-0">
               {/* Title input */}
               <div className="flex items-center gap-2 px-6 pt-4 pb-2">
+                {/* One element per note: input that arrives after a switch,
+                    such as a late autocorrect or IME commit, stays with the
+                    note it was typed into instead of editing the next one. */}
                 <input
+                  key={currentNote._id}
                   ref={titleInputRef}
                   value={currentNote.title}
                   onChange={handleTitleChange}
+                  data-note-id={currentNote._id}
                   placeholder="Note title"
                   className="min-w-0 flex-1 bg-transparent text-2xl font-bold text-ink-text-primary outline-none placeholder:text-ink-text-placeholder"
                 />
@@ -715,7 +723,7 @@ export default function Layout() {
                         saving: "Saving…",
                         conflict: "Note changed elsewhere",
                         error: draft.tooLarge
-                          ? "Too large to save (5 MB limit)"
+                          ? "Too large to save (8 MB limit)"
                           : "Save failed",
                         recovered: "Recovered draft",
                       }[draft.state]}

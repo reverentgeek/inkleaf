@@ -35,6 +35,7 @@ export function useNotes() {
       ? null
       : s.syncStatus?.revision,
   );
+  const libraryRevision = useAppStore((s) => s.libraryRevision);
   const requestNumber = useRef(0);
   const trashRequestNumber = useRef(0);
 
@@ -86,7 +87,7 @@ export function useNotes() {
     if (syncRevision === null) return;
     fetchNotes();
     fetchTrash();
-  }, [fetchNotes, fetchTrash, syncRevision]);
+  }, [fetchNotes, fetchTrash, syncRevision, libraryRevision]);
 
   const filteredNotes = useMemo(() => {
     if (!activeTag) return notes;

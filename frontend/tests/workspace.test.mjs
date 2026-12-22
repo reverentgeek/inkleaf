@@ -894,6 +894,14 @@ function reference(markdown) {
 test("chunked preview matches a whole-document render", async (t) => {
   const withRefs = tricky + "\n\nSee [the ref][r] and a note[^1].\n\n[r]: https://example.com/r\n\n[^1]: Footnote.";
   const other = await notes("", "POST", { title: "Chunk refs", markdown: withRefs });
+  // A note large enough to render as several groups of chunks.
+  const section = (i) =>
+    `## Part ${i}\n\nText with **bold**, \`code\` and a [link](https://example.com/${i}).\n\n` +
+    `- one\n\n  more\n- two\n\n\`\`\`js\nconst v${i} = ${i};\n\nconst w = v${i} * 2;\n\`\`\`\n\n` +
+    `| a | b |\n| - | - |\n| ${i} | x |\n\n> quote ${i}\n\n    indented ${i}\n\nSetext ${i}\n---`;
+  const large = Array.from({ length: 300 }, (_, i) => section(i)).join("\n\n");
+  assert.ok(large.length > 60_000);
+  await notes("", "POST", { title: "Chunk groups", markdown: large });
   const { page } = await openNote(t, "Chunk fidelity", { markdown: tricky });
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   // Compare DOM trees rather than strings: serialization differs between
@@ -932,6 +940,10 @@ test("chunked preview matches a whole-document render", async (t) => {
   await page.locator("[data-note-row]").filter({ hasText: "Chunk refs" }).first().click();
   await page.locator("[data-pane=preview]").getByText("Footnote.").waitFor();
   assert.equal(await mismatch(other.markdown), null);
+
+  await page.locator("[data-note-row]").filter({ hasText: "Chunk groups" }).first().click();
+  await page.locator("[data-pane=preview]").getByText("quote 299").waitFor();
+  assert.equal(await mismatch(large), null);
 });
 
 // Informational only: record keystroke-to-frame latency on a large note in
@@ -981,4 +993,108 @@ test("typing latency on a large note (informational)", async (t) => {
   await page.locator("[data-pane=preview]").getByText("Section 0").waitFor();
   await measure("split");
   await page.getByText("Saved locally", { exact: true }).waitFor();
+});
+
+// Text input that arrives after a note switch, such as a late autocorrect
+// or IME commit on the title the user was typing in, must never edit the
+// note switched to.
+test("title input from before a note switch never lands on the next note", async (t) => {
+  await notes("", "POST", { title: "Switch target", markdown: "Other body" });
+  const { page } = await openNote(t, "Title race");
+  const title = page.locator('[placeholder="Note title"]');
+  await title.waitFor();
+  const rowFor = (name) => page.locator("[data-note-row]").filter({ hasText: name }).first();
+  await rowFor("Switch target").waitFor();
+  // Type and switch in the same task, keeping focus on the title as a
+  // keyboard shortcut or programmatic switch would, then deliver one more
+  // edit to the element that had focus.
+  await page.evaluate(() => {
+    const input = document.querySelector('[placeholder="Note title"]');
+    input.focus();
+    input.select();
+    document.execCommand("insertText", false, "Before switch");
+    window.__oldTitle = input;
+    [...document.querySelectorAll("[data-note-row]")]
+      .find((el) => el.textContent.includes("Switch target"))
+      .click();
+  });
+  await page.waitForFunction(
+    () => document.querySelector('[placeholder="Note title"]').value === "Switch target",
+  );
+  await page.evaluate(() => {
+    const input = window.__oldTitle;
+    input.setRangeText("s", input.value.length, input.value.length, "end");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText" }));
+  });
+  await page.waitForTimeout(800);
+  assert.equal(await title.inputValue(), "Switch target");
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  const all = await notes();
+  assert.ok(all.some((n) => n.title === "Before switch"));
+  assert.equal(all.find((n) => n.markdown === "Other body").title, "Switch target");
+});
+
+// The same for the Markdown editor and the tag input: each note gets its
+// own editor view and tag input, so late input to the old ones goes nowhere.
+test("editor and tag input from before a note switch never land on the next note", async (t) => {
+  await notes("", "POST", { title: "Late target", markdown: "Target body", tags: ["kept"] });
+  const { page } = await openNote(t, "Late source");
+  await page.locator("[data-note-row]").filter({ hasText: "Late target" }).first().waitFor();
+  const editor = page.locator(".cm-content");
+  await editor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" typed");
+  await page.locator('input[placeholder="Add tags..."]').fill("pending");
+  // Keep focus in the editor while switching in the same task, as a
+  // keyboard or programmatic switch would.
+  await page.evaluate(() => {
+    const content = document.querySelector(".cm-content");
+    content.focus();
+    window.__old = {
+      content,
+      view: content.cmTile?.root?.view,
+      tags: document.querySelector('input[placeholder="Add tags..."]'),
+    };
+    [...document.querySelectorAll("[data-note-row]")]
+      .find((el) => el.textContent.includes("Late target"))
+      .click();
+  });
+  await page.waitForFunction(
+    () => document.querySelector('[placeholder="Note title"]').value === "Late target",
+  );
+  await page.waitForFunction(() =>
+    document.querySelector(".cm-content")?.textContent.includes("Target body"),
+  );
+  await page.evaluate(() => {
+    const { content, view, tags } = window.__old;
+    // A late replacement in the old editor's DOM, as autocorrect or an IME
+    // commit would deliver it, and through the old view itself.
+    const line = content.querySelector(".cm-line");
+    line?.firstChild && (line.firstChild.textContent += "s");
+    content.dispatchEvent(
+      new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertReplacementText", data: "s" }),
+    );
+    content.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: "s" }));
+    try {
+      view?.dispatch({ changes: { from: view.state.doc.length, insert: " late" } });
+    } catch {
+      // A destroyed view may refuse the change, which is also fine.
+    }
+    // A late value change, commit and blur in the old tag input.
+    tags.setRangeText("late", 0, tags.value.length, "end");
+    tags.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText" }));
+    tags.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    tags.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  });
+  await page.waitForTimeout(800);
+  const view = () =>
+    page.evaluate(() => document.querySelector(".cm-content").cmTile.root.view.state.doc.toString());
+  assert.equal(await view(), "Target body");
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  const all = await notes();
+  const target = all.find((n) => n.title === "Late target");
+  assert.equal(target.markdown, "Target body");
+  assert.deepEqual(target.tags, ["kept"]);
+  const source = all.find((n) => n.title === "Late source");
+  assert.ok(source.markdown.startsWith("Initial body typed"), source.markdown);
 });

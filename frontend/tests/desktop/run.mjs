@@ -4,14 +4,17 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { build, preview } from "vite";
 import { unzipSync } from "fflate";
 import { chromium } from "playwright";
 import { MANIFEST_PATH, validateLibraryManifest } from "@inkleaf/library-archive";
-import { libraryRoundTripFixtures } from "@inkleaf/library-archive/fixtures";
+import {
+  largeNoteFixtures,
+  libraryRoundTripFixtures,
+} from "@inkleaf/library-archive/fixtures";
 
 if (process.platform !== "darwin") throw new Error("Run this test on macOS");
 const root = await mkdtemp(join(homedir(), "inkleaf-test-"));
@@ -44,6 +47,15 @@ const destinations = [
       assert.deepEqual(await readFile(libraryOutput), previousArchive),
   },
 ];
+// Archive picks, in order: a path the dialog didn't grant (the read is
+// refused), a sparse file over the archive limit (refused before reading),
+// then the real archive.
+const hugeArchive = join(root, "huge.zip");
+const archives = [
+  { path: libraryOutput, grant: false },
+  { path: hugeArchive, grant: true },
+  { path: libraryOutput, grant: true },
+];
 const outDir = join(root, "dist");
 Object.assign(process.env, {
   SQLITE_PATH: join(root, "test.db"),
@@ -52,7 +64,7 @@ Object.assign(process.env, {
   OPENAI_API_KEY: "",
 });
 const { app } = await import("../../../backend/dist/app.js");
-const { closeSqlite } = await import("../../../backend/dist/db/sqlite.js");
+const { closeSqlite, getSqlite } = await import("../../../backend/dist/db/sqlite.js");
 const { exportSettings } = await import(
   "../../../backend/dist/services/library-export.service.js"
 );
@@ -61,6 +73,8 @@ const { createNote, deleteNote, getNoteById } =
   await import("../../../backend/dist/services/notes.service.js");
 const host = "127.0.0.1";
 let web, api, apiPort, result, phase;
+// Large-note open times the webview reports in the imported phase.
+const openTimes = [];
 async function startApi() {
   api = app.listen(apiPort ?? 0, host);
   await once(api, "listening");
@@ -113,16 +127,31 @@ async function exportFromChromium(url) {
   }
 }
 
-async function launch(name) {
+// Each phase must finish within `timeoutMs`, and phases that report steps
+// with marks also within `stallMs` of the last step.
+let progress = () => {};
+async function launch(name, timeoutMs = 45000, stallMs = timeoutMs) {
   phase = name;
   result = Promise.withResolvers();
   const child = spawn("src-tauri/target/desktop-test/debug/inkleaf", [], {
     stdio: "inherit",
   });
   const exited = once(child, "exit");
+  const started = Date.now();
+  let lastStep = "launch";
+  let stall;
+  progress = (step) => {
+    lastStep = step;
+    clearTimeout(stall);
+    stall = setTimeout(
+      () => result.reject(new Error(`Webview stalled after "${lastStep}": ${phase}`)),
+      Math.min(stallMs, Math.max(0, timeoutMs - (Date.now() - started))),
+    );
+  };
+  progress("launch");
   const timeout = setTimeout(
-    () => result.reject(new Error("Webview timed out: " + phase)),
-    45000,
+    () => result.reject(new Error(`Webview timed out after "${lastStep}": ${phase}`)),
+    timeoutMs,
   );
   try {
     const message = await Promise.race([result.promise, exited]);
@@ -130,6 +159,8 @@ async function launch(name) {
     console.log("Tauri passed:", phase);
   } finally {
     clearTimeout(timeout);
+    clearTimeout(stall);
+    progress = () => {};
     if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
     await exited;
   }
@@ -165,7 +196,12 @@ try {
           if (id === "\0test-picker")
             // Library answers come from the runner and are granted to the fs
             // scope the way the real dialog grants a selection.
-            return `export const open = async () => null;
+            return `export const open = async (options) => {
+  if (!options?.filters?.some((f) => f.extensions.includes("zip"))) return null;
+  const { path, grant } = await (await fetch("/__test/archive", { method: "POST" })).json();
+  if (grant) await window.__TAURI_INTERNALS__.invoke("desktop_test_allow_file", { path });
+  return path;
+};
 export const save = async (options) => {
   if (!options?.defaultPath?.endsWith(".zip")) return ${JSON.stringify(output)};
   const path = await (await fetch("/__test/destination", { method: "POST" })).text();
@@ -224,6 +260,22 @@ export const save = async (options) => {
             try {
               const command = decodeURIComponent(req.url.slice(8));
               if (command === "phase") return res.end(phase);
+              if (command === "archive") return res.end(JSON.stringify(archives.shift()));
+              if (command.startsWith("large-saved:")) {
+                const name = command.slice(12);
+                const saved = getSqlite()
+                  .prepare("SELECT markdown FROM notes WHERE title = ?")
+                  .get(name + " edited");
+                const fixture = largeNoteFixtures().find((f) => f.title === name);
+                return res.end(saved?.markdown === fixture.markdown ? "ready" : "waiting");
+              }
+              if (command.startsWith("mark:")) {
+                console.log("  webview", command.slice(5));
+                progress(command.slice(5));
+                const open = /^open (.+) in (\w+): (\d+) ms/.exec(command.slice(5));
+                if (open) openTimes.push({ note: open[1], mode: open[2], ms: Number(open[3]) });
+                return res.end("ok");
+              }
               if (command === "destination") {
                 Object.assign(exportSettings, exportDefaults, { pageNotes: 2 });
                 pageMode = null;
@@ -269,7 +321,16 @@ export const save = async (options) => {
     build: { devUrl },
     app: {
       windows: [
-        { title: "Inkleaf test", width: 1200, height: 800, focus: false },
+        // Unfocused, so the window can sit behind others. Without this,
+        // WebKit throttles an occluded or hidden page: timers slow down,
+        // animation frames stop and a large Preview stalls the test.
+        {
+          title: "Inkleaf test",
+          width: 1200,
+          height: 800,
+          focus: false,
+          backgroundThrottling: "disabled",
+        },
       ],
     },
   };
@@ -313,6 +374,10 @@ export const save = async (options) => {
     notebookId: "default",
   });
   await deleteNote(binned._id);
+  // The reference large notes: one fits a JSON save, the other doesn't, and
+  // neither fits a one-note JSON import batch.
+  for (const f of largeNoteFixtures())
+    await createNote({ title: f.title, markdown: f.markdown, tags: [], notebookId: "default" });
   await launch("library");
   const native = readArchive(await readFile(libraryOutput));
   assert.deepEqual(
@@ -326,7 +391,7 @@ export const save = async (options) => {
   assert.ok(observed.heldAt > 0, "temporary file during cancelled export");
   assert.equal(destinations.length, 0);
   assert.equal(native.manifest.includesTrash, true);
-  assert.equal(native.manifest.notes.length, libraryRoundTripFixtures.length + 3);
+  assert.equal(native.manifest.notes.length, libraryRoundTripFixtures.length + 5);
   for (const f of libraryRoundTripFixtures) {
     const note = native.manifest.notes.find((n) => n.title === f.title);
     assert.deepEqual(Buffer.from(native.entries[note.path]), Buffer.from(f.markdown), f.name);
@@ -342,6 +407,44 @@ export const save = async (options) => {
       note.path,
     );
   console.log("Native and Chromium archives match:", native.manifest.notes.length, "notes");
+
+  // Restore the native archive into an emptied library from the native
+  // File menu, then edit and save the "Short paragraphs" note.
+  getSqlite().exec("DELETE FROM notes; DELETE FROM library_import_receipts;");
+  const huge = await open(hugeArchive, "w");
+  await huge.truncate(400 * 1024 * 1024);
+  await huge.close();
+  const importStarted = Date.now();
+  // Opening multi-megabyte notes in Preview is CPU-bound and slows sharply
+  // when other work shares the machine, so allow each step four minutes.
+  await launch("imported", 900000, 240000);
+  assert.equal(archives.length, 0);
+  console.log("Native import phase took", Date.now() - importStarted, "ms");
+  // On an idle Apple silicon Mac, Preview opens these notes in about 3 s and
+  // 1.5 s (34 s and 11 s with per-chunk renders) and Edit in about 0.1 s.
+  // The numbers are logged above. The bounds allow a busy machine, so they
+  // catch hangs and gross regressions rather than small slowdowns.
+  assert.equal(openTimes.length, 4, JSON.stringify(openTimes));
+  for (const { note, mode, ms } of openTimes)
+    assert.ok(ms < (mode === "Preview" ? 60000 : 15000), `${note} in ${mode}: ${ms} ms`);
+  const restored = getSqlite().prepare("SELECT * FROM notes").all();
+  assert.equal(restored.length, native.manifest.notes.length);
+  for (const entry of native.manifest.notes) {
+    const large = largeNoteFixtures().some((f) => f.title === entry.title);
+    const r = restored.find((x) => x.title === entry.title + (large ? " edited" : ""));
+    assert.ok(r, entry.title);
+    assert.notEqual(r.id, entry.id, "imports allocate fresh IDs");
+    assert.equal(r.deleted === 1, entry.deletedAt !== null, entry.title);
+    if (!large) assert.equal(r.dirty, 1);
+    const body = Buffer.from(native.entries[entry.path]).toString("utf8");
+    // Internal links are remapped; compare the rest exactly.
+    assert.equal(
+      r.markdown.replace(/inkleaf:note\/[0-9a-f]{24}/g, "inkleaf:note/ID"),
+      body.replace(/inkleaf:note\/[0-9a-f]{24}/g, "inkleaf:note/ID"),
+      entry.title,
+    );
+  }
+  console.log("Native import restored", restored.length, "notes and saved the large edit");
 } finally {
   await web?.close();
   await stopApi();

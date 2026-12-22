@@ -300,3 +300,34 @@ test("binding from the preview rechecks the token and survives a failed save", a
   await page.getByText("The link changed before it could be updated. Nothing was changed.").waitFor();
   assert.equal(await editorText(page), "Rewritten without the reference.");
 });
+
+test("preview links in later groups of a large note map to their source", async (t) => {
+  const target = await notes("/notes", "POST", { title: "Far target", markdown: "x" });
+  const filler = (i) => `Paragraph ${i} about the orchard rows and ${"pears ".repeat(i % 20)}end.`;
+  const paragraphs = Array.from({ length: 900 }, (_, i) => filler(i));
+  // Early, middle and late links land in different preview groups.
+  for (const i of [3, 450, 880]) paragraphs[i] += ` See [[Far target]] (${i}).`;
+  const markdown = paragraphs.join("\n\n");
+  assert.ok(markdown.length > 60_000);
+  await notes("/notes", "POST", { title: "Far source", markdown });
+  const { page } = await openApp(t, harness);
+  await selectNote(page, "Far source");
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  const preview = page.locator("[data-pane=preview]");
+  const dialog = page.getByRole("dialog", { name: "Link “Far target”" });
+  let expected = markdown;
+  // Bind from the last link back, so earlier offsets stay unchanged.
+  for (const i of [880, 450, 3]) {
+    await preview.locator("p", { hasText: `(${i}).` }).locator("[data-note-link=unbound]").click();
+    await dialog.waitFor();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    const at = expected.indexOf(`[[Far target]] (${i}).`);
+    expected =
+      expected.slice(0, at) + linkTo("Far target", target._id) + expected.slice(at + "[[Far target]]".length);
+    assert.equal(await editorText(page), expected);
+  }
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  const saved = (await notes("/notes")).find((n) => n.title === "Far source");
+  assert.equal((await notes("/notes/" + saved._id)).markdown, expected);
+});

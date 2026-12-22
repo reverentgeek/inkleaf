@@ -8,10 +8,8 @@ import {
   describeManifestIssue,
   manifestEntry,
   pathKey,
-  sameOversizedNotes,
   serializeManifest,
   validateLibraryManifest,
-  type ImportSizeReport,
   type LibraryExportJob,
   type LibraryManifest,
   type LibraryManifestNote,
@@ -117,21 +115,6 @@ async function readPage(id: string, cursor: string, signal: AbortSignal) {
 }
 
 /**
- * Read-only check of which selected notes are too large to import again, so
- * the dialog can warn before the save dialog. Creates no snapshot.
- */
-export async function checkImportSizes(
-  includeTrash: boolean,
-  signal: AbortSignal,
-): Promise<ImportSizeReport> {
-  try {
-    return (await api.library.preflight(includeTrash, signal)).tooLargeToImport;
-  } catch (error) {
-    throw fromServer(error);
-  }
-}
-
-/**
  * Snapshot the saved library on Express and stream it as format v1:
  * compressed UTF-8 bodies under `notes/`, then `manifest.json`. Bodies are
  * the exact saved bytes. The sink opens only after the snapshot passes its
@@ -141,11 +124,6 @@ export async function checkImportSizes(
  */
 export async function exportLibraryArchive(options: {
   includeTrash: boolean;
-  /**
-   * The preflight report the user accepted. The export stops if the
-   * snapshot's oversized notes differ from it.
-   */
-  acceptedTooLarge?: ImportSizeReport;
   openSink: (job: LibraryExportJob) => Promise<ArchiveSink>;
   signal: AbortSignal;
   onSnapshot?: (job: LibraryExportJob) => void;
@@ -193,14 +171,6 @@ export async function exportLibraryArchive(options: {
   try {
     job = await api.library.createExport(options.includeTrash, signal);
     checkCancelled();
-    if (
-      options.acceptedTooLarge &&
-      !sameOversizedNotes(options.acceptedTooLarge, job.tooLargeToImport)
-    )
-      throw new LibraryExportError(
-        "changed",
-        "Notes changed after the size check, so the list of notes too large to import is out of date. Nothing was saved. Export again to review the list.",
-      );
     sink = await options.openSink(job);
     checkCancelled();
     options.onSnapshot?.(job);

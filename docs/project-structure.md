@@ -20,10 +20,13 @@ the package, backend and Chromium tests share.
 
 `@inkleaf/library-archive` defines library archive format v1: the manifest
 types, the export API shapes, filename rules, size limits and
-`validateLibraryManifest`. Express, the webview and a later importer all use it,
-so both sides check the same contract. `src/fixtures.ts` holds the round-trip
-bodies the backend, Chromium and desktop tests share. See
-[library export](library-export.md).
+`validateLibraryManifest`. `src/import.ts` adds the import contract: chunk
+sizes, fingerprints, the framed note request and the job and receipt shapes.
+The `./reader` entry reads and verifies an archive with its ZIP safety checks.
+Express and the webview both use the package, so both sides check the same
+contract. `src/fixtures.ts` holds the round-trip bodies and the two reference
+large notes the backend, Chromium and desktop tests share. See
+[library export](library-export.md) and [library import](library-import.md).
 
 ## Building the shared packages
 
@@ -69,9 +72,12 @@ Route groups:
   `GET /api/links/status` reports progress and `POST /api/links/rebuild`
   reparses every note in the background.
 - `/api/sync`: reports sync status, and `POST /api/sync/now` forces a sync tick.
-- `/api/library`: read-only library export jobs. `POST /exports` snapshots saved
+- `/api/library`: library export and import jobs. `POST /exports` snapshots saved
   notes, `GET /exports/:id?cursor=` pages through the snapshot once and
-  `DELETE /exports/:id` releases it. The webview builds the ZIP.
+  `DELETE /exports/:id` releases it. The webview builds the ZIP. For import,
+  `POST /imports/preview` compares archived metadata without writing,
+  `POST /imports` opens a job, batches and 1 MiB chunks stage the bodies and
+  `POST /imports/:id/commit` inserts every note in one transaction.
 - `/api/health`: a liveness check the frontend uses to tell online from offline.
 
 Inside `src/`:
@@ -86,6 +92,7 @@ Inside `src/`:
 | `services/notes.service.ts` | Notes CRUD against SQLite |
 | `services/links.service.ts` | Background link indexing in a parser worker, backlinks and unresolved references |
 | `services/library-export.service.ts` | Snapshot jobs for library export, held in TEMP tables |
+| `services/library-import.service.ts` | Import preview, staged uploads in TEMP tables, ID mapping and the atomic commit with its receipt |
 | `services/local-search.service.ts` | Offline SQLite FTS5 search |
 | `services/search.service.ts` | The strategy ladder: hybrid, then text-only, then local |
 | `services/hybrid-search.service.ts` | `$rankFusion` over `$search` + `$vectorSearch`, and highlight harvesting |
@@ -121,6 +128,9 @@ identically in a browser tab or inside the Tauri window.
 - `lib/libraryExport.ts` and `components/LibraryExportDialog.tsx` export the
   whole library as a ZIP with fflate. `lib/fileIO.ts` supplies the browser
   download and the native temporary-file writer.
+- `lib/libraryImport.ts` and `components/LibraryImportDialog.tsx` read an
+  archive, preview it, then upload and commit the chosen notes. `lib/fileIO.ts`
+  supplies the file input and the native binary read.
 
 Running `pnpm dev` serves this at `localhost:5173` in your browser.
 
@@ -131,7 +141,7 @@ app into a native desktop application instead of a browser tab.
 
 The Rust side is small but not empty. `lib.rs` builds the **native menu** and
 emits events the webview listens for (`show-keyboard-shortcuts`, `menu-import`,
-`menu-export`, `menu-export-library`), registers the `dialog` and `fs` plugins that make desktop file
+`menu-export`, `menu-export-library`, `menu-import-library`), registers the `dialog` and `fs` plugins that make desktop file
 import and export work, and exposes one command, `open_external`. Tauri itself
 handles:
 
@@ -143,7 +153,8 @@ handles:
   `$HOME/**` in `capabilities/default.json`. Library export adds `open`,
   `stat`, `rename` and `remove` only for `$HOME/**/*.inkleaf-partial`
   temporary files, plus `write` on an open file handle. The save dialog
-  grants the chosen destination.
+  grants the chosen destination. Library import adds `read-file` with no
+  path of its own, so it reads only the file the open dialog granted.
 - **Bundling**: packaging the app with platform icons for distribution.
 - **Dev orchestration**: `beforeDevCommand` runs `pnpm dev`, so a single
   `pnpm dev:tauri` starts the backend, Vite, and the native window together.

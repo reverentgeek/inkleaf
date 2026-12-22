@@ -9,7 +9,7 @@ import { ObjectId } from "mongodb";
 import { serializeNoteLink } from "@inkleaf/note-links";
 import { getSqlite, rowToNote, type NoteRow } from "../db/sqlite.js";
 import type { NoteDTO } from "../types/index.js";
-import { writeNoteUpdate } from "./notes.service.js";
+import { assertNoteSize, writeNoteUpdate } from "./notes.service.js";
 import { requestSync } from "./sync.service.js";
 import {
   LinkIndexError,
@@ -159,6 +159,8 @@ export async function createLinkedNote(
     replacement +
     captured.markdown.slice(input.end);
   const now = Date.now();
+  // Refuse before the write lock; writeNoteUpdate checks again.
+  assertNoteSize(markdown);
 
   db.exec("BEGIN IMMEDIATE");
   try {

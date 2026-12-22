@@ -77,3 +77,48 @@ export function splitMarkdownBlocks(source) {
   blocks.push(lines.slice(start).join("\n"));
   return blocks;
 }
+
+// Chunk groups. Every boundary between chunks is safe, so any run of
+// adjacent chunks joined by line feeds renders like those chunks joined.
+// Rendering ~8–16 KB groups instead of single paragraphs keeps per-render
+// overhead off notes with hundreds of thousands of chunks.
+//
+// A group ends after a chunk whose own content selects it, once the group
+// holds at least `min` characters, or at `max`. Boundaries depend only on
+// nearby chunks, so an edit moves at most the boundaries around it and the
+// groups after it keep their keys.
+export const GROUP_MIN = 8 * 1024;
+export const GROUP_MAX = 16 * 1024;
+
+/** @param {string} chunk */
+function selects(chunk) {
+  let h = chunk.length;
+  const n = Math.min(chunk.length, 16);
+  for (let i = 0; i < n; i++) h = (h * 31 + chunk.charCodeAt(i)) | 0;
+  for (let i = Math.max(n, chunk.length - 16); i < chunk.length; i++)
+    h = (h * 31 + chunk.charCodeAt(i)) | 0;
+  return (h & 3) === 0;
+}
+
+/**
+ * @param {string[]} blocks chunks from splitMarkdownBlocks
+ * @returns {string[]} groups whose line-feed join equals the chunks' join
+ */
+export function groupMarkdownBlocks(blocks, min = GROUP_MIN, max = GROUP_MAX) {
+  /** @type {string[]} */
+  const groups = [];
+  /** @type {string[]} */
+  let current = [];
+  let size = 0;
+  for (const block of blocks) {
+    current.push(block);
+    size += block.length + 1;
+    if (size >= max || (size >= min && selects(block))) {
+      groups.push(current.join("\n"));
+      current = [];
+      size = 0;
+    }
+  }
+  if (current.length || !groups.length) groups.push(current.join("\n"));
+  return groups;
+}

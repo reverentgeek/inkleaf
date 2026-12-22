@@ -2,11 +2,31 @@
 // Every write marks the row dirty and nudges the sync engine, which pushes
 // changes to MongoDB Atlas in the background when a connection is available.
 import { ObjectId } from "mongodb";
+import { MAX_NOTE_BYTES } from "@inkleaf/library-archive";
 import { getSqlite, parseTags, rowToNote, type NoteRow } from "../db/sqlite.js";
 import { requestSync } from "./sync.service.js";
 import type { NoteDTO } from "../types/index.js";
 import { captureRevision, getRevision } from "./revisions.service.js";
 import { requestLinkIndex } from "./links.service.js";
+
+/**
+ * A local write would make a note's Markdown larger than MAX_NOTE_BYTES.
+ * The error handler answers 413 `TOO_LARGE`. Sync pulls don't use these
+ * write paths, so larger remote notes are still stored, never dropped.
+ */
+export class NoteTooLargeError extends Error {
+  constructor() {
+    super(`Note exceeds the ${MAX_NOTE_BYTES / 1024 / 1024} MB limit`);
+    this.name = "NoteTooLargeError";
+  }
+}
+
+/** Throw NoteTooLargeError when `markdown` is over the note limit. */
+export function assertNoteSize(markdown: string): void {
+  // UTF-8 is at most 3 bytes per UTF-16 unit; count only near the limit.
+  if (markdown.length * 3 > MAX_NOTE_BYTES && Buffer.byteLength(markdown, "utf8") > MAX_NOTE_BYTES)
+    throw new NoteTooLargeError();
+}
 
 export async function listNotes(notebookId?: string): Promise<NoteDTO[]> {
   const db = getSqlite();
@@ -36,6 +56,7 @@ export async function createNote(
 ): Promise<NoteDTO> {
   // Generate a real ObjectId locally so the note round-trips to Atlas
   // with the same _id once the sync engine pushes it.
+  assertNoteSize(data.markdown || "");
   const id = new ObjectId().toHexString();
   const now = Date.now();
 
@@ -78,6 +99,10 @@ export function writeNoteUpdate(
   source: "edit" | "restore",
   now: number,
 ): boolean {
+  // Only a change can grow a note past the limit. An unchanged body that
+  // arrived larger through sync can still have its title or tags edited.
+  if (data.markdown !== undefined && data.markdown !== existing.markdown)
+    assertNoteSize(data.markdown);
   const db = getSqlite();
   const contentChanged =
     data.title !== undefined ||

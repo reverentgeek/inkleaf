@@ -8,7 +8,9 @@ import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import {
   NOTE_LINK_PARSER_VERSION,
+  exceedsParseBound,
   isObjectIdHex,
+  MAX_PARAGRAPH_UNITS,
   mayContainNoteLinkSyntax,
   projectScannedLinks,
   scanNoteLinks,
@@ -586,25 +588,8 @@ function malformedLabel(m: IndexedMalformed): string {
     : label;
 }
 
-// micromark is superlinear in the inline content of one paragraph. Measured
-// on an M-series Mac: a 0.5 MB paragraph dense with brackets or emphasis
-// takes 1.5-3 s, 1 MB about 13 s, so roughly 2 MB would exceed the parse
-// timeout. Plain text without inline syntax parses quickly at any size, but
-// a single paragraph that large is not worth the risk. Bodies with no
-// paragraph over this bound are parsed; the timeout still applies.
-export const MAX_PARAGRAPH_UNITS = 2_000_000;
-
-/** True when one blank-line-separated block exceeds MAX_PARAGRAPH_UNITS. */
-export function exceedsParseBound(markdown: string): boolean {
-  if (markdown.length <= MAX_PARAGRAPH_UNITS) return false;
-  const blankLine = /\n[ \t]*\r?\n/g;
-  let start = 0;
-  for (let match; (match = blankLine.exec(markdown));) {
-    if (match.index - start > MAX_PARAGRAPH_UNITS) return true;
-    start = match.index + match[0].length;
-  }
-  return markdown.length - start > MAX_PARAGRAPH_UNITS;
-}
+// The parse bound is shared with the webview (library import preview).
+export { MAX_PARAGRAPH_UNITS, exceedsParseBound };
 
 // Stops retrying this exact body: it keeps its previous rows and becomes
 // eligible again when a newer write bumps the generation, or on a rebuild.

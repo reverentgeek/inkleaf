@@ -27,7 +27,25 @@ An acknowledged write clears the submitted draft. If typing continued during the
 
 A stale revision returns HTTP 409. A deleted or missing note returns 404. **Save as copy** creates a new note with the draft contents and leaves the stored original alone. After an interruption, **Retry** resubmits the recovered draft. If SQLite already accepted the edit before the interruption, retrying can report a conflict. **Discard** asks for confirmation, removes the local recovery copy and shows the saved version without creating a duplicate. It also works when the original was deleted.
 
-If the request exceeds 5 MB, shorten the draft or export it before discarding. Retrying or copying the same oversized content would also exceed the limit. Other save failures offer **Retry**. A note with unresolved changes stays protected from being moved to Trash.
+A note's Markdown can be up to 8 MiB (8,388,608 bytes of UTF-8). Above that, Express returns 413 with code `TOO_LARGE` and the status reads **Too large to save (8 MB limit)**. Shorten the draft or export it before discarding. Retrying or copying the same oversized content would also exceed the limit. Other save failures offer **Retry**. A note with unresolved changes stays protected from being moved to Trash.
+
+### Large notes
+
+Express parses JSON with a 5 MB limit (5,242,880 bytes), and JSON escaping makes a note's request larger than its Markdown: each line break, tab, quote or backslash takes 2 bytes. So a note well under 5 MB can need a request over the limit. When a create or save request wouldn't fit as JSON, [the API client](../frontend/src/api/client.ts) sends it framed instead, as `Content-Type: application/vnd.inkleaf.note`:
+
+```text
+{"title":"…","tags":[],"notebookId":"default","expectedUpdatedAt":"…","bytes":4899984}\n
+<exactly `bytes` bytes of UTF-8 Markdown>
+```
+
+`POST /api/notes` and `PUT /api/notes/:id` accept both forms. A route-scoped raw parser limits the framed request to 8 MiB of Markdown plus 1 MiB of metadata. `decodeNoteRequest` in `@inkleaf/library-archive` checks that the body length matches `bytes` and that the body is valid UTF-8, and rejects metadata that carries its own `markdown`. Then the request takes the same validation and service path as JSON, so every rule above holds: per-note serialization, the `expectedUpdatedAt` comparison in SQL, monotonic `updatedAt`, revision capture in the same transaction, dirty and embedding flags, drafts and recovery, and 409 or 404 with **Save as copy**. **Save as copy** and single-file Markdown import use the same fallback through `api.notes.create`.
+
+Every local write path enforces the limit: create, save, **Save as copy**, Markdown import, Create and link, revision restore and library import all return 413 `TOO_LARGE` rather than store a larger body. Sync pulls don't: a larger note from Atlas, for example one written by another tool, is stored as is so remote data is never dropped. Such a note opens, syncs, moves to Trash and exports. Its title and tags can still change. A change to its body is refused with 413 and stays a draft until you shorten it or discard it. Library export flags these notes, because import leaves them out.
+
+Inkleaf 1.8.0 accepts only JSON saves under 5 MB. A note between that and 8 MiB saved by 1.9.0 syncs to a 1.8.0 device and opens there, but saving an edit on 1.8.0 fails with its own 413 until that device is updated.
+
+The 8 MiB limit is conservative. It leaves room under the 16 MiB BSON document limit for a note plus its fields in Atlas, and for a parent note with two revision snapshots in one revision-sync transaction. Sync pushes and pulls each note on its own, so notes up to this size sync without change. Embedding requests truncate their input, as before.
+
 
 ## Create and link
 
