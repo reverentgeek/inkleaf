@@ -360,6 +360,12 @@ function ensureSearchIndex(database: DatabaseSync): void {
   }
 }
 
+// The open connection, without opening one. Connection-scoped state such as
+// TEMP tables is invalid once this changes.
+export function currentSqlite(): DatabaseSync | null {
+  return db;
+}
+
 export function closeSqlite(): void {
   if (db) {
     db.close();

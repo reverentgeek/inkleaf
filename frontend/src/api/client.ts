@@ -1,3 +1,9 @@
+import type {
+  LibraryExportJob,
+  LibraryExportPreflight,
+  LibraryExportPage,
+} from "@inkleaf/library-archive";
+
 const API_BASE =
   (import.meta.env.VITE_API_URL || "http://localhost:3001") + "/api";
 
@@ -13,6 +19,7 @@ async function response(
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw Object.assign(new Error(err.error || "Request failed"), {
       status: res.status,
+      code: typeof err.code === "string" ? err.code : undefined,
     });
   }
   return res;
@@ -310,6 +317,43 @@ export const api = {
         `/notes/${encodeURIComponent(sourceId)}/links/create`,
         { method: "POST", body: JSON.stringify(body) },
       ),
+  },
+
+  // Library archives. The server snapshots saved notes; the webview builds
+  // the ZIP and owns the destination.
+  library: {
+    preflight: (includeTrash: boolean, signal?: AbortSignal) =>
+      request<LibraryExportPreflight>(
+        `/library/preflight?includeTrash=${includeTrash}`,
+        { signal },
+      ),
+    createExport: (includeTrash: boolean, signal?: AbortSignal) =>
+      request<LibraryExportJob>("/library/exports", {
+        method: "POST",
+        body: JSON.stringify({ includeTrash }),
+        signal,
+      }),
+    exportPage: (id: string, cursor: string, signal?: AbortSignal) =>
+      request<LibraryExportPage>(
+        `/library/exports/${encodeURIComponent(id)}?cursor=${encodeURIComponent(cursor)}`,
+        { signal },
+      ),
+    cancelExport: async (id: string) => {
+      await response(`/library/exports/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    },
+    /**
+     * Release a job while the page unloads. `keepalive` lets the request
+     * outlive the page. It can't be awaited, and failures are ignored: the
+     * idle timeout and eviction cover a request that never arrives.
+     */
+    releaseExportOnExit: (id: string) => {
+      fetch(`${API_BASE}/library/exports/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        keepalive: true,
+      }).catch(() => {});
+    },
   },
 
   sync: {

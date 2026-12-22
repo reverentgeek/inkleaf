@@ -21,8 +21,65 @@ const button = (name) =>
   );
 const status = (name) =>
   until(name, () => document.body.innerText.includes(name));
-try {
-  if (!window.__TAURI_INTERNALS__) throw new Error("Expected a Tauri webview");
+// Export the library through the listener the native File menu triggers.
+// The runner answers each save dialog: cancel, a folder outside $HOME, an
+// oversized library, a failing page, a cancelled export, a missing folder,
+// then the real export over an existing archive.
+async function exportLibrary() {
+  await until("note list", () => query("[data-note-row]"));
+  await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+    event: "menu-export-library",
+    payload: null,
+  });
+  const dialog = await until("export dialog", () =>
+    query("[data-library-export]"),
+  );
+  const ask = async (command) => (await send(command)).text();
+  const exportButton = () =>
+    [...dialog.querySelectorAll("button")].find((b) =>
+      /^Export \d+ notes$/.test(b.textContent.trim()),
+    );
+  const alertText = () => dialog.querySelector('[role="alert"]')?.textContent;
+  const expectError = async (expected) => {
+    (await until("export button", exportButton)).click();
+    await until(expected, () => alertText()?.includes(expected));
+    (await button("Try again")).click();
+  };
+
+  (await until("export button", exportButton)).click();
+  await until("cancelled dialog", async () => (await ask("destinations")) === "6");
+  await until("options after cancel", exportButton);
+  await expectError("only in a folder inside your home folder");
+  await expectError("larger than one archive supports");
+  await expectError("Couldn’t read the saved library");
+
+  (await until("export button", exportButton)).click();
+  await until("held page", async () => (await ask("held")) === "yes");
+  (await button("Cancel export")).click();
+  await until("options after cancel", exportButton);
+  await send("release");
+  await until("temporary file removed", async () => (await ask("partial")) === "-1");
+
+  await expectError("Couldn’t write the archive");
+
+  const activeOnly = (await until("export button", exportButton)).textContent;
+  dialog.querySelector('input[type="checkbox"]').click();
+  // Wait for the count to include Trash before starting.
+  const start = await until(
+    "Trash count",
+    () => exportButton()?.textContent !== activeOnly && exportButton(),
+  );
+  start.click();
+  await until("native export", () => {
+    if (alertText()) throw new Error("Export failed: " + alertText());
+    return dialog
+      .querySelector('[role="status"]')
+      ?.textContent.startsWith("Exported");
+  });
+  await send("library");
+}
+
+async function recoverDraft() {
   const rowFor = (name) =>
     [...document.querySelectorAll("[data-note-row]")].find((el) =>
       el.textContent.includes(name),
@@ -81,6 +138,12 @@ try {
     await status("Saved locally");
     await send("recovery");
   }
+}
+
+try {
+  if (!window.__TAURI_INTERNALS__) throw new Error("Expected a Tauri webview");
+  if ((await (await send("phase")).text()) === "library") await exportLibrary();
+  else await recoverDraft();
 } catch (error) {
   await send(String(error));
 }

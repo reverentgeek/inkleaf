@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/client";
 import { useAppStore } from "../stores/appStore";
@@ -10,13 +10,19 @@ import {
 } from "../lib/markdownFile";
 
 /**
- * Import a `.md` file as a new note, and export the active note to a `.md`
- * file. Both flows also fire from the native Tauri File menu (`menu-import` /
- * `menu-export` events). Store reads go through `getState()` so the callbacks
+ * Import a `.md` file as a new note, export the active note to a `.md` file,
+ * and open the library export dialog. These also fire from the native Tauri
+ * File menu (`menu-import`, `menu-export` and `menu-export-library` events). Store reads go through `getState()` so the callbacks
  * stay stable for the menu-event listeners.
  */
 export function useImportExport() {
   const activeNoteId = useAppStore((s) => s.activeNoteId);
+  const [libraryExportOpen, setLibraryExportOpen] = useState(false);
+  const openLibraryExport = useCallback(() => setLibraryExportOpen(true), []);
+  const closeLibraryExport = useCallback(
+    () => setLibraryExportOpen(false),
+    [],
+  );
 
   const importFile = useCallback(async () => {
     try {
@@ -67,6 +73,7 @@ export function useImportExport() {
       Promise.all([
         listen("menu-import", () => importFile()),
         listen("menu-export", () => exportActiveNote()),
+        listen("menu-export-library", () => openLibraryExport()),
       ]),
     );
     void subscriptions.catch((err) =>
@@ -78,7 +85,14 @@ export function useImportExport() {
         () => {},
       );
     };
-  }, [importFile, exportActiveNote]);
+  }, [importFile, exportActiveNote, openLibraryExport]);
 
-  return { importFile, exportActiveNote, canExport: activeNoteId !== null };
+  return {
+    importFile,
+    exportActiveNote,
+    canExport: activeNoteId !== null,
+    libraryExportOpen,
+    openLibraryExport,
+    closeLibraryExport,
+  };
 }

@@ -10,6 +10,10 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# Compiled only by the desktop test runner. Never enable for a release build.
+desktop-test = []
+
 [dependencies]
 tauri = { version = "2", features = [] }
 open = "5"
