@@ -300,6 +300,11 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
               Too large to check links while editing.
             </p>
           )}
+          {scan.status === "error" && (
+            <p className="px-2 py-1 text-xs text-ink-text-muted">
+              Couldn’t check the links in this note.
+            </p>
+          )}
           {scan.status === "ready" && visibleAttention.length === 0 && !tooLarge && (
             <p className="px-2 py-1 text-xs text-ink-text-faint">Nothing to fix.</p>
           )}

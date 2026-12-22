@@ -711,6 +711,7 @@ const holdWorkers = () => {
         this.onmessage?.({ data: { id, result: { tokens: [] } } });
       });
     }
+    addEventListener() {}
     terminate() {}
   };
 };

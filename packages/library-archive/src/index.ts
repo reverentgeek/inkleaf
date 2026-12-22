@@ -485,7 +485,7 @@ export function validateLibraryManifest(value: unknown): ManifestValidation {
     else if (note.bytes > LIBRARY_ARCHIVE_LIMITS.maxBodyBytes)
       issue(
         `${at}.bytes`,
-        `must be at most ${LIBRARY_ARCHIVE_LIMITS.maxBodyBytes} bytes`,
+        `must be at most ${LIBRARY_ARCHIVE_LIMITS.maxBodyBytes / 1024 / 1024} MB`,
       );
     else totalBytes += note.bytes;
     if (typeof note.sha256 !== "string" || !SHA256_HEX.test(note.sha256))
@@ -509,7 +509,7 @@ export function validateLibraryManifest(value: unknown): ManifestValidation {
   if (totalBytes > LIBRARY_ARCHIVE_LIMITS.maxBodyBytes)
     fail(
       "notes",
-      `must total at most ${LIBRARY_ARCHIVE_LIMITS.maxBodyBytes} bytes of Markdown`,
+      `must total at most ${LIBRARY_ARCHIVE_LIMITS.maxBodyBytes / 1024 / 1024} MB of Markdown`,
     );
 
   return issues.length

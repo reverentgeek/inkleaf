@@ -32,8 +32,8 @@ import {
   serializeTitleReference,
   type NoteLinkScan,
 } from "@inkleaf/note-links";
-import { useAppStore } from "../../stores/appStore";
-import { formatInWorker, WorkerTimeout } from "../../lib/workerClient";
+import { useAppStore, type Toast } from "../../stores/appStore";
+import { formatInWorker, WorkerTimeout, WorkerUnavailable } from "../../lib/workerClient";
 import {
   activeNotes,
   createAndLink,
@@ -403,6 +403,19 @@ function changedRange(oldText: string, next: string) {
   return { from, to, insert };
 }
 
+// The last toast about a Format that failed. A later success removes it, but
+// not a toast that something else has shown since.
+let formatErrorToast: Toast | null = null;
+function showFormatError(message: string) {
+  useAppStore.getState().showToast({ message });
+  formatErrorToast = useAppStore.getState().toast;
+}
+function clearFormatError() {
+  const { toast, dismissToast } = useAppStore.getState();
+  if (toast && toast === formatErrorToast) dismissToast();
+  formatErrorToast = null;
+}
+
 const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   function MarkdownEditor({ noteId, onChange, onLinkAction }, ref) {
     const storeTheme = useAppStore((s) => s.theme);
@@ -543,28 +556,31 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       try {
         result = await formatInWorker(oldText);
       } catch (error) {
-        useAppStore.getState().showToast({
-          message:
-            error instanceof WorkerTimeout
-              ? "Formatting took too long. The note is unchanged."
+        showFormatError(
+          error instanceof WorkerTimeout
+            ? "Formatting took too long. The note is unchanged."
+            : error instanceof WorkerUnavailable
+              ? "Formatting couldn’t run. The note is unchanged. Try again."
               : "Formatting failed. The note is unchanged.",
-        });
+        );
         return;
       }
       const { formatted } = result;
 
-      if (formatted === oldText) return;
+      if (formatted === oldText) {
+        clearFormatError();
+        return;
+      }
 
       // If the user typed while prettier was running, discard the result
       if (!view.dom.isConnected || view.state.doc.toString() !== oldText) return;
 
       // Formatting must never add, drop or retarget a note link.
       if (!result.sameLinks) {
-        useAppStore.getState().showToast({
-          message: "Formatting skipped because it would change a note link.",
-        });
+        showFormatError("Formatting skipped because it would change a note link.");
         return;
       }
+      clearFormatError();
 
       // Save cursor line/column so we can restore after formatting.
       // Line/column survives table reformatting (prettier pads cells but

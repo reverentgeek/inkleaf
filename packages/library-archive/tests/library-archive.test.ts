@@ -428,7 +428,7 @@ test("the validator bounds bytes per note and in total before decompressing", ()
   const valid = (value: unknown) => validateLibraryManifest(value).ok;
   assert.ok(valid(manifest({ notes: [{ ...note, bytes: max }] })));
   assert.deepEqual(issues(manifest({ notes: [{ ...note, bytes: max + 1 }] })), [
-    `notes[0].bytes: must be at most ${max} bytes`,
+    `notes[0].bytes: must be at most 256 MB`,
   ]);
   const second = {
     ...note,
@@ -440,7 +440,7 @@ test("the validator bounds bytes per note and in total before decompressing", ()
   );
   assert.deepEqual(
     issues(manifest({ notes: [{ ...note, bytes: max / 2 }, { ...second, bytes: max / 2 + 1 }] })),
-    [`notes: must total at most ${max} bytes of Markdown`],
+    [`notes: must total at most 256 MB of Markdown`],
   );
   // Too many entries stops validation before any entry is inspected.
   const many = Array.from({ length: LIBRARY_ARCHIVE_LIMITS.maxNotes + 1 }, () => ({}));

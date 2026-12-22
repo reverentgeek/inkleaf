@@ -28,7 +28,13 @@ import { mayContainBoundNoteLinks } from "@inkleaf/note-links";
 import { api } from "../api/client";
 import { abortable } from "./abortable";
 import { TOO_COMPLEX, TOO_MANY_TARGETS, importRefusal } from "./importRules";
-import { scanImportTargets } from "./workerClient";
+import {
+  WorkerStopped,
+  WorkerTimeout,
+  WorkerUnavailable,
+  retryImportScanWorker,
+  scanImportTargets,
+} from "./workerClient";
 
 export type LibraryImportErrorKind =
   | "cancelled"
@@ -126,6 +132,19 @@ export function rejectUnreadable(analysis: ArchiveAnalysis, ids: string[]): Arch
 }
 
 /**
+ * Why a note's links weren't checked. Only a timeout or an error from the
+ * scan itself says anything about the note.
+ */
+function scanFailure(error: unknown): string {
+  if (error instanceof WorkerUnavailable)
+    return "has links that couldn’t be checked because the link checker didn’t start. Choose the archive again to retry";
+  if (error instanceof WorkerStopped)
+    return "has links that couldn’t be checked because the link checker stopped. Choose the archive again to retry";
+  if (error instanceof WorkerTimeout) return "has links that couldn’t be checked in time";
+  return TOO_COMPLEX;
+}
+
+/**
  * Read and verify an archive, then check each note against the import
  * limits. Links are parsed only in bodies that contain an internal link
  * prefix, in a worker with a time limit. Notes that fail a check are
@@ -157,6 +176,8 @@ export async function analyzeArchive(
   }
   const candidates: ImportCandidate[] = [];
   const rejected: RejectedNote[] = [];
+  // An earlier import's failed load must not make this one skip the worker.
+  retryImportScanWorker();
   for (const note of contents.manifest.notes) {
     await pause();
     if (signal.aborted) throw cancelled();
@@ -172,12 +193,12 @@ export async function analyzeArchive(
     const text = bodyText(body);
     if (mayContainBoundNoteLinks(text)) {
       try {
-        // A scan can take 30 seconds. Cancelling doesn't wait for it; its
-        // late reply is ignored.
-        targets = await abortable(scanImportTargets(text), signal, cancelled);
-      } catch {
+        // A scan can take 30 seconds. Cancelling stops it at once, so it
+        // can't delay the next import.
+        targets = await scanImportTargets(text, { signal });
+      } catch (error) {
         if (signal.aborted) throw cancelled();
-        reject("has links that couldn’t be checked in time");
+        reject(scanFailure(error));
         continue;
       }
       if (signal.aborted) throw cancelled();

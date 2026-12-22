@@ -1,6 +1,32 @@
 // Included only in the disposable desktop test bundle.
 const send = (message) =>
   fetch("/__test/" + encodeURIComponent(message), { method: "POST" });
+// Record worker results, since inline fallback would hide a failed worker.
+const workers = [];
+window.Worker = class extends Worker {
+  constructor(url, options) {
+    super(url, options);
+    const log = { url: String(url), results: 0, errors: 0 };
+    workers.push(log);
+    this.addEventListener("message", ({ data }) => {
+      if (data?.result !== undefined) log.results++;
+    });
+    this.addEventListener("error", () => log.errors++);
+  }
+};
+function assertScannedInWorker() {
+  let evalAllowed = true;
+  try {
+    new Function("");
+  } catch {
+    evalAllowed = false;
+  }
+  if (evalAllowed) throw new Error("The app's CSP is not in force");
+  const scans = workers.filter((w) => w.url.includes("scanWorker"));
+  if (!scans.some((w) => w.results) || scans.some((w) => w.errors))
+    throw new Error("Links were not scanned in a worker: " + JSON.stringify(workers));
+  mark("scanned in worker: " + scans.map((w) => w.results).join());
+}
 const query = (selector) => document.querySelector(selector);
 async function until(description, condition, timeout = 8000) {
   const deadline = Date.now() + timeout;
@@ -40,13 +66,17 @@ const status = (name) =>
 // then the real export over an existing archive.
 async function exportLibrary() {
   await until("note list", () => query("[data-note-row]"));
-  await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
-    event: "menu-export-library",
-    payload: null,
+  // The menu listener subscribes after mount and can lag behind the note
+  // list, so repeat the event until the dialog opens.
+  const dialog = await until("export dialog", async () => {
+    if (query("[data-library-export]")) return query("[data-library-export]");
+    await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+      event: "menu-export-library",
+      payload: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return query("[data-library-export]");
   });
-  const dialog = await until("export dialog", () =>
-    query("[data-library-export]"),
-  );
   const ask = async (command) => (await send(command)).text();
   const exportButton = () =>
     [...dialog.querySelectorAll("button")].find((b) =>
@@ -133,6 +163,7 @@ async function importLibrary() {
     30000,
   );
   mark("review");
+  assertScannedInWorker();
   // Trash is opt-in: the default count leaves it out until the box is ticked.
   const trash = dialog.querySelector('input[type="checkbox"]');
   if (!trash || trash.checked) throw new Error("Trash should be opt-in");
