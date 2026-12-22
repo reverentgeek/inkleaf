@@ -1,9 +1,10 @@
 import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
-import type { Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -691,6 +692,13 @@ test("a failure inside the commit transaction rolls back every note and the rece
   try {
     const response = await commit(job.id);
     assert.equal(response.status, 500);
+    // The first reply already explains it, like every later one.
+    const first = await response.json();
+    assert.deepEqual(first, {
+      error: "The import couldn’t be saved, so nothing was imported. Try again. If it keeps happening, restart Inkleaf and its local server.",
+      code: "IMPORT_FAILED",
+    });
+    assert.deepEqual(await (await commit(job.id)).json(), first);
   } finally {
     console.error = original;
   }
@@ -905,4 +913,168 @@ test("local writes refuse notes over the 8 MiB limit; sync-sized notes still exp
   const job = (await (await call("/library/exports", "POST", { includeTrash: false })).json()) as { id: string; overNoteLimit: number };
   assert.equal(job.overNoteLimit, 1);
   await call(`/library/exports/${job.id}`, "DELETE");
+});
+
+test("notes the link parser can't hold in memory are reported together, and the rest still import", async () => {
+  importSettings.parseHeapMb = 64;
+  const dense = (n: number) => `[Fine](inkleaf:note/${hex(n)})\n\n` + "Pears\n\n".repeat(60_000);
+  const records = [
+    rec(1, "Dense one", dense(3)),
+    rec(2, "Dense two", dense(3)),
+    rec(3, "Fine", `To [One](inkleaf:note/${hex(1)})\n`),
+  ];
+  // Skip the webview's own scan of the dense bodies.
+  const notes = records.map((r) => {
+    const { markdown: _markdown, ...rest } = asImportNote(r);
+    return { ...rest, targets: [] };
+  });
+  const view = (await (await call("/library/imports/preview", "POST", { notes })).json()) as LibraryImportPreviewResponse;
+  const job = await openJob(records, view);
+  await upload(job.id, records, job.entries);
+  const response = await commit(job.id);
+  assert.equal(response.status, 422);
+  const body = (await response.json()) as { code: string; notes: string[] };
+  assert.equal(body.code, "IMPORT_NOTE_UNREADABLE");
+  assert.deepEqual(body.notes, [hex(1), hex(2)]);
+  const count = () => (getSqlite().prepare("SELECT COUNT(*) AS n FROM notes").get() as { n: number }).n;
+  assert.equal(count(), 0);
+
+  // Without them, the link to a dense note becomes a placeholder.
+  const { receipt } = await importAll([records[2]]);
+  assert.equal(receipt.counts.imported, 1);
+  assert.equal(receipt.idMap[hex(1)].kind, "placeholder");
+  assert.equal(count(), 1);
+});
+
+test("a body over the shared density bound never reaches the parser", async () => {
+  importSettings.parseTimeoutMs = 1;
+  const records = [rec(1, "Dense", `[x](inkleaf:note/${hex(9)})\n\n` + "a\n\n".repeat(660_000))];
+  const { markdown: _markdown, ...note } = asImportNote(records[0]);
+  const view = (await (await call("/library/imports/preview", "POST", { notes: [{ ...note, targets: [] }] })).json()) as LibraryImportPreviewResponse;
+  const job = await openJob(records, view);
+  await upload(job.id, records, job.entries);
+  const response = await commit(job.id);
+  assert.equal(response.status, 422);
+  assert.deepEqual(((await response.json()) as { notes: string[] }).notes, [hex(1)]);
+});
+
+// One paragraph of unclosed links keeps the parser busy for many seconds.
+async function slowJob() {
+  const records = [rec(1, "Slow", `[x](inkleaf:note/${hex(9)})\n\n` + "[a](".repeat(60_000))];
+  const { markdown: _markdown, ...note } = asImportNote(records[0]);
+  const response = await call("/library/imports/preview", "POST", { notes: [{ ...note, targets: [] }] });
+  const job = await openJob(records, (await response.json()) as LibraryImportPreviewResponse);
+  await upload(job.id, records, job.entries);
+  return job;
+}
+
+/** Parser children of a server process, by process ID. */
+function parsersOf(server: number): number[] {
+  return execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 1 << 26 })
+    .split("\n")
+    .filter((line) => line.includes("scanNoteLinks"))
+    .map((line) => line.trim().split(/\s+/).map(Number))
+    .filter(([, parent]) => parent === server)
+    .map(([pid]) => pid);
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(done: () => boolean, ms: number): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; ) {
+    if (done()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return done();
+}
+
+async function busyParser(server: number): Promise<number> {
+  let found: number[] = [];
+  assert.ok(await until(() => (found = parsersOf(server)).length > 0, 10_000), "no parser started");
+  // Time to load the parser and get stuck in the body.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.ok(alive(found[0]), "the parser finished too early for this test");
+  return found[0];
+}
+
+const posix = { skip: process.platform === "win32" };
+
+for (const signal of ["SIGKILL", "SIGTERM"] as const)
+  test(`a parser stops with its server after ${signal}, even mid-parse`, posix, async () => {
+    const probe = createServer().listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    const { port } = probe.address() as { port: number };
+    probe.close();
+    const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
+      cwd: join(import.meta.dirname, ".."),
+      env: { ...process.env, NODE_ENV: "test", PORT: String(port), SQLITE_PATH: join(dir, `${signal}.db`) },
+      stdio: "ignore",
+    });
+    const usual = root;
+    let parser = 0;
+    try {
+      root = `http://127.0.0.1:${port}/api`;
+      let up = false;
+      for (let i = 0; i < 200 && !up; i++) {
+        up = await call("/notes").then((r) => r.ok, () => false);
+        if (!up) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.ok(up, "the server didn't start");
+      const job = await slowJob();
+      commit(job.id).catch(() => {});
+      parser = await busyParser(child.pid!);
+      const exited = once(child, "exit");
+      child.kill(signal);
+      await exited;
+      assert.ok(await until(() => !alive(parser), 2000), "the parser outlived its server");
+    } finally {
+      root = usual;
+      child.kill("SIGKILL");
+      if (parser && alive(parser)) process.kill(parser, "SIGKILL");
+    }
+  });
+
+test("cancelling a commit stops its parser", posix, async () => {
+  const job = await slowJob();
+  const reply = commit(job.id);
+  const parser = await busyParser(process.pid);
+  await call(`/library/imports/${job.id}`, "DELETE");
+  assert.ok(await until(() => !alive(parser), 1000), "the parser kept running");
+  assert.equal((await reply).status, 404);
+  assert.deepEqual(parsersOf(process.pid), []);
+  assert.equal(noteCount(), 0);
+});
+
+test("a parser that never reports ready fails the commit without blaming a note", async () => {
+  Object.assign(importSettings, { startTimeoutMs: 1 });
+  const records = linked();
+  const view = await preview(records);
+  const job = await openJob(records, view);
+  await upload(job.id, records, job.entries);
+  const response = await commit(job.id);
+  assert.equal(response.status, 500);
+  const body = (await response.json()) as { code: string; error: string; notes?: unknown };
+  assert.equal(body.code, "IMPORT_FAILED");
+  assert.match(body.error, /couldn’t start its link checker/);
+  assert.equal(body.notes, undefined);
+  assert.equal(noteCount(), 0);
+});
+
+test("a failure after COMMIT doesn't fail the import", async (t) => {
+  t.mock.method(console, "error", () => {});
+  importSettings.requestSync = () => {
+    throw new Error("after commit");
+  };
+  const { receipt, job } = await importAll(linked());
+  assert.equal(receipt.state, "committed");
+  assert.equal(receipt.replayed, false);
+  assert.equal(noteCount(), 3);
+  assert.equal(((await (await commit(job.id)).json()) as LibraryImportReceipt).replayed, true);
 });

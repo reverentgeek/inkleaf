@@ -27,8 +27,8 @@ import {
 } from "./index.js";
 import { utf8DecodeExact } from "./import.js";
 
-/** Largest `manifest.json`, uncompressed. About 1 KB per note at the limit. */
-export const MAX_MANIFEST_BYTES = 32 * 1024 * 1024;
+/** Largest `manifest.json`, uncompressed. Export applies the same limit. */
+export const MAX_MANIFEST_BYTES = LIBRARY_ARCHIVE_LIMITS.maxManifestBytes;
 
 /**
  * Largest archive file. A stored (uncompressed) archive at the body limit,

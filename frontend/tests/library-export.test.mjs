@@ -445,3 +445,144 @@ test("leaving the page mid-export releases the snapshot with a keepalive DELETE"
   held.resolve();
   await dialog.getByRole("alert").waitFor();
 });
+
+test("metadata too large for an importable manifest stops the export", async (t) => {
+  reset();
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, 'x', ?, 'default', ?, ?)",
+  );
+  // Each note is within the 1 MB metadata limit; together they pass 32 MB.
+  for (let i = 0; i < 35; i++)
+    insert.run((i + 1).toString(16).padStart(24, "0"), `Note ${i}`, JSON.stringify(["t".repeat(1_000_000 + i)]), 1_000 + i, 1_000 + i);
+  const page = await openApp(t);
+  page.setDefaultTimeout(60000);
+  let downloads = 0;
+  page.on("download", () => downloads++);
+  await page.getByRole("button", { name: "Export library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export library" });
+  await dialog.getByRole("button", { name: "Export 35 notes" }).click();
+  const alert = dialog.getByRole("alert");
+  await alert.getByText("more than the 32 MB one archive can hold").waitFor();
+  await alert.getByText("Nothing was saved").waitFor();
+  assert.equal(downloads, 0);
+  assert.equal(activeExportJobs(), 0);
+});
+
+test("a note with too much metadata to import is named after the export", async (t) => {
+  reset();
+  await api("/notes", "POST", { title: "Normal", markdown: "fits" });
+  getSqlite()
+    .prepare("INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, 'Tagged', 'x', ?, 'default', 1, 2)")
+    .run("e".repeat(24), JSON.stringify(["t".repeat(1024 * 1024)]));
+  const page = await openApp(t);
+  page.setDefaultTimeout(30000);
+  await page.getByRole("button", { name: "Export library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export library" });
+  const entries = await downloadArchive(page, () =>
+    dialog.getByRole("button", { name: "Export 2 notes" }).click(),
+  );
+  assert.equal(readManifest(entries).notes.length, 2);
+  const refused = dialog.locator("[data-export-refused]");
+  await refused.getByText("1 note in this archive can’t be imported again").waitFor();
+  assert.deepEqual(await refused.getByRole("listitem").allInnerTexts(), [
+    "Tagged has a title or tags too long to import",
+  ]);
+});
+
+test("in the desktop app, an unanswered save dialog can be cancelled and never disturbs a later export", async (t) => {
+  reset();
+  const note = await api("/notes", "POST", { title: "Saved title", markdown: "Saved body" });
+  const page = await openApp(t);
+  await page.route(`**/api/notes/${note._id}`, (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({ status: 500, json: { error: "Unavailable" } })
+      : route.fallback(),
+  );
+  await page.locator("[data-note-row]").filter({ hasText: "Saved title" }).click();
+  await page.getByPlaceholder("Note title").fill("Draft title");
+  await page.getByText("Save failed", { exact: true }).waitFor();
+  let snapshots = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/api/library/exports")) snapshots++;
+  });
+  // Stand in for Tauri: every native save dialog waits for the test.
+  await page.evaluate(() => {
+    window.isTauri = true;
+    window.__saves = [];
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 0,
+      invoke: (command) =>
+        command === "plugin:dialog|save"
+          ? new Promise((resolve) => window.__saves.push(resolve))
+          : Promise.reject(new Error(command)),
+    };
+  });
+  await page.getByRole("button", { name: "Export library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export library" });
+  const start = dialog.getByRole("button", { name: "Export 1 note" });
+  await start.click();
+  await dialog.getByRole("button", { name: "Export saved versions" }).click();
+  await page.waitForFunction(() => window.__saves.length === 1);
+  assert.equal(await dialog.getByRole("button", { name: "Export saved versions" }).count(), 0);
+  await dialog.getByRole("button", { name: "Cancel export" }).click();
+  await start.click();
+  await dialog.getByRole("button", { name: "Export saved versions" }).click();
+  await page.waitForFunction(() => window.__saves.length === 2);
+  // The abandoned dialog is answered: nothing starts and nothing changes.
+  await page.evaluate(() => window.__saves[0]("/tmp/abandoned.zip"));
+  await page.waitForTimeout(200);
+  assert.equal(snapshots, 0);
+  await dialog.getByRole("button", { name: "Cancel export" }).click();
+  await start.waitFor();
+});
+
+test("notes import refuses because of their links are named after the export", async (t) => {
+  reset();
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, ?, '[]', 'default', ?, 2)",
+  );
+  const link = `[x](inkleaf:note/${"9".repeat(24)})`;
+  const targets = (n) =>
+    Array.from({ length: n }, (_, i) => `[x](inkleaf:note/${i.toString(16).padStart(24, "0")})`).join("\n\n");
+  const paragraph = "orchard ".repeat(270_000);
+  const notes = [
+    ["Long paragraph", `${link}\n\n${paragraph}`],
+    ["Dense", `${link}\n\n${"a\n\n".repeat(660_000)}`],
+    ["Many targets", targets(10_001)],
+    // Within every limit, or without links.
+    ["At the target limit", `${targets(10_000)}\n\n${targets(1)}`],
+    ["No links", paragraph],
+  ];
+  notes.forEach(([title, body], i) => insert.run(String(i + 1).repeat(24), title, body, i));
+  const page = await openApp(t);
+  page.setDefaultTimeout(30000);
+  await page.getByRole("button", { name: "Export library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export library" });
+  await downloadArchive(page, () => dialog.getByRole("button", { name: "Export 5 notes" }).click());
+  await dialog.getByRole("status").getByText("Exported 5 notes").waitFor();
+  assert.deepEqual(await dialog.locator("[data-export-refused]").getByRole("listitem").allInnerTexts(), [
+    "Long paragraph has links but a paragraph too long to check them",
+    "Dense has links, but its text is too complex to check them",
+  ]);
+  // Counted from the text, where a code sample can hold the same address.
+  const maybe = dialog.locator("[data-export-maybe-refused]");
+  await maybe.getByText("1 note in this archive may be left out by an import").waitFor();
+  assert.deepEqual(await maybe.getByRole("listitem").allInnerTexts(), ["Many targets may link to too many notes"]);
+});
+
+test("a long list of notes import refuses says how many more there are", async (t) => {
+  reset();
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, 'x', ?, 'default', ?, 2)",
+  );
+  const tags = JSON.stringify(["t".repeat(1024 * 1024)]);
+  for (let i = 1; i <= 25; i++) insert.run(i.toString(16).padStart(24, "0"), `Note ${i}`, tags, i);
+  const page = await openApp(t);
+  page.setDefaultTimeout(30000);
+  await page.getByRole("button", { name: "Export library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export library" });
+  await downloadArchive(page, () => dialog.getByRole("button", { name: "Export 25 notes" }).click());
+  const refused = dialog.locator("[data-export-refused]");
+  await refused.getByText("And 5 more notes.").waitFor();
+  assert.equal(await refused.getByRole("listitem").count(), 20);
+});

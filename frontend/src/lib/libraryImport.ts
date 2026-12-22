@@ -6,12 +6,11 @@ import {
   IMPORT_CHUNK_BYTES,
   IMPORT_MAX_TARGETS,
   IMPORT_REQUEST_LIMIT_BYTES,
-  MAX_NOTE_BYTES,
-  MAX_NOTE_METADATA_BYTES,
   describeManifestIssue,
   importChunkCount,
   importRequestBytes,
   noteMetadataBytes,
+  utf8DecodeExact,
   type LibraryExportRecord,
   type LibraryImportJobEntry,
   type LibraryImportNote,
@@ -25,19 +24,24 @@ import {
   ArchiveReadCancelled,
   readLibraryArchive,
 } from "@inkleaf/library-archive/reader";
-import { exceedsParseBound, mayContainBoundNoteLinks } from "@inkleaf/note-links";
+import { mayContainBoundNoteLinks } from "@inkleaf/note-links";
 import { api } from "../api/client";
+import { abortable } from "./abortable";
+import { TOO_COMPLEX, TOO_MANY_TARGETS, importRefusal } from "./importRules";
 import { scanImportTargets } from "./workerClient";
 
 export type LibraryImportErrorKind =
   | "cancelled"
   | "format"
   | "stale"
+  | "unreadable"
   | "expired"
   | "busy"
   | "corrupt"
   | "server"
-  | "network";
+  | "network"
+  /** The commit may have landed: every reply was lost. */
+  | "unconfirmed";
 
 export class LibraryImportError extends Error {
   constructor(
@@ -51,7 +55,9 @@ export class LibraryImportError extends Error {
   }
 }
 
-const cancelled = () => new LibraryImportError("cancelled", "Import cancelled. Nothing was imported.");
+export const cancelledImport = () =>
+  new LibraryImportError("cancelled", "Import cancelled. Nothing was imported.");
+const cancelled = cancelledImport;
 
 /** One archived note that passed every check. */
 export interface ImportCandidate extends Omit<LibraryImportNote, "markdown"> {
@@ -75,8 +81,49 @@ export interface ArchiveAnalysis {
   rejected: RejectedNote[];
 }
 
-const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-const decoder = new TextDecoder();
+/**
+ * Lets the page paint and handle input after about a frame of work. Browsers
+ * clamp nested timers to 4 ms, so yielding after every note would spend most
+ * of a large library's import waiting.
+ */
+function frameYielder() {
+  let last = performance.now();
+  return async () => {
+    if (performance.now() - last < 16) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    last = performance.now();
+  };
+}
+
+/**
+ * The exact text of a verified body. A plain TextDecoder would drop a leading
+ * byte order mark, and the text would no longer match its size and SHA-256.
+ */
+function bodyText(body: Uint8Array): string {
+  const text = utf8DecodeExact(body);
+  // The reader already rejected malformed UTF-8.
+  if (text === null)
+    throw new LibraryImportError("corrupt", "A note’s text isn’t valid UTF-8. Nothing was imported.");
+  return text;
+}
+
+/**
+ * Move notes the server couldn't read links in to the rejected list, so the
+ * rest can still be imported. Links to them become placeholders.
+ */
+export function rejectUnreadable(analysis: ArchiveAnalysis, ids: string[]): ArchiveAnalysis {
+  const unreadable = new Set(ids);
+  return {
+    ...analysis,
+    candidates: analysis.candidates.filter((c) => !unreadable.has(c.id)),
+    rejected: [
+      ...analysis.rejected,
+      ...analysis.candidates
+        .filter((c) => unreadable.has(c.id))
+        .map((c) => ({ id: c.id, title: c.title, reason: TOO_COMPLEX })),
+    ],
+  };
+}
 
 /**
  * Read and verify an archive, then check each note against the import
@@ -90,6 +137,7 @@ export async function analyzeArchive(
   options: { signal: AbortSignal; onProgress?: (done: number, total: number) => void },
 ): Promise<ArchiveAnalysis> {
   const { signal } = options;
+  const pause = frameYielder();
   let contents;
   try {
     contents = await readLibraryArchive(zip, {
@@ -110,39 +158,38 @@ export async function analyzeArchive(
   const candidates: ImportCandidate[] = [];
   const rejected: RejectedNote[] = [];
   for (const note of contents.manifest.notes) {
+    await pause();
     if (signal.aborted) throw cancelled();
     const body = contents.bodies.get(note.id)!;
     const { path: _path, ...fields } = note;
     const reject = (reason: string) => rejected.push({ id: note.id, title: note.title, reason });
-    if (note.bytes > MAX_NOTE_BYTES) {
-      reject(`is larger than the ${MAX_NOTE_BYTES / 1024 / 1024} MB note limit`);
-      continue;
-    }
-    if (noteMetadataBytes(fields) > MAX_NOTE_METADATA_BYTES) {
-      reject("has a title or tags too long to import");
+    const refusal = importRefusal(note, () => bodyText(body));
+    if (refusal) {
+      reject(refusal);
       continue;
     }
     let targets: string[] = [];
-    const text = decoder.decode(body);
+    const text = bodyText(body);
     if (mayContainBoundNoteLinks(text)) {
-      if (exceedsParseBound(text)) {
-        reject("has links but a paragraph too long to check them");
-        continue;
-      }
       try {
-        targets = await scanImportTargets(text);
+        // A scan can take 30 seconds. Cancelling doesn't wait for it; its
+        // late reply is ignored.
+        targets = await abortable(scanImportTargets(text), signal, cancelled);
       } catch {
         if (signal.aborted) throw cancelled();
         reject("has links that couldn’t be checked in time");
         continue;
       }
+      if (signal.aborted) throw cancelled();
       if (targets.length > IMPORT_MAX_TARGETS) {
-        reject("links to too many notes");
+        reject(TOO_MANY_TARGETS);
         continue;
       }
     }
     candidates.push({ ...fields, targets, body });
   }
+  // An archive without notes never enters the loop.
+  if (signal.aborted) throw cancelled();
   return {
     fileName,
     exportedAt: contents.manifest.exportedAt,
@@ -200,6 +247,7 @@ export async function previewArchive(
     for (const batch of previewBatches(analysis.candidates)) {
       if (signal.aborted) throw cancelled();
       const response = await withRetry(() => api.library.previewImport(batch, signal), signal);
+      if (signal.aborted) throw cancelled();
       if (receiptSeq !== null && response.receiptSeq !== receiptSeq) {
         consistent = false;
         break;
@@ -342,7 +390,8 @@ async function withRetry<T>(run: () => Promise<T>, signal: AbortSignal, raw = fa
     } catch (error) {
       if (signal.aborted) throw cancelled();
       if (!isTransient(error) || attempt >= RETRIES) throw raw ? error : fromServer(error);
-      await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+      const wait = new Promise<void>((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+      await abortable(wait, signal, cancelled);
     }
   }
 }
@@ -365,13 +414,25 @@ function fromServer(error: unknown): Error {
       );
     case "IMPORT_BUSY":
       return new LibraryImportError("busy", e.message);
-    case "IMPORT_CORRUPT":
     case "IMPORT_NOTE_UNREADABLE":
+      return new LibraryImportError(
+        "unreadable",
+        e.message,
+        Array.isArray(e.body?.notes) ? (e.body.notes as string[]) : [],
+      );
+    case "IMPORT_CORRUPT":
       return new LibraryImportError("corrupt", e.message);
   }
+  // Without a code, the message is technical: "Internal server error", or
+  // what a JSON parser says about a reply that was cut off.
+  if (!e?.code)
+    return new LibraryImportError(
+      "server",
+      "The local server hit a problem, so nothing was imported. Try again. If it keeps happening, restart Inkleaf and its local server.",
+    );
   return new LibraryImportError(
     "server",
-    e?.message ? `${e.message}` : "The import failed. Nothing was imported.",
+    e.message || "The import failed. Nothing was imported.",
   );
 }
 
@@ -428,16 +489,20 @@ export async function runImport(
   const { signal } = options;
   const id = randomId();
   const units = new Map<string, UploadUnit>();
-  const entries: LibraryImportJobEntry[] = plan.entries.map(({ candidate, action, result }) => {
+  const entries: LibraryImportJobEntry[] = [];
+  const pause = frameYielder();
+  for (const { candidate, action, result } of plan.entries) {
+    await pause();
+    if (signal.aborted) throw cancelled();
     let upload: LibraryImportJobEntry["upload"] = null;
     if (action === "import") {
       const chunks =
         candidate.bytes > 0 &&
-        importRequestBytes(asRecord(candidate, decoder.decode(candidate.body))) > IMPORT_REQUEST_LIMIT_BYTES;
+        importRequestBytes(asRecord(candidate, bodyText(candidate.body))) > IMPORT_REQUEST_LIMIT_BYTES;
       units.set(candidate.id, { candidate, chunks });
       upload = chunks ? "chunks" : "batch";
     }
-    return {
+    entries.push({
       id: candidate.id,
       action,
       fingerprint: result.fingerprint,
@@ -448,8 +513,8 @@ export async function runImport(
         localId: result.local?.id ?? null,
         localUpdatedAt: result.local?.updatedAt ?? null,
       },
-    };
-  });
+    });
+  }
   if (!entries.length) throw new LibraryImportError("server", "Choose at least one note to import.");
 
   let committing = false;
@@ -520,7 +585,7 @@ async function uploadAll(
     const { body, targets: _targets, ...header } = c;
     if (!unit.chunks) {
       if (missingNotes && !missingNotes.has(c.id)) continue;
-      const note: LibraryImportNote = { ...header, markdown: decoder.decode(body) };
+      const note: LibraryImportNote = { ...header, markdown: bodyText(body) };
       const size = importRequestBytes(note);
       if (batch.length && (batchBytes + size > IMPORT_REQUEST_LIMIT_BYTES || batch.length >= IMPORT_BATCH_MAX_NOTES))
         await sendBatch();
@@ -572,12 +637,22 @@ async function commitWithRecovery(
           "Notes changed since the preview, so nothing was imported. Review the import again.",
           Array.isArray(e.body?.notes) ? (e.body!.notes as string[]) : [],
         );
-      if (error instanceof TypeError || isTransient(error)) {
-        // Still unreachable after retries: ask where the job stands.
-        const status = await api.library.importStatus(id).catch(() => null);
+      if (!e.code?.startsWith("IMPORT_")) {
+        // The server didn't say what happened, and the import may be saved:
+        // ask where it stands.
+        let status: LibraryImportStatus | null = null;
+        try {
+          status = await withRetry(() => api.library.importStatus(id), never, true);
+        } catch (gone) {
+          // No receipt and no open job: it was never saved.
+          if ((gone as ServerError).code === "IMPORT_NOT_FOUND") throw fromServer(gone);
+        }
         if (status?.state === "committed" && status.receipt) return status.receipt;
+        if (status?.state === "uploading") throw fromServer(error);
+        // Asking again joins a commit that is still running.
+        if (status?.state === "committing" && round < 2) continue;
         throw new LibraryImportError(
-          "network",
+          "unconfirmed",
           "Inkleaf couldn’t confirm the import. Open Import library again: notes that were imported are offered for reuse, never copied twice.",
         );
       }

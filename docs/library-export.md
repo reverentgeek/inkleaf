@@ -110,11 +110,16 @@ Errors name the cause without the path: cancellation, a location outside the all
 | --- | --- |
 | Notes per archive | 10,000 |
 | Total Markdown | 256 MiB, measured as UTF-8 bytes |
+| `manifest.json` | 32 MiB uncompressed |
 | Filename stem | 100 UTF-8 bytes |
 
-These limits stop an export. [Import](library-import.md#limits) applies the same archive limits and an 8 MiB limit per note.
+The first three limits stop an export. A long title only shortens its filename stem. [Import](library-import.md#limits) applies the same archive limits and an 8 MiB limit per note.
 
-Express checks the limits when it creates the snapshot, before copying anything or serving a page. The webview checks them again while reading pages. Either way, the export fails before anything reaches the destination.
+Express checks the note count and total Markdown when it creates the snapshot, before copying anything or serving a page. The webview checks them again while reading pages. It also adds up the exact manifest size (`manifestNoteBytes`) as it goes and stops once the manifest would pass `maxManifestBytes`, naming the note with the most metadata. Only unusually long titles or tags reach that limit. In every case, the export fails before anything reaches the destination.
+
+Some notes export in full although import leaves them out: a title and tags over 1 MiB as JSON, or links in a body with a paragraph too long, or [too dense](library-import.md#dense-notes), to check. Both sides apply the same rules, `importRefusal` in `lib/importRules.ts`, and the dialog names these notes with the reason after the export. It lists notes that mention more than 10,000 different note addresses as ones an import *may* leave out, because it counts them without parsing and an address in a code sample isn't a link.
+
+The reader's other limits can't refuse a finished export. The archive has at most one entry per note plus the manifest, within the 10,002 allowed. Paths come from `notePath`. DEFLATE stays below 1,032:1, under the 1,100:1 ratio check. Bodies and manifest at their limits total 288 MiB before compression, which leaves 32 MiB of the 320 MiB file limit for headers.
 
 ### Measurements
 

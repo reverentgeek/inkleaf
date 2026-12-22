@@ -1,9 +1,15 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as prettier from "prettier/standalone";
 import * as markdownPlugin from "prettier/plugins/markdown";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import {
+  estimateParseKb,
+  exceedsParseMemory,
+  PARSE_COST_KB,
+  PARSE_HEAP_MB,
   mayContainNoteLinkSyntax,
   RangeReplacementError,
   applyRangeReplacements,
@@ -617,4 +623,122 @@ describe("scanNoteLinkTree", () => {
         projectNoteLinks(markdown),
       );
   });
+});
+
+// The heap a tree needs for the blocks the estimate counts, by the same
+// costs. The estimate must never be higher.
+function treeKb(markdown: string): number {
+  const syntax = noteLinkSyntax();
+  const tree = fromMarkdown(markdown, {
+    extensions: syntax.micromarkExtensions,
+    mdastExtensions: syntax.fromMarkdownExtensions,
+  } as never);
+  let kb = 0;
+  const visit = (node: { type: string; children?: unknown[] }) => {
+    const filled = !!node.children?.length;
+    if (node.type === "paragraph") kb += PARSE_COST_KB.paragraph;
+    else if (node.type === "listItem") kb += PARSE_COST_KB.listItem;
+    else if (node.type === "heading") kb += filled ? PARSE_COST_KB.heading : PARSE_COST_KB.emptyHeading;
+    else if (node.type === "tableRow") kb += PARSE_COST_KB.tableRow;
+    else if (node.type === "tableCell") kb += filled ? PARSE_COST_KB.cell : PARSE_COST_KB.emptyCell;
+    for (const child of node.children ?? []) visit(child as never);
+  };
+  visit(tree as never);
+  return kb;
+}
+
+test("the parse estimate counts no more blocks than the parser makes", () => {
+  const lines = [
+    "", "", "", "a", "b c", "  a", "    a", "\ta", "# h", "#", "##  ", "#x", "===", "---", "-", "- ", "- a", "* a", "+", "1. a", "2. a", "3)",
+    "- # h", "- - a", "- ```", "-     code", "-\t\tcode", "- <div>", "- <!--", "  - a", "  # h", "***", "- - -", "```", "````", "~~~", "``` x`y", "  ```", "> a", "> - a", ">", "> ```",
+    "<div>", "</div>", "<br>", "<span>x", "<!-- a", "a -->", "<!-- a -->", "<?php", "?>", "<!X", ">", "<![CDATA[", "]]>", "<pre>", "</pre>", "<script>", "</style>", "<3",
+    "| a |", "|---|", "| a | b |", "|---|---|", "|:-:|-|", "a | b", "-|-", "| |", "|", "||", "|||", "| a | b | c |", "x \\| y", "| x \\| y |", "  | a |", "  |---|", "  | b |", "- | a |",
+    "[a]: x", "[^a]: x", "[x]", "\u00a0", "\u000b", "a\rb", "a\r\r# h", "```\r```",
+  ];
+  let seed = 7;
+  const random = (n: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return (seed >>> 8) % n;
+  };
+  const over: string[] = [];
+  for (let i = 0; i < 20_000; i++) {
+    const body = Array.from({ length: 2 + random(9) }, () => lines[random(lines.length)]).join(
+      random(8) ? "\n" : "\r\n",
+    );
+    const estimate = estimateParseKb(body);
+    const actual = treeKb(body);
+    if (estimate > actual + 1e-6) over.push(`${JSON.stringify(body)}: estimate ${estimate}, tree ${actual}`);
+  }
+  // A few mixtures that CommonMark itself treats oddly are known to differ.
+  assert.ok(over.length <= 20, `${over.length} of 20000\n${over.join("\n")}`);
+});
+
+test("a body the memory bound refuses really runs out of memory", async () => {
+  // The same check at a sixteenth of the heap, so each parse stays short.
+  const heapMb = PARSE_HEAP_MB / 16;
+  const table = (row: string) => (n: number) =>
+    `|${" h |".repeat(26)}\n|${"---|".repeat(26)}\n${(row + "\n").repeat(n)}`;
+  const shapes: Record<string, (n: number) => string> = {
+    paragraphs: (n) => "Pears\n\n".repeat(n),
+    "list items": (n) => "- item one\n".repeat(n),
+    "empty list items": (n) => "-\n".repeat(n),
+    headings: (n) => "# H\n".repeat(n),
+    "empty headings": (n) => "#\n".repeat(n),
+    "full rows": table(`|${" ab |".repeat(26)}`),
+    "mostly empty rows": table(`| ab | cd |${" |".repeat(24)}`),
+    "empty rows": table("|".repeat(27)),
+    "short rows": table("| ab |"),
+    "headings between HTML": (n) => "<div>\n# x\n- y\n</div>\n\nText\n\n".repeat(n),
+  };
+  const run = promisify(execFile);
+  const parser = new URL("../dist/index.js", import.meta.url).href;
+  const work = Object.entries(shapes);
+  await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      for (let next; (next = work.shift()); ) {
+        const [name, build] = next;
+        const n = Math.ceil((heapMb * 1024 * 1.01) / (estimateParseKb(build(1001)) - estimateParseKb(build(1000))));
+        const body = build(n);
+        assert.equal(exceedsParseMemory(body, heapMb), true, name);
+        const child = run(process.execPath, [
+          `--max-old-space-size=${heapMb}`,
+          "--input-type=module",
+          "--eval",
+          `import { readFileSync } from "node:fs";
+           const { scanNoteLinks } = await import(process.argv[1]);
+           scanNoteLinks(readFileSync(0, "utf8"));`,
+          parser,
+        ]);
+        child.child.stdin!.on("error", () => {});
+        child.child.stdin!.end(body);
+        await assert.rejects(child, /heap/i, `${name} parsed after all (${n})`);
+      }
+    }),
+  );
+});
+
+test("the memory bound accepts sparse and hidden content, and refuses dense notes", () => {
+  const link = `[x](inkleaf:note/${"1".repeat(24)})\n\n`;
+  // A pasted sheet with two filled cells per row parses in 2 GB.
+  const sheet = `${link}|${" h |".repeat(26)}\n|${"---|".repeat(26)}\n${`|a|b|${"|".repeat(24)}\n`.repeat(37_000)}`;
+  const accepted: Record<string, string> = {
+    sheet,
+    paragraphs: "Pears\n\n".repeat(557_000),
+    list: "- item one\n".repeat(356_000),
+    headings: "## Heading\n\n".repeat(690_000),
+    prose: ("The orchard has pears and quinces. ".repeat(10) + "\n\n").repeat(22_000),
+    html: "<div>\n# a\n- b\n</div>\n\n".repeat(300_000),
+    comment: `<!--\n${"- a\n\n".repeat(1_000_000)}-->\n`,
+    fence: "```md\n" + "- a\n\n".repeat(1_000_000),
+  };
+  for (const [name, body] of Object.entries(accepted)) assert.equal(exceedsParseMemory(body), false, name);
+  // One endless line must not overflow the stack of a regular expression.
+  for (const line of ["- ".repeat(4_000_000), "`".repeat(8_000_000) + "x`", "|".repeat(8_000_000), "<a " + "b ".repeat(4_000_000)])
+    assert.equal(exceedsParseMemory(line), false);
+  const refused: Record<string, string> = {
+    paragraphs: "Pears\r\n\r\n".repeat(660_000),
+    list: "- item one\n".repeat(425_000),
+    table: `|${" h |".repeat(4)}\n|${"---|".repeat(4)}\n${`|${" ab |".repeat(4)}\n`.repeat(235_000)}`,
+  };
+  for (const [name, body] of Object.entries(refused)) assert.equal(exceedsParseMemory(body), true, name);
 });

@@ -30,6 +30,11 @@ export const LIBRARY_ARCHIVE_LIMITS = {
   maxBodyBytes: 256 * 1024 * 1024,
   /** UTF-8 bytes in a filename stem, before `--<id>.md`. */
   maxStemBytes: 100,
+  /**
+   * Uncompressed UTF-8 bytes of `manifest.json`: about 3 KB per note at the
+   * note limit. Export stops above it and the reader refuses it.
+   */
+  maxManifestBytes: 32 * 1024 * 1024,
 } as const;
 
 /** One note as it appears in `manifest.json`. */
@@ -537,6 +542,17 @@ export function manifestEntry(
 /** Stable, human-readable `manifest.json` text with a final newline. */
 export function serializeManifest(manifest: LibraryManifest): string {
   return JSON.stringify(manifest, null, 2) + "\n";
+}
+
+const EMPTY_LIST_BYTES = JSON.stringify({ notes: [] }, null, 2).length;
+
+/**
+ * UTF-8 bytes one entry adds to `serializeManifest` output, including its
+ * separator. A manifest is the size of one without notes plus these, so an
+ * export can stop as soon as it would pass `maxManifestBytes`.
+ */
+export function manifestNoteBytes(note: LibraryManifestNote): number {
+  return utf8ByteLength(JSON.stringify({ notes: [note] }, null, 2)) - EMPTY_LIST_BYTES - 2;
 }
 
 // --- Body digests -----------------------------------------------------------

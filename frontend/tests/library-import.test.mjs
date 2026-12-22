@@ -17,7 +17,7 @@ Object.assign(process.env, {
 });
 const { app } = await import("../../backend/dist/app.js");
 const { getSqlite } = await import("../../backend/dist/db/sqlite.js");
-const { activeImportJobs, stagedImportRows } = await import(
+const { activeImportJobs, importSettings, stagedImportRows } = await import(
   "../../backend/dist/services/library-import.service.js"
 );
 
@@ -43,8 +43,9 @@ async function api(path, method = "GET", data) {
   return response.status === 204 ? null : response.json();
 }
 
-async function openApp(t, { timeout = 10000 } = {}) {
+async function openApp(t, { timeout = 10000, init } = {}) {
   const page = await browser.newPage({ acceptDownloads: true });
+  if (init) await page.addInitScript(init);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(async () => {
@@ -565,4 +566,522 @@ test("uploads the server never stored are sent again after IMPORT_INCOMPLETE", a
   assert.deepEqual(commits, [409, 200]);
   assert.equal(rows().find((r) => r.title === almost.title).markdown, almost.markdown);
   assert.equal(rows().length, 2);
+});
+
+/** Choose an archive from a dialog that is already open. */
+async function chooseAnother(page, dialog, bytes) {
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    dialog.getByRole("button", { name: "Choose archive…" }).click(),
+  ]);
+  await chooser.setFiles({ name: "other.zip", mimeType: "application/zip", buffer: Buffer.from(bytes) });
+}
+
+test("a different archive after a failed import starts from a clean review", async (t) => {
+  reset();
+  const first = await api("/notes", "POST", { title: "First", markdown: "one" });
+  const binned = await api("/notes", "POST", { title: "Binned one", markdown: "x" });
+  await api(`/notes/${binned._id}`, "DELETE");
+  const page = await openApp(t);
+  const firstArchive = await exportArchive(page, true);
+  reset();
+  await api("/notes", "POST", { title: "Second", markdown: "two" });
+  await api("/notes", "POST", { title: "Third", markdown: "three" });
+  const other = await api("/notes", "POST", { title: "Binned two", markdown: "y" });
+  await api(`/notes/${other._id}`, "DELETE");
+  await page.reload();
+  const secondArchive = await exportArchive(page, true);
+  reset();
+  // The first archive's note changed here, so its review needs a choice.
+  getSqlite()
+    .prepare("INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, 'First', 'edited', '[]', 'default', 1, 2)")
+    .run(first._id);
+  await page.reload();
+
+  let failing = true;
+  await page.route("**/api/library/imports/*/batches/*", (route) =>
+    failing ? route.fulfill({ status: 500, json: { error: "Internal server error" } }) : route.fallback(),
+  );
+  const dialog = await chooseArchive(page, firstArchive);
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByRole("button", { name: "Import all as copies" }).click();
+  await dialog.getByRole("button", { name: "Import 2 notes" }).click();
+  await dialog.getByRole("alert").getByText("The local server hit a problem, so nothing was imported. Try again.").waitFor();
+  failing = false;
+
+  // Even the same archive starts over: no earlier choice or Trash tick.
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await chooseAnother(page, dialog, firstArchive);
+  await dialog.getByText("Choose Import as copy or Skip for 1 changed note").waitFor();
+  assert.equal(await dialog.getByRole("checkbox").isChecked(), false);
+  await dialog.getByRole("button", { name: "Import all as copies" }).click();
+  failing = true;
+  await dialog.getByRole("button", { name: "Import 1 note" }).click();
+  await dialog.getByRole("alert").getByText("The local server hit a problem, so nothing was imported. Try again.").waitFor();
+  failing = false;
+
+  // An unreadable archive in between leaves nothing behind either.
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await chooseAnother(page, dialog, strToU8("not a zip"));
+  await dialog.getByRole("alert").getByText("isn’t an Inkleaf library archive").waitFor();
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await chooseAnother(page, dialog, secondArchive);
+  await dialog.locator("[data-import-summary]").getByText("other.zip holds 3 notes").waitFor();
+  assert.equal(await dialog.getByRole("checkbox").isChecked(), false, "Trash is opt-in per archive");
+  await dialog.getByRole("button", { name: "Import 2 notes" }).click();
+  await dialog.locator("[data-import-done]").getByText("Imported 2 notes.").waitFor();
+  assert.deepEqual(rows().map((r) => r.title).sort(), ["First", "Second", "Third"]);
+});
+
+test("a different archive after a failed stale refresh starts from a clean review", async (t) => {
+  reset();
+  await api("/notes", "POST", { title: "First", markdown: "one" });
+  const page = await openApp(t);
+  const firstArchive = await exportArchive(page);
+  reset();
+  await api("/notes", "POST", { title: "Second", markdown: "two" });
+  await page.reload();
+  const secondArchive = await exportArchive(page);
+  reset();
+  await page.reload();
+  let previews = 0;
+  await page.route("**/api/library/imports/preview", (route) =>
+    ++previews === 2 ? route.fulfill({ status: 500, json: { error: "Internal server error" } }) : route.fallback(),
+  );
+  await page.route("**/api/library/imports/*/commit", (route) =>
+    route.fulfill({ status: 409, json: { error: "Stale", code: "IMPORT_STALE", notes: [] } }),
+  );
+  const dialog = await chooseArchive(page, firstArchive);
+  await dialog.getByRole("button", { name: "Import 1 note" }).click();
+  await dialog.getByRole("alert").getByText("The local server hit a problem, so nothing was imported. Try again.").waitFor();
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await chooseAnother(page, dialog, secondArchive);
+  await dialog.locator("[data-import-summary]").getByText("other.zip holds 1 note").waitFor();
+  assert.equal((await counts(dialog)).New, 1);
+  assert.equal(rows().length, 0);
+});
+
+test("a byte order mark and CRLF survive export and import, in batches and in chunks", async (t) => {
+  reset();
+  const target = "1".repeat(24);
+  const fixtures = [
+    { id: target, title: "Plain", markdown: "Plain\r\n" },
+    { id: "2".repeat(24), title: "Small BOM", markdown: "\ufeff# Small\r\n\r\nBody\r\n" },
+    { id: "3".repeat(24), title: "Two BOMs", markdown: "\ufeff\ufeffTwice\r\n" },
+    { id: "4".repeat(24), title: "Linked BOM", markdown: `\ufeffTo ${link("Plain", target)}\r\n` },
+    // Over the JSON limit, with characters that straddle chunk boundaries.
+    { id: "5".repeat(24), title: "Large BOM", markdown: "\ufeff" + "果樹園 orchard\r\n\r\n".repeat(260_000) },
+    { id: "6".repeat(24), title: "Large linked BOM", markdown: `\ufeff${link("Plain", target)}\r\n\r\n` + `${"Pears and quinces. ".repeat(100)}\r\n\r\n`.repeat(2_900) },
+  ];
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, ?, '[]', 'default', ?, ?)",
+  );
+  fixtures.forEach((f, i) => insert.run(f.id, f.title, f.markdown, 1_000 + i, 2_000 + i));
+  const page = await openApp(t, { timeout: 60000 });
+  const archive = await exportArchive(page);
+  reset();
+  await page.reload();
+  const chunked = new Set();
+  let batches = 0;
+  page.on("request", (r) => {
+    const chunk = r.url().match(/\/notes\/([0-9a-f]{24})\/chunks\//);
+    if (chunk) chunked.add(chunk[1]);
+    if (r.url().includes("/batches/")) batches++;
+  });
+  const dialog = await chooseArchive(page, archive);
+  await dialog.getByRole("button", { name: "Import 6 notes" }).click();
+  await dialog.locator("[data-import-done]").getByText("Imported 6 notes.").waitFor();
+  assert.deepEqual([...chunked].sort(), [fixtures[4].id, fixtures[5].id]);
+  assert.ok(batches > 0);
+  const plain = rows().find((r) => r.title === "Plain").id;
+  for (const f of fixtures) {
+    const saved = rows().find((r) => r.title === f.title).markdown;
+    // Compare without printing megabytes on failure.
+    assert.ok(saved === f.markdown.replaceAll(target, plain), `${f.title} kept its exact text`);
+  }
+});
+
+// Replaces workers with ones that answer a link scan only when released.
+const holdWorkers = () => {
+  window.__held = [];
+  window.Worker = class {
+    postMessage({ id }) {
+      window.__held.push(() => {
+        this.onmessage?.({ data: { id, started: true } });
+        this.onmessage?.({ data: { id, result: { tokens: [] } } });
+      });
+    }
+    terminate() {}
+  };
+};
+
+test("cancelling during the final link scan returns to the start", async (t) => {
+  reset();
+  await api("/notes", "POST", { title: "Linked", markdown: `To ${link("T", "a".repeat(24))}\n` });
+  const page = await openApp(t, { init: holdWorkers });
+  const archive = await exportArchive(page);
+  reset();
+  await page.reload();
+  let previews = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/imports/preview")) previews++;
+  });
+  const dialog = await chooseArchive(page, archive);
+  const held = (n) => page.waitForFunction((count) => window.__held.length === count, n);
+  const release = (i) => page.evaluate((index) => window.__held[index](), i);
+  const cancelled = dialog.getByRole("status").getByText("Import cancelled. Nothing was imported.");
+  await held(1);
+  await dialog.getByText("Checking 1 of 1 note…").waitFor();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  // The dialog answers at once, without waiting for the scan.
+  await cancelled.waitFor();
+  await dialog.getByRole("button", { name: "Choose archive…" }).waitFor();
+  // The late reply changes nothing.
+  await release(0);
+  await page.waitForTimeout(200);
+  await cancelled.waitFor();
+  assert.equal(previews, 0);
+
+  // Escape works the same way, and then closes the dialog.
+  await chooseAnother(page, dialog, archive);
+  await held(2);
+  await page.keyboard.press("Escape");
+  await cancelled.waitFor();
+  await release(1);
+  // The next import isn't affected by the abandoned scans.
+  await chooseAnother(page, dialog, archive);
+  await held(3);
+  await release(2);
+  await dialog.getByRole("button", { name: "Import 1 note" }).waitFor();
+  assert.equal(rows().length, 0);
+});
+
+// Holds the read of every picked file until the test releases it by name.
+const holdFiles = () => {
+  const read = File.prototype.arrayBuffer;
+  window.__files = {};
+  File.prototype.arrayBuffer = function () {
+    return new Promise((resolve) => {
+      window.__files[this.name] = () => resolve(read.call(this));
+    });
+  };
+};
+
+/** Click Choose archive… and return the native chooser without answering it. */
+async function openChooser(page, dialog) {
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    dialog.getByRole("button", { name: "Choose archive…" }).click(),
+  ]);
+  return chooser;
+}
+
+const asFile = (name, bytes) => ({ name, mimeType: "application/zip", buffer: Buffer.from(bytes) });
+
+/** Two archives: "Slow" with one note and "Quick" with two. */
+async function twoArchives(page) {
+  reset();
+  await api("/notes", "POST", { title: "Slow", markdown: "a" });
+  const slow = await exportArchive(page);
+  reset();
+  await api("/notes", "POST", { title: "Quick 1", markdown: "b" });
+  await api("/notes", "POST", { title: "Quick 2", markdown: "c" });
+  await page.reload();
+  const quick = await exportArchive(page);
+  reset();
+  await page.reload();
+  return { slow, quick };
+}
+
+test("an archive that is still opening can be cancelled, and never replaces a later one", async (t) => {
+  const page = await openApp(t, { init: holdFiles });
+  const { slow, quick } = await twoArchives(page);
+  const release = (name) => page.evaluate((n) => window.__files[n](), name);
+  const opened = (name) => page.waitForFunction((n) => !!window.__files[n], name);
+  await page.getByRole("button", { name: "Import library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import library" });
+  const cancelled = dialog.getByRole("status").getByText("Import cancelled. Nothing was imported.");
+
+  await (await openChooser(page, dialog)).setFiles(asFile("slow.zip", slow));
+  await opened("slow.zip");
+  // No second archive can be chosen while one is opening.
+  assert.equal(await dialog.getByRole("button", { name: "Choose archive…" }).count(), 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await cancelled.waitFor();
+
+  await (await openChooser(page, dialog)).setFiles(asFile("quick.zip", quick));
+  await opened("quick.zip");
+  await release("quick.zip");
+  const summary = dialog.locator("[data-import-summary]");
+  await summary.getByText("quick.zip holds 2 notes").waitFor();
+  await release("slow.zip");
+  await page.waitForTimeout(300);
+  assert.match(await summary.innerText(), /^quick\.zip holds 2 notes/);
+  await dialog.getByRole("button", { name: "Import 2 notes" }).click();
+  await dialog.locator("[data-import-done]").getByText("Imported 2 notes.").waitFor();
+  assert.deepEqual(rows().map((r) => r.title).sort(), ["Quick 1", "Quick 2"]);
+});
+
+test("an abandoned archive landing during the commit doesn't disturb the import", async (t) => {
+  const page = await openApp(t, { init: holdFiles });
+  const { slow, quick } = await twoArchives(page);
+  const committing = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  await page.route("**/api/library/imports/*/commit", async (route) => {
+    committing.resolve();
+    await held.promise;
+    await route.fallback();
+  });
+  await page.getByRole("button", { name: "Import library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import library" });
+  await (await openChooser(page, dialog)).setFiles(asFile("slow.zip", slow));
+  await page.waitForFunction(() => !!window.__files["slow.zip"]);
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("status").getByText("Import cancelled").waitFor();
+  await (await openChooser(page, dialog)).setFiles(asFile("quick.zip", quick));
+  await page.waitForFunction(() => !!window.__files["quick.zip"]);
+  await page.evaluate(() => window.__files["quick.zip"]());
+  await dialog.getByRole("button", { name: "Import 2 notes" }).click();
+  await committing.promise;
+  await page.evaluate(() => window.__files["slow.zip"]());
+  await page.waitForTimeout(300);
+  await dialog.getByRole("status").getByText("Saving the imported notes…").waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Cancel import" }).isDisabled(), true);
+  held.resolve();
+  await dialog.locator("[data-import-done]").getByText("Imported 2 notes.").waitFor();
+  assert.equal(rows().length, 2);
+});
+
+test("with two pickers open, only the latest is read and it stays cancellable", async (t) => {
+  const page = await openApp(t, { init: holdFiles });
+  const { slow, quick } = await twoArchives(page);
+  await page.getByRole("button", { name: "Import library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import library" });
+  const cancelled = dialog.getByRole("status").getByText("Import cancelled. Nothing was imported.");
+  const first = await openChooser(page, dialog);
+  // Cancel works while the picker itself is open.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await cancelled.waitFor();
+  const second = await openChooser(page, dialog);
+  await first.setFiles(asFile("slow.zip", slow));
+  await second.setFiles(asFile("quick.zip", quick));
+  await page.waitForFunction(() => !!window.__files["quick.zip"]);
+  await page.evaluate(() => window.__files["slow.zip"]?.());
+  await page.waitForTimeout(300);
+  assert.equal(await dialog.locator("[data-import-summary]").count(), 0);
+  await page.keyboard.press("Escape");
+  await cancelled.waitFor();
+  await page.evaluate(() => window.__files["quick.zip"]());
+  await page.waitForTimeout(300);
+  await cancelled.waitFor();
+  await dialog.getByRole("button", { name: "Choose archive…" }).waitFor();
+});
+
+test("dismissing the picker returns to the start", async (t) => {
+  const page = await openApp(t, {
+    init: () => {
+      HTMLInputElement.prototype.click = function () {
+        window.__picker = this;
+      };
+    },
+  });
+  await page.getByRole("button", { name: "Import library" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import library" });
+  await dialog.getByRole("button", { name: "Choose archive…" }).click();
+  await page.waitForFunction(() => !!window.__picker);
+  assert.equal(await dialog.getByRole("button", { name: "Choose archive…" }).count(), 0);
+  await page.evaluate(() => window.__picker.dispatchEvent(new Event("cancel")));
+  await dialog.getByRole("button", { name: "Choose archive…" }).waitFor();
+  assert.equal(await dialog.locator("[data-import-notice]").count(), 0);
+});
+
+test("a note the commit can't check moves to the rejected list, and the rest import", async (t) => {
+  const heap = importSettings.parseHeapMb;
+  t.after(() => (importSettings.parseHeapMb = heap));
+  importSettings.parseHeapMb = 64;
+  reset();
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, ?, '[]', 'default', ?, ?)",
+  );
+  const dense = `${link("Fine", "3".repeat(24))}\n\n` + "Pears\n\n".repeat(60_000);
+  insert.run("1".repeat(24), "Dense one", dense, 1, 1);
+  insert.run("2".repeat(24), "Dense two", dense, 2, 2);
+  insert.run("3".repeat(24), "Fine", `To ${link("One", "1".repeat(24))}\n`, 3, 3);
+  const page = await openApp(t, { timeout: 60000 });
+  const archive = await exportArchive(page);
+  reset();
+  await page.reload();
+  const commits = [];
+  page.on("response", (r) => {
+    if (r.url().endsWith("/commit")) commits.push(r.status());
+  });
+  const dialog = await chooseArchive(page, archive);
+  await dialog.getByRole("button", { name: "Import 3 notes" }).click();
+  await dialog.locator("[data-import-notice]").getByText("2 notes couldn’t be imported").waitFor();
+  const rejected = dialog.locator("[data-import-rejected]").getByRole("listitem");
+  assert.deepEqual(await rejected.allInnerTexts(), [
+    "Dense one has links, but its text is too complex to check them",
+    "Dense two has links, but its text is too complex to check them",
+  ]);
+  // The link to a dense note is now reported, and nothing was written.
+  assert.equal((await counts(dialog))["Notes with links to notes not imported"], 1);
+  assert.equal(rows().length, 0);
+  assert.equal(activeImportJobs(), 0);
+  assert.deepEqual(commits, [422]);
+  await dialog.getByRole("button", { name: "Import 1 note" }).click();
+  await dialog.locator("[data-import-done]").getByText("Imported 1 note.").waitFor();
+  assert.deepEqual(rows().map((r) => r.title), ["Fine"]);
+  assert.ok(!rows()[0].markdown.includes("1".repeat(24)), "the link became a placeholder");
+});
+
+test("a note over the density bound is rejected during the preview", async (t) => {
+  reset();
+  getSqlite()
+    .prepare("INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, 'Dense', ?, '[]', 'default', 1, 1)")
+    .run("1".repeat(24), `${link("X", "2".repeat(24))}\n\n` + "a\n\n".repeat(660_000));
+  await api("/notes", "POST", { title: "Fine", markdown: "fine" });
+  const page = await openApp(t, { timeout: 60000 });
+  const archive = await exportArchive(page);
+  reset();
+  await page.reload();
+  const dialog = await chooseArchive(page, archive);
+  await dialog.locator("[data-import-rejected]").getByText("Dense has links, but its text is too complex").waitFor();
+  await dialog.getByRole("button", { name: "Import 1 note" }).click();
+  await dialog.locator("[data-import-done]").getByText("Imported 1 note.").waitFor();
+});
+
+test("reading many small notes yields by time, not after every note", async (t) => {
+  reset();
+  const insert = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, ?, 'tiny', '[]', 'default', ?, 2)",
+  );
+  for (let i = 1; i <= 900; i++) insert.run(i.toString(16).padStart(24, "0"), `Note ${i}`, i);
+  const page = await openApp(t);
+  const archive = await exportArchive(page);
+  reset();
+  await page.reload();
+  // Browsers clamp nested timers to 4 ms, so one per note adds up.
+  await page.evaluate(() => {
+    // Every reading of the clock takes 1 ms, so the work has a known length.
+    const now = performance.now.bind(performance);
+    let calls = 0;
+    performance.now = () => now() + calls++;
+    const original = window.setTimeout;
+    window.__timers = 0;
+    window.setTimeout = (fn, ms, ...args) => {
+      if (!ms) window.__timers++;
+      return original(fn, ms, ...args);
+    };
+  });
+  const dialog = await chooseArchive(page, archive);
+  await dialog.locator("[data-import-counts]").waitFor();
+  const timers = await page.evaluate(() => window.__timers);
+  assert.ok(timers >= 20, `${timers} timers: the page must still paint and handle Cancel`);
+  assert.ok(timers < 450, `${timers} timers for 900 notes`);
+});
+
+test("an import that can't be confirmed still refreshes the sidebar", async (t) => {
+  reset();
+  await api("/notes", "POST", { title: "Landed", markdown: "here" });
+  const page = await openApp(t, { timeout: 15000 });
+  const archive = await exportArchive(page);
+  reset();
+  await page.reload();
+  await page.route("**/api/library/imports/*", (route) =>
+    route.request().method() === "GET" ? route.abort("connectionreset") : route.fallback(),
+  );
+  await page.route("**/api/library/imports/*/commit", async (route) => {
+    await route.fetch({ url: base + new URL(route.request().url()).pathname });
+    await route.abort("connectionreset");
+  });
+  const dialog = await chooseArchive(page, archive);
+  await dialog.getByRole("button", { name: "Import 1 note" }).click();
+  await dialog.getByRole("alert").getByText("couldn’t confirm the import").waitFor();
+  assert.equal(rows().length, 1);
+  await page.locator("[data-note-row]").filter({ hasText: "Landed" }).waitFor();
+});
+
+for (const [what, reply] of [
+  ["a bare 500", { status: 500, json: { error: "Internal server error" } }],
+  ["a cut-off reply", { status: 200, contentType: "application/json", body: '{"id":"ab' }],
+]) {
+  test(`${what} to a commit that landed still shows the receipt`, async (t) => {
+    reset();
+    await api("/notes", "POST", { title: "Landed", markdown: "here" });
+    const page = await openApp(t, { timeout: 15000 });
+    const archive = await exportArchive(page);
+    reset();
+    await page.reload();
+    await page.route("**/api/library/imports/*/commit", async (route) => {
+      await route.fetch({ url: base + new URL(route.request().url()).pathname });
+      await route.fulfill(reply);
+    });
+    const dialog = await chooseArchive(page, archive);
+    await dialog.getByRole("button", { name: "Import 1 note" }).click();
+    await dialog.getByText("Imported 1 note").waitFor();
+    assert.equal(rows().length, 1);
+    await page.locator("[data-note-row]").filter({ hasText: "Landed" }).waitFor();
+  });
+
+  test(`${what} to a commit that never ran says nothing was imported`, async (t) => {
+    reset();
+    await api("/notes", "POST", { title: "Lost", markdown: "here" });
+    const page = await openApp(t, { timeout: 15000 });
+    const archive = await exportArchive(page);
+    reset();
+    await page.reload();
+    let checks = 0;
+    await page.route("**/api/library/imports/*", (route) => {
+      if (route.request().method() === "GET") checks++;
+      return route.fallback();
+    });
+    await page.route("**/api/library/imports/*/commit", (route) => route.fulfill(reply));
+    const dialog = await chooseArchive(page, archive);
+    await dialog.getByRole("button", { name: "Import 1 note" }).click();
+    const alert = dialog.getByRole("alert");
+    await alert.getByText("nothing was imported").waitFor();
+    assert.doesNotMatch(await alert.innerText(), /JSON|Internal/);
+    assert.equal(checks, 1, "the claim must be checked first");
+    assert.equal(rows().length, 0);
+  });
+}
+
+test("cancelling between upload retries doesn't wait for the next one", async (t) => {
+  reset();
+  await api("/notes", "POST", { title: "Note", markdown: "body" });
+  const page = await openApp(t);
+  const archive = await exportArchive(page);
+  reset();
+  await page.reload();
+  const fourth = Promise.withResolvers();
+  let attempts = 0;
+  await page.route("**/api/library/imports/*/batches/*", async (route) => {
+    await route.abort("connectionreset");
+    if (++attempts === 4) fourth.resolve();
+  });
+  const dialog = await chooseArchive(page, archive);
+  await dialog.getByRole("button", { name: "Import 1 note" }).click();
+  await fourth.promise;
+  await page.waitForTimeout(100);
+  // The next retry is about two seconds away.
+  await dialog.getByRole("button", { name: "Cancel import" }).click();
+  await dialog.getByRole("status").getByText("Import cancelled").waitFor({ timeout: 1000 });
+  assert.equal(attempts, 4);
+});
+
+test("comparing with the library has a Cancel button", async (t) => {
+  reset();
+  await api("/notes", "POST", { title: "Note", markdown: "body" });
+  const page = await openApp(t);
+  const archive = await exportArchive(page);
+  const held = Promise.withResolvers();
+  await page.route("**/api/library/imports/preview", async (route) => {
+    await held.promise;
+    await route.abort().catch(() => {});
+  });
+  const dialog = await chooseArchive(page, archive);
+  await dialog.getByRole("status").getByText("Comparing with this library…").waitFor();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await dialog.getByRole("status").getByText("Import cancelled").waitFor();
+  held.resolve();
 });

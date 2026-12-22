@@ -2,6 +2,7 @@ import { app } from "./app.js";
 import { config } from "./config.js";
 import { getSqlite } from "./db/sqlite.js";
 import { startLinkIndexer, stopLinkIndexer } from "./services/links.service.js";
+import { stopImportParsers } from "./services/library-import.service.js";
 import { startSyncLoop } from "./services/sync.service.js";
 
 function start() {
@@ -21,10 +22,11 @@ function start() {
   startLinkIndexer();
   startSyncLoop();
 
-  // Stop the parser worker, then let the signal take its default action.
+  // Stop the link parsers, then let the signal take its default action.
   // Pending link work stays queued in SQLite for the next start.
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
+      stopImportParsers();
       const deadline = new Promise((resolve) =>
         setTimeout(resolve, 2000).unref(),
       );

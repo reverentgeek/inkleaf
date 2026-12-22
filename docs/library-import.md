@@ -6,10 +6,10 @@ Import is additive. It never overwrites, moves to Trash or deletes an existing n
 
 ## What happens
 
-1. **Read.** The webview reads the ZIP and verifies it before anything reaches Express. See [archive checks](#archive-checks). A damaged archive is rejected as a whole, with a list of specific problems. Nothing is logged.
-2. **Check each note.** A note over the [note limit](#limits), with a title and tags too long to import, or with links that can't be checked is left out and listed with its reason. Links are parsed only in bodies that contain `inkleaf:note/`, in a dedicated worker with a 30-second limit per body, so the Links panel's worker is never delayed.
+1. **Read.** The webview reads the ZIP and verifies it before anything reaches Express. See [archive checks](#archive-checks). A damaged archive is rejected as a whole, with a list of specific problems. Reading yields to the page after about 16 ms of work, not after every note, because browsers clamp repeated timers to 4 ms. Nothing is logged.
+2. **Check each note.** A note over the [note limit](#limits), with a title and tags too long to import, or with links that can't be checked is left out and listed with its reason. Links are parsed only in bodies that contain `inkleaf:note/`, in a dedicated worker with a 30-second limit per body, so the Links panel's worker is never delayed. **Cancel** and Escape return to the start at once, without waiting for a scan in progress.
 3. **Preview.** The webview sends metadata only, in batches of up to 500 notes: ID, title, tags, notebook, dates, trash marker, byte count, SHA-256 and the IDs the note links to. Express compares them with the library and writes nothing: no note, revision, FTS row, link-index entry, sync state, provider call or staging table. Every batch must report the same import receipt number. If another import commits in between, the preview starts over.
-4. **Choose.** The dialog shows the counts and lists that need a decision. See [choices](#choices). It discloses that imported notes sync to the configured Atlas database and may trigger billed embedding requests. **Cancel** closes it with nothing written.
+4. **Choose.** The dialog shows the counts and lists that need a decision. See [choices](#choices). It discloses that imported notes sync to the configured Atlas database and may trigger billed embedding requests. **Cancel** closes it with nothing written. Choosing another archive, for example with **Try again** after a failure, clears the earlier preview, choices and Trash selection. Only one archive opens at a time: **Cancel** works while the file dialog is open or the file is being read, and an abandoned archive never replaces a later one.
 5. **Upload.** After confirmation, the webview opens a job with a random 32-hex-digit ID and uploads the chosen bodies. See [uploads](#uploads). Cancelling deletes the job and its staged data.
 6. **Commit.** Express verifies everything, rewrites links and inserts all notes and the receipt in one SQLite transaction. See [commit](#commit). Then it requests one sync cycle and queues link indexing. The dialog refreshes notes and Trash without touching drafts.
 
@@ -50,7 +50,7 @@ Small notes travel in JSON batches of at most 200 notes and the 5 MB JSON limit,
 - `PUT /api/library/imports/:id/notes/:noteId` with the note's metadata as JSON: everything but the body, including `bytes` and `sha256`.
 - `PUT /api/library/imports/:id/notes/:noteId/chunks/:index` with `Content-Type: application/octet-stream` and exactly 1 MiB of the UTF-8 body, except the last chunk. A route-scoped raw parser accepts at most 1 MiB.
 
-The JSON limit doesn't change. Every upload is idempotent and checked as it arrives:
+The JSON limit doesn't change. Every upload is idempotent and checked as it arrives. The webview decodes bodies for JSON batches with `utf8DecodeExact`, which keeps a leading byte order mark. A plain `TextDecoder` drops it, and the body then fails its size and digest check.
 
 - A batch's notes must be part of the job and marked for batches. Each body must match its `bytes` and `sha256`, and its metadata the previewed fingerprint. Repeating a batch with the same contents succeeds, and so does a note already staged with the same metadata and digest under another batch number. Different contents under the same number, or different details for a staged note, return `409 IMPORT_BATCH_CONFLICT`.
 - A chunk must have the exact length its index implies. Repeating identical bytes succeeds. Different bytes for a stored chunk return `409 IMPORT_CHUNK_CONFLICT`.
@@ -67,7 +67,7 @@ The webview retries each request up to four times on network errors and 502–50
 1. **Completeness.** Missing notes or chunks return `409 IMPORT_INCOMPLETE` with `missing: { notes, chunks: [{ id, indexes }] }`. The webview uploads them again and retries, at most twice.
 2. **Verification.** Each chunked body is reassembled and checked against the manifest's byte count and SHA-256, then decoded as strict UTF-8. A mismatch returns `422 IMPORT_CORRUPT` with the note ID, and nothing is published.
 3. **Freshness.** Express classifies every entry again. If anything differs from what the preview observed, or another import committed since, it returns `409 IMPORT_STALE` with the changed note IDs. The dialog says so, previews again and asks again only about the changed notes.
-4. **Rewrite.** Bodies that contain the link prefix are parsed in a worker thread with a 60-second limit each, outside the write lock, and the rewritten text is staged.
+4. **Rewrite.** Bodies that contain the link prefix are parsed in a child process with a 60-second limit each, 30 seconds to start and a fixed heap, outside the write lock, and the rewritten text is staged. Notes that can't be parsed return `422 IMPORT_NOTE_UNREADABLE` with all their IDs in `notes`. The dialog moves them to **Can’t be imported**, previews again and waits for a new confirmation. Links to them become placeholders. See [dense notes](#dense-notes).
 5. **Transaction.** `BEGIN IMMEDIATE` rechecks the observed versions, the receipt number, that no note with an archived source ID appeared since the preview (for example through a sync pull) unless it was the previewed same-ID match, and that no new ID is taken, then inserts every note with one `INSERT … SELECT` from staging, writes the receipt and commits. Imported notes keep title, body, tags, notebook, creation time and trash state, including `deleted_at`. Their `updated_at` is the local commit time. The archive's modification time is kept in the receipt. They get `dirty = 1`, `purge_pending = 0` and `embedding_pending = 1` for non-empty bodies. Imported Trash keeps that pending embedding, and the embedding queue skips deleted notes until they're restored, so they stay out of search and provider calls. The insert trigger queues link indexing.
 6. After `COMMIT`, staging is released, `requestSync()` runs once and the link indexer starts. A replayed or failed commit doesn't request a sync.
 
@@ -77,7 +77,7 @@ Any failure before `COMMIT` rolls back every note and the receipt. Failures othe
 
 `library_import_receipts` holds one row per committed import: its ID, a hash of the job request, the archive's export time, the commit time and counts. `library_import_entries` holds the ID map: for each source ID, the local ID, whether it was imported, reused or a placeholder, the fingerprint, the archive's modification time and the version the import applied. Receipts never hold a second copy of note bodies or titles.
 
-A commit whose reply is lost can be retried safely. A committed job returns its receipt with `replayed: true` and writes nothing. Concurrent commit requests share one result. `POST /api/library/imports` with the same request also returns the receipt once committed. If the webview still can't reach Express after its retries, it asks `GET /api/library/imports/:id`. If it can't confirm either way, it says so: opening **Import library** again offers the imported notes for reuse, never copies.
+A commit whose reply is lost can be retried safely. A committed job returns its receipt with `replayed: true` and writes nothing. Concurrent commit requests share one result. `POST /api/library/imports` with the same request also returns the receipt once committed. Nothing after the SQLite commit can fail the request: a sync or link index request that throws is only logged. If a commit ends without one of the documented `IMPORT_` codes, for example a lost or cut-off reply or a bare `500`, the webview asks `GET /api/library/imports/:id`. It shows the receipt if the import was saved, and says that nothing was imported only if the job is still waiting for a commit or is gone without a receipt. If it can't confirm either way, it refreshes the note lists and says so: opening **Import library** again offers the imported notes for reuse, never copies.
 
 ## Import API
 
@@ -109,7 +109,7 @@ The desktop app reads an archive only through the open dialog. The dialog adds t
 - Encrypted entries, compression other than stored or DEFLATE, ZIP64, multi-disk archives, overlapping entries and sizes that disagree with the local header.
 - Duplicate paths after NFC normalization and case folding.
 - More entries than 10,002, total expanded size above the body limit plus 32 MiB for the manifest, or an entry over 64 KiB that expands more than 1,100 times its compressed size.
-- A missing, oversized, damaged, non-UTF-8 or invalid manifest, using `validateLibraryManifest`: unsupported versions, duplicate IDs, bad timestamps and trash markers in an archive without Trash.
+- A missing, damaged, non-UTF-8 or invalid manifest, or one over 32 MiB, using `validateLibraryManifest`: unsupported versions, duplicate IDs, bad timestamps and trash markers in an archive without Trash.
 - Bodies that are missing, unlisted, a different size from the manifest, fail their CRC or SHA-256, or aren't valid UTF-8.
 
 Decompression stops as soon as an entry exceeds its declared size.
@@ -123,9 +123,25 @@ Decompression stops as soon as an entry exceeds its declared size.
 | Total Markdown | 256 MiB |
 | Markdown per note | 8 MiB (8,388,608 bytes), the same as a save |
 | Title and tags per note | 1 MiB as JSON |
+| `manifest.json` | 32 MiB uncompressed. Export stops at the same limit. |
 | Link targets per note | 10,000 |
 
 The dialog states these limits before you choose a file.
+
+### Dense notes
+
+Parsing links takes memory per block, not per byte. Eight megabytes of prose needs about 256 MB of heap, while a few megabytes of one-word paragraphs can need more than 4 GB. Largest documents that parsed in 4 GB with Node 26 on an Apple silicon Mac:
+
+| Shape | Parsed in 4 GB | Heap per block |
+| --- | --- | --- |
+| One-line paragraphs | 557,000 | about 7 KB |
+| List items | 356,000 | about 11 KB, or 4.5 KB when empty |
+| Headings | 690,000 | about 5.5 KB, or 1.7 KB when empty |
+| Table rows of four columns | fewer than 188,000 | about 1 KB plus 5.5 KB per filled cell or 1.2 KB per empty cell |
+
+`exceedsParseMemory` in `@inkleaf/note-links` estimates this from the text, in well under a second for 8 MiB, and the preview rejects a linked note that would need more than 4 GB. It charges each block about 10% less than the least measured, counts only the table cells that are there, and counts nothing in code, HTML blocks and block quotes. So it is meant to err towards accepting: some notes that need more pass the preview, then fail in the commit, which names them. The tests compare it with real parses for each common shape. A few odd mixtures of blocks can still count slightly high.
+
+The commit parses in a child process with a 4 GB heap (`parseHeapMb`). The limit is explicit because Node's default depends on the machine's memory. It isn't reserved: ordinary notes use a few hundred megabytes at most, and the process ends with the commit. The child parses in a worker thread of its own, so its main thread can exit at once when Express stops, even during a parse. `--max-old-space-size` sets the heap of that thread too, and overrides `resourceLimits`. Cancelling a commit and a normal shutdown also end the child. On a computer with 8 GB, a note near the limit can cause heavy swapping. A child process is used instead of a worker thread because V8 sometimes aborts the whole process, and Express with it, when a worker runs out of memory, even with `resourceLimits`.
 
 ### Measurements
 
@@ -138,11 +154,11 @@ The dialog states these limits before you choose a file.
 | 10,000 notes and both reference notes | 15.2 MB | 220 ms | 1.9 s | 139 ms |
 | 10,000 notes of about 25 KB and both reference notes | 250.2 MB | 0.8 s | 43.6 s | 1.76 s |
 
-Only the write transaction holds the SQLite write lock and blocks Express. Verification, reassembly and link rewriting yield between notes. In the largest run, most of the commit was parsing 6,000 linked 25 KB bodies in the worker. The backend's resident memory peaked near 1 GB in that run, because staging, the strings being rewritten and the benchmark's own copy of the library were all in memory.
+Only the write transaction holds the SQLite write lock and blocks Express. Verification, reassembly and link rewriting yield between notes. In the largest run, most of the commit was parsing 6,000 linked 25 KB bodies. That run used a worker thread, before the parse moved to a child process. The backend's resident memory peaked near 1 GB in that run, because staging, the strings being rewritten and the benchmark's own copy of the library were all in memory.
 
 ## Tests
 
 - `packages/library-archive/tests/reader.test.ts` covers the archive checks with crafted ZIPs.
 - `backend/tests/library-import.test.ts` covers preview without writes, ID mapping, reuse, divergence, stale previews, chunk retries and conflicts, corrupt and missing chunks, cancellation, expiry, a restart before and after commit, lost replies, rollback, framed saves and logging.
-- `frontend/tests/library-import.test.mjs` runs the dialog in Chromium: Trash left out by default, round trip and reimport, a conflicting edit, an omitted trashed target, rejected files, cancellation mid-upload, a lost commit reply, a corrupted chunk, and both reference notes through export, chunked import with dropped requests, editing and saving.
+- `frontend/tests/library-import.test.mjs` runs the dialog in Chromium: Trash left out by default, round trip and reimport, a conflicting edit, an omitted trashed target, rejected files, cancellation mid-upload and during the last link scan, a different archive after a failed import, overlapping archive reads, notes too dense to parse, byte order marks and CRLF in batches and chunks, a lost commit reply, a corrupted chunk, and both reference notes through export, chunked import with dropped requests, editing and saving.
 - `pnpm test:desktop` restores the native export into an emptied library from **File › Import Library…**, then edits and saves both reference notes in WKWebView.

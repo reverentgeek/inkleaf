@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { zipSync, type Zippable } from "fflate";
+import { Zip, ZipDeflate, zipSync, type Zippable } from "fflate";
 import {
   LIBRARY_ARCHIVE_FORMAT,
+  LIBRARY_ARCHIVE_LIMITS,
   LIBRARY_ARCHIVE_VERSION,
   MANIFEST_PATH,
   IMPORT_CHUNK_BYTES,
@@ -15,6 +16,7 @@ import {
   importChunkLength,
   importFingerprint,
   manifestEntry,
+  manifestNoteBytes,
   serializeManifest,
   utf8DecodeExact,
   utf8Encode,
@@ -328,4 +330,49 @@ test("note requests frame metadata and exact bytes", () => {
   // utf8Encode agrees with Buffer, including lone surrogates.
   for (const s of ["", "abc", "é", "😀", "\ud800x", "x\udc00"])
     assert.deepEqual(Buffer.from(utf8Encode(s)), Buffer.from(s, "utf8"), JSON.stringify(s));
+});
+
+test("export can size a manifest exactly, and the reader accepts it up to the shared limit", async () => {
+  const max = LIBRARY_ARCHIVE_LIMITS.maxManifestBytes;
+  const digest = await bodyDigest(enc("x"));
+  const shape = (notes: LibraryManifest["notes"]): LibraryManifest => ({
+    format: LIBRARY_ARCHIVE_FORMAT,
+    version: LIBRARY_ARCHIVE_VERSION,
+    exportedAt: "2026-12-21T12:00:00.000Z",
+    includesTrash: true,
+    notes,
+  });
+  const size = (m: LibraryManifest) => Buffer.byteLength(serializeManifest(m));
+  const entries = [
+    record(1, "x"),
+    record(2, "x", { title: "果樹園 \"q\"\n\u0001\ud800", tags: ["a", "é/ü", ""] }),
+    record(3, "x", { deletedAt: "2026-01-03T00:00:00.000Z" }),
+  ].map((r) => manifestEntry(r, digest));
+  // The running total misses only the two line breaks around the list.
+  for (let n = 1; n <= entries.length; n++) {
+    const notes = entries.slice(0, n);
+    const sum = notes.reduce((total, note) => total + manifestNoteBytes(note), 0);
+    assert.equal(size(shape(notes)) - size(shape([])) - sum, 2, `${n} notes`);
+  }
+
+  // One byte decides, and the ratio check doesn't refuse repetitive metadata.
+  const empty = size(shape([manifestEntry(record(1, "x", { tags: [""] }), digest)]));
+  const padded = (extra: number) =>
+    build([record(1, "x", { tags: ["t".repeat(max - empty + extra)] })]);
+  assert.equal((await readLibraryArchive(await padded(0))).manifest.notes.length, 1);
+  await rejects(await padded(1), /manifest\.json is larger than 32 MB/);
+});
+
+test("the most compressible body export can stream passes the ratio check", () => {
+  const chunks: Uint8Array[] = [];
+  const zip = new Zip((error, chunk) => {
+    if (error) throw error;
+    chunks.push(chunk);
+  });
+  const file = new ZipDeflate("notes/a.md", { level: 6 });
+  zip.add(file);
+  file.push(new Uint8Array(32 * 1024 * 1024).fill(0x61), true);
+  zip.end();
+  const [entry] = listArchiveEntries(new Uint8Array(Buffer.concat(chunks)));
+  assert.equal(entry.uncompressedSize, 32 * 1024 * 1024);
 });

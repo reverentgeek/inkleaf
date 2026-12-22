@@ -12,7 +12,7 @@
 //
 // Never log note bodies, titles, archive paths or archive contents here.
 import { createHash } from "node:crypto";
-import { Worker } from "node:worker_threads";
+import { spawn, type ChildProcess } from "node:child_process";
 import type { DatabaseSync } from "node:sqlite";
 import { ObjectId } from "mongodb";
 import {
@@ -37,10 +37,11 @@ import {
 } from "@inkleaf/library-archive";
 import {
   applyRangeReplacements,
+  PARSE_HEAP_MB,
   exceedsParseBound,
+  exceedsParseMemory,
   mayContainBoundNoteLinks,
   normalizeTitle,
-  scanNoteLinks,
   type RangeReplacement,
 } from "@inkleaf/note-links";
 import { currentSqlite, getSqlite, parseTags } from "../db/sqlite.js";
@@ -54,8 +55,16 @@ export const importSettings = {
   maxAgeMs: 2 * 60 * 60_000,
   /** Open jobs, for example from two windows. */
   maxJobs: 2,
-  /** Per body, for the link rewrite in a worker thread. */
+  /** Per body, for the link rewrite in a child process. */
   parseTimeoutMs: 60_000,
+  /** For that process to start and load the parser. */
+  startTimeoutMs: 30_000,
+  /**
+   * Heap for that child. Set explicitly so the same archive imports on every
+   * machine: Node's default depends on installed memory. The child reaches it
+   * only while parsing a dense body, one body at a time per commit.
+   */
+  parseHeapMb: PARSE_HEAP_MB,
   now: () => Date.now(),
   /** Test hook: runs inside the commit transaction just before COMMIT. */
   beforeCommit: null as null | (() => void),
@@ -96,6 +105,8 @@ interface ImportJob {
   batches: Map<number, string>;
   cancelled: boolean;
   committing: Promise<LibraryImportReceipt> | null;
+  /** The commit's link parser, while it has one. */
+  parser: TargetParser | null;
   /** A permanent failure. Every later commit returns it. */
   failed: LibraryImportError | null;
 }
@@ -142,9 +153,20 @@ function ensureStaging(db: DatabaseSync): void {
   staged.add(db);
 }
 
+/** A commit in progress notices this before its transaction. */
+function cancel(job: ImportJob): void {
+  job.cancelled = true;
+  job.parser?.close();
+}
+
+/** Ends every import's link parser before the server exits. */
+export function stopImportParsers(): void {
+  for (const job of jobs.values()) cancel(job);
+}
+
 function release(job: ImportJob): void {
   jobs.delete(job.id);
-  job.cancelled = true;
+  cancel(job);
   try {
     job.db.prepare("DELETE FROM temp.library_import_staged WHERE job_id = ?").run(job.id);
     job.db.prepare("DELETE FROM temp.library_import_chunks WHERE job_id = ?").run(job.id);
@@ -170,9 +192,7 @@ export function sweepImportJobs(): void {
   const db = currentSqlite();
   for (const job of [...jobs.values()]) {
     if (job.db !== db) release(job);
-    // A commit in progress notices the cancellation before its transaction.
-    else if (now >= expiresAt(job))
-      job.committing ? (job.cancelled = true) : release(job);
+    else if (now >= expiresAt(job)) job.committing ? cancel(job) : release(job);
   }
 }
 
@@ -557,6 +577,7 @@ export function createImportJob(request: LibraryImportJobRequest): LibraryImport
     batches: new Map(),
     cancelled: false,
     committing: null,
+    parser: null,
     failed: null,
   };
   jobs.set(job.id, job);
@@ -623,8 +644,8 @@ export function importStatus(id: string): LibraryImportStatus {
 export function cancelImport(id: string): void {
   const job = jobs.get(id);
   if (!job) return;
-  job.cancelled = true;
-  if (!job.committing) release(job);
+  if (job.committing) cancel(job);
+  else release(job);
 }
 
 // --- Uploads ---------------------------------------------------------------------
@@ -848,91 +869,111 @@ export function stageChunk(id: string, noteId: string, index: number, data: Buff
     );
 }
 
-// --- Link rewriting in a worker thread ----------------------------------------------
+// --- Link rewriting in a child process ----------------------------------------------
 
-// Plain CommonJS evaluated in the worker. It returns the ID ranges of bound
-// links only. micromark is superlinear on giant paragraphs, so the parse runs
-// off the event loop and is abandoned after a timeout.
-const TARGET_WORKER = `
-const { parentPort, workerData } = require("node:worker_threads");
-import(workerData.parserUrl).then(({ scanNoteLinks }) => {
-  parentPort.on("message", ({ id, markdown }) => {
-    try {
-      const targets = [];
-      for (const o of scanNoteLinks(markdown).occurrences)
-        if (o.kind === "bound" && o.targetId) targets.push([o.targetId, o.targetStart, o.targetEnd]);
-      parentPort.postMessage({ id, targets });
-    } catch {
-      parentPort.postMessage({ id, failed: true });
-    }
+// ES module evaluated in the child. It returns the ID ranges of bound links
+// only. micromark is superlinear on giant paragraphs and needs several KB of
+// heap per block, so the parse runs outside this process with a time limit
+// and a fixed heap. A worker thread here isn't enough: V8 can abort the whole
+// process when a worker runs out of memory, despite its resourceLimits.
+//
+// The child parses in a worker thread of its own, so its main thread can
+// still exit when the server goes away mid-parse. --max-old-space-size also
+// sets that worker's heap, and overrides resourceLimits.
+const TARGET_CHILD = `
+import { Worker } from "node:worker_threads";
+process.on("disconnect", () => process.exit());
+const worker = new Worker(\`
+  const { parentPort, workerData } = require("node:worker_threads");
+  import(workerData).then(({ scanNoteLinks }) => {
+    parentPort.on("message", ({ id, markdown }) => {
+      try {
+        const targets = [];
+        for (const o of scanNoteLinks(markdown).occurrences)
+          if (o.kind === "bound" && o.targetId) targets.push([o.targetId, o.targetStart, o.targetEnd]);
+        parentPort.postMessage({ id, targets });
+      } catch {
+        parentPort.postMessage({ id, failed: true });
+      }
+    });
+    parentPort.postMessage({ ready: true });
   });
-  parentPort.postMessage({ ready: true });
-}, () => parentPort.postMessage({ ready: false }));
+\`, { eval: true, execArgv: [], workerData: process.argv[1] });
+worker.on("message", (message) => process.send(message));
+worker.on("error", () => process.exit(1));
+worker.on("exit", () => process.exit(1));
+process.on("message", (message) => worker.postMessage(message));
 `;
 
 type TargetRange = [string, number, number];
-type TargetMessage = { ready?: boolean; id?: number; targets?: TargetRange[]; failed?: boolean };
+type TargetMessage = { ready?: true; id?: number; targets?: TargetRange[]; failed?: true };
 
-const inlineTargets = (markdown: string): TargetRange[] =>
-  scanNoteLinks(markdown)
-    .occurrences.filter((o) => o.kind === "bound" && o.targetId)
-    .map((o) => [o.targetId!, o.targetStart!, o.targetEnd!]);
+/** The parser never loaded, which says nothing about the note. */
+class ParserUnavailable extends Error {}
 
 /**
- * Bound link ranges, parsed in one worker thread per commit. A parse that
- * runs past the timeout terminates the worker; the next parse starts a new
- * one. Without threads it parses inline, like the link indexer.
+ * Bound link ranges, parsed in one child process per commit. A parse that
+ * runs past the timeout or out of memory ends the child; the next parse
+ * starts a new one.
  */
 class TargetParser {
-  private worker: Worker | null = null;
+  private child: ChildProcess | null = null;
   private ready: Promise<boolean> | null = null;
   private nextId = 0;
-  private inline = false;
 
-  constructor(private readonly timeoutMs: number) {}
+  constructor(
+    private readonly timeoutMs: number,
+    private readonly heapMb: number,
+    private readonly startTimeoutMs: number,
+  ) {}
 
   private start(): Promise<boolean> {
     if (this.ready) return this.ready;
-    try {
-      const worker = new Worker(TARGET_WORKER, {
-        eval: true,
-        execArgv: [],
-        workerData: { parserUrl: import.meta.resolve("@inkleaf/note-links") },
-      });
-      this.worker = worker;
-      this.ready = new Promise<boolean>((resolve) => {
-        const onMessage = (message: TargetMessage) => {
-          if (!("ready" in message)) return;
-          worker.off("message", onMessage);
-          resolve(message.ready === true);
-        };
-        worker.on("message", onMessage);
-        worker.once("error", () => resolve(false));
-        worker.once("exit", () => resolve(false));
-      });
-    } catch {
-      this.inline = true;
-      this.ready = Promise.resolve(false);
-    }
+    const child = spawn(
+      process.execPath,
+      [
+        `--max-old-space-size=${this.heapMb}`,
+        "--input-type=module",
+        "--eval",
+        TARGET_CHILD,
+        import.meta.resolve("@inkleaf/note-links"),
+      ],
+      {
+        // No credentials or NODE_OPTIONS. Windows can't start without SystemRoot.
+        env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        serialization: "advanced",
+      },
+    );
+    this.child = child;
+    this.ready = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(resolve, this.startTimeoutMs, false);
+      const settle = (ready: boolean) => {
+        clearTimeout(timer);
+        resolve(ready);
+      };
+      child.once("message", (message: TargetMessage) => settle(message.ready === true));
+      child.on("error", () => settle(false));
+      child.once("exit", () => settle(false));
+    });
     return this.ready;
   }
 
   async parse(markdown: string): Promise<TargetRange[]> {
-    if (this.inline) return inlineTargets(markdown);
     const ready = await this.start();
-    const worker = this.worker;
-    if (!ready || !worker) {
+    const child = this.child;
+    if (!ready || !child) {
       this.close();
-      throw new Error("parser-unavailable");
+      throw new ParserUnavailable("parser-unavailable");
     }
     const id = ++this.nextId;
     return new Promise<TargetRange[]>((resolve, reject) => {
       const finish = (error: Error | null, targets?: TargetRange[]) => {
         clearTimeout(timer);
-        worker.off("message", onMessage);
-        worker.off("exit", onExit);
+        child.off("message", onMessage);
+        child.off("exit", onExit);
         if (error) {
-          // A stuck or failed worker is replaced for the next body.
+          // A stuck or failed child is replaced for the next body.
           this.close();
           reject(error);
         } else resolve(targets!);
@@ -942,19 +983,21 @@ class TargetParser {
         if (message.failed || !message.targets) finish(new Error("parse-error"));
         else finish(null, message.targets);
       };
-      const onExit = () => finish(new Error("worker-exit"));
+      const onExit = () => finish(new Error("parser-exit"));
       const timer = setTimeout(() => finish(new Error("timeout")), this.timeoutMs);
-      worker.on("message", onMessage);
-      worker.once("exit", onExit);
-      worker.postMessage({ id, markdown });
+      child.on("message", onMessage);
+      child.once("exit", onExit);
+      // A child that already exited reports it here or through "exit".
+      child.send({ id, markdown }, (error) => {
+        if (error) finish(error);
+      });
     });
   }
 
   close(): void {
-    const worker = this.worker;
-    this.worker = null;
+    this.child?.kill("SIGKILL");
+    this.child = null;
     this.ready = null;
-    if (worker) void worker.terminate();
   }
 }
 
@@ -972,28 +1015,33 @@ export async function commitImport(id: string): Promise<LibraryImportReceipt> {
   const job = openJob(id);
   if (job.failed) throw job.failed;
   if (!job.committing) {
-    const run = runCommit(job);
+    // Every reply, including the first, carries the same explained error.
+    const run = runCommit(job).catch((error: unknown) => {
+      if (error instanceof LibraryImportError) throw error;
+      logFailure("commit failed", error);
+      throw new LibraryImportError(
+        500,
+        "IMPORT_FAILED",
+        "The import couldn’t be saved, so nothing was imported. Try again. If it keeps happening, restart Inkleaf and its local server.",
+      );
+    });
     job.committing = run;
     run.then(
       () => {},
-      (error) => {
+      (error: LibraryImportError) => {
         // Missing uploads can still arrive; other failures are final.
         if (job.committing === run) job.committing = null;
-        if (!(error instanceof LibraryImportError && error.code === "IMPORT_INCOMPLETE")) {
-          job.failed =
-            error instanceof LibraryImportError
-              ? error
-              : new LibraryImportError(
-                  500,
-                  "IMPORT_FAILED",
-                  "The import couldn’t be saved. Nothing was imported.",
-                );
-        }
+        if (error.code !== "IMPORT_INCOMPLETE") job.failed = error;
         if (job.cancelled) release(job);
       },
     );
   }
   return job.committing;
+}
+
+// Never the message, which could quote note content.
+function logFailure(what: string, error: unknown): void {
+  console.error(`Library import: ${what} (${(error as { code?: string })?.code ?? "error"})`);
 }
 
 const yieldLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -1102,28 +1150,38 @@ async function runCommit(job: ImportJob): Promise<LibraryImportReceipt> {
   );
   const unresolved = new Map<string, string[]>();
   const rewritten = new Map<string, TargetRange[]>();
-  const parser = new TargetParser(importSettings.parseTimeoutMs);
+  const unreadable: string[] = [];
+  const parser = new TargetParser(
+    importSettings.parseTimeoutMs,
+    importSettings.parseHeapMb,
+    importSettings.startTimeoutMs,
+  );
+  job.parser = parser;
   try {
   for (const entry of imports) {
     const markdown = String((readBody.get(job.id, entry.id) as { markdown: string }).markdown);
     if (!mayContainBoundNoteLinks(markdown)) continue;
-    if (exceedsParseBound(markdown))
-      throw new LibraryImportError(
-        422,
-        "IMPORT_NOTE_UNREADABLE",
-        "A note has links but is too large to check them. Nothing was imported.",
-        { noteId: entry.id },
-      );
+    if (exceedsParseBound(markdown) || exceedsParseMemory(markdown)) {
+      unreadable.push(entry.id);
+      continue;
+    }
     let targets: TargetRange[];
     try {
       targets = await parser.parse(markdown);
-    } catch {
-      throw new LibraryImportError(
-        422,
-        "IMPORT_NOTE_UNREADABLE",
-        "A note’s links couldn’t be checked. Nothing was imported.",
-        { noteId: entry.id },
-      );
+    } catch (error) {
+      // Cancelling ends the parser, which says nothing about the note.
+      stop();
+      if (error instanceof ParserUnavailable)
+        throw new LibraryImportError(
+          500,
+          "IMPORT_FAILED",
+          "Inkleaf couldn’t start its link checker. Nothing was imported. Restart the local server and try again.",
+        );
+      unreadable.push(entry.id);
+      continue;
+    } finally {
+      // Dense bodies can take a minute each. A job being saved isn't idle.
+      job.lastUsedAt = importSettings.now();
     }
     stop();
     rewritten.set(entry.id, targets);
@@ -1131,8 +1189,17 @@ async function runCommit(job: ImportJob): Promise<LibraryImportReceipt> {
       if (!map.has(target)) unresolved.set(target, []);
   }
   } finally {
+    job.parser = null;
     parser.close();
   }
+  // Report every such note at once, so the user leaves them out in one step.
+  if (unreadable.length)
+    throw new LibraryImportError(
+      422,
+      "IMPORT_NOTE_UNREADABLE",
+      "Some notes’ links couldn’t be checked. Nothing was imported.",
+      { notes: unreadable },
+    );
   // Each target without a destination gets one placeholder, reused from an
   // earlier import when one recorded it, so links stay repairable and never
   // reach an unrelated local note.
@@ -1167,6 +1234,7 @@ async function runCommit(job: ImportJob): Promise<LibraryImportReceipt> {
   const placeholders = [...map.entries()].filter(([, v]) => v.kind === "placeholder");
   importSettings.beforeTransaction?.();
   db.exec("BEGIN IMMEDIATE");
+  let counts: LibraryImportReceipt["counts"];
   try {
     // Recheck what the preview saw under the write lock: cheap reads only.
     if (receiptSeq(db) !== job.receiptSeq) throw stale([], "another-import");
@@ -1223,7 +1291,7 @@ async function runCommit(job: ImportJob): Promise<LibraryImportReceipt> {
           .get(job.id) as { n: number }
       ).n,
     );
-    const counts = {
+    counts = {
       imported: imports.length,
       active: imports.length - trash,
       trash,
@@ -1267,8 +1335,25 @@ async function runCommit(job: ImportJob): Promise<LibraryImportReceipt> {
     throw error;
   }
 
-  release(job);
-  importSettings.requestSync();
-  if (imports.length) requestLinkIndex();
-  return { ...readReceipt(db, job.id)!, replayed: false };
+  // The notes are saved, so nothing from here on may fail the import. The
+  // sync loop and the link index also find new notes without these requests.
+  for (const step of [
+    () => release(job),
+    () => importSettings.requestSync(),
+    () => imports.length && requestLinkIndex(),
+  ])
+    try {
+      step();
+    } catch (error) {
+      logFailure("a step after the commit failed", error);
+    }
+  return {
+    id: job.id,
+    state: "committed",
+    committedAt: iso(committedAt),
+    exportedAt: iso(job.exportedAt),
+    counts,
+    idMap: Object.fromEntries(map),
+    replayed: false,
+  };
 }

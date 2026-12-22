@@ -6,13 +6,16 @@ import {
 } from "@inkleaf/library-archive";
 import { MAX_ARCHIVE_BYTES } from "@inkleaf/library-archive/reader";
 import { useAppStore } from "../stores/appStore";
+import { abortable } from "../lib/abortable";
 import { ArchiveTooLarge, pickLibraryArchive } from "../lib/fileIO";
 import {
   LibraryImportError,
   analyzeArchive,
   buildPlan,
+  cancelledImport,
   defaultChoice,
   previewArchive,
+  rejectUnreadable,
   runImport,
   type ArchiveAnalysis,
   type ImportChoice,
@@ -27,6 +30,7 @@ interface LibraryImportDialogProps {
 
 type Phase =
   | { name: "start" }
+  | { name: "opening" }
   | { name: "reading"; done: number; total: number }
   | { name: "checking" }
   | { name: "review" }
@@ -57,12 +61,16 @@ const LIST_LIMIT = 200;
 function ImportDialog({ onClose }: { onClose: () => void }) {
   const syncStatus = useAppStore((s) => s.syncStatus);
   const [phase, setPhase] = useState<Phase>({ name: "start" });
-  const [analysis, setAnalysis] = useState<ArchiveAnalysis | null>(null);
-  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  // One value, so a plan never mixes one archive with another's preview.
+  const [review, setReview] = useState<{
+    analysis: ArchiveAnalysis;
+    preview: ImportPreview;
+  } | null>(null);
   const [choices, setChoices] = useState<Map<string, ImportChoice>>(new Map());
   // Trash is opt-in, as in export.
   const [includeTrash, setIncludeTrash] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // The current run. Only it may change the dialog.
   const controller = useRef<AbortController | null>(null);
   const firstButton = useRef<HTMLButtonElement>(null);
   const mounted = useRef(true);
@@ -81,7 +89,22 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
     firstButton.current?.focus();
   }, [phase.name]);
 
-  const busy = phase.name === "reading" || phase.name === "checking" || phase.name === "importing";
+  /** Start a run, abandoning any earlier one. */
+  const begin = useCallback(() => {
+    controller.current?.abort();
+    const run = new AbortController();
+    controller.current = run;
+    return run;
+  }, []);
+  const isCurrent = useCallback(
+    (run: AbortController) => mounted.current && controller.current === run,
+    [],
+  );
+  const finish = useCallback((run: AbortController) => {
+    if (controller.current === run) controller.current = null;
+  }, []);
+
+  const busy = phase.name === "opening" || phase.name === "reading" || phase.name === "checking" || phase.name === "importing";
   const cancellable = phase.name !== "importing" || phase.cancellable;
 
   const close = useCallback(() => {
@@ -101,8 +124,8 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", handleKey);
   }, [busy, cancellable, close]);
 
-  const fail = useCallback((error: unknown, fallback: string) => {
-    if (!mounted.current) return;
+  const fail = useCallback((run: AbortController, error: unknown, fallback: string) => {
+    if (!isCurrent(run)) return;
     if (error instanceof LibraryImportError && error.kind === "cancelled") {
       setPhase({ name: "start" });
       setNotice(error.message);
@@ -113,14 +136,15 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
       message: error instanceof Error && error.message ? error.message : fallback,
       details: error instanceof LibraryImportError ? error.details : [],
     });
-  }, []);
+  }, [isCurrent]);
 
   const refreshPreview = useCallback(
     async (current: ArchiveAnalysis, abort: AbortController, changed: string[] = []) => {
       setPhase({ name: "checking" });
       const next = await previewArchive(current, abort.signal);
-      if (!mounted.current || abort.signal.aborted) return;
-      setPreview(next);
+      if (!isCurrent(abort)) return;
+      if (abort.signal.aborted) throw cancelledImport();
+      setReview({ analysis: current, preview: next });
       // Keep choices whose basis didn't change; changed notes choose again.
       setChoices((previous) => {
         const kept = new Map<string, ImportChoice>();
@@ -131,93 +155,113 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
       });
       setPhase({ name: "review" });
     },
-    [],
+    [isCurrent],
   );
 
   const choose = useCallback(async () => {
+    // Before the picker opens, so no second archive can be chosen meanwhile
+    // and Cancel works while the picker is open or the file is being read.
+    const run = begin();
     setNotice(null);
-    let picked;
+    setPhase({ name: "opening" });
+    // Nothing from an earlier archive carries over, including its bodies.
+    setReview(null);
+    setChoices(new Map());
+    setIncludeTrash(false);
     try {
-      picked = await pickLibraryArchive(MAX_ARCHIVE_BYTES);
-    } catch (error) {
-      if (error instanceof ArchiveTooLarge)
-        return fail(
-          new LibraryImportError(
+      let picked;
+      try {
+        picked = await abortable(
+          pickLibraryArchive(MAX_ARCHIVE_BYTES),
+          run.signal,
+          cancelledImport,
+        );
+      } catch (error) {
+        if (error instanceof ArchiveTooLarge)
+          throw new LibraryImportError(
             "format",
             `This file is larger than ${formatBytes(MAX_ARCHIVE_BYTES)}, the most one archive can hold. Nothing was imported.`,
-          ),
-          "",
-        );
-      return fail(error, "Couldn’t read this file. Check that it’s in your home folder and readable.");
-    }
-    if (!picked || !mounted.current) return;
-    const abort = new AbortController();
-    controller.current = abort;
-    try {
+          );
+        return fail(run, error, "Couldn’t read this file. Check that it’s in your home folder and readable.");
+      }
+      if (!isCurrent(run)) return;
+      if (run.signal.aborted) throw cancelledImport();
+      if (!picked) return setPhase({ name: "start" });
       setPhase({ name: "reading", done: 0, total: 0 });
       const result = await analyzeArchive(picked.name, picked.bytes, {
-        signal: abort.signal,
+        signal: run.signal,
         onProgress: (done, total) =>
-          mounted.current && setPhase({ name: "reading", done, total }),
+          isCurrent(run) && setPhase({ name: "reading", done, total }),
       });
-      if (!mounted.current || abort.signal.aborted) return;
-      setAnalysis(result);
-      setChoices(new Map());
-      await refreshPreview(result, abort);
+      if (!isCurrent(run)) return;
+      if (run.signal.aborted) throw cancelledImport();
+      await refreshPreview(result, run);
     } catch (error) {
-      fail(error, "Couldn’t read this archive. Nothing was imported.");
+      fail(run, error, "Couldn’t read this archive. Nothing was imported.");
     } finally {
-      if (controller.current === abort) controller.current = null;
+      finish(run);
     }
-  }, [fail, refreshPreview]);
+  }, [begin, isCurrent, finish, fail, refreshPreview]);
 
   const plan = useMemo(
-    () => (analysis && preview ? buildPlan(analysis, preview, choices, includeTrash) : null),
-    [analysis, preview, choices, includeTrash],
+    () => (review ? buildPlan(review.analysis, review.preview, choices, includeTrash) : null),
+    [review, choices, includeTrash],
   );
 
   const confirm = useCallback(async () => {
-    if (!analysis || !preview || !plan || plan.undecided.length) return;
-    const abort = new AbortController();
-    controller.current = abort;
+    if (!review || !plan || plan.undecided.length) return;
+    const { analysis, preview } = review;
+    const run = begin();
     setNotice(null);
     setPhase({ name: "importing", progress: { stage: "uploading", sentBytes: 0, totalBytes: 0 }, cancellable: true });
     try {
       const receipt = await runImport(analysis, preview, plan, {
-        signal: abort.signal,
+        signal: run.signal,
         onProgress: (progress) =>
-          mounted.current &&
+          isCurrent(run) &&
           setPhase((p) => (p.name === "importing" ? { ...p, progress } : p)),
         onCommitting: () =>
-          mounted.current &&
+          isCurrent(run) &&
           setPhase((p) => (p.name === "importing" ? { ...p, cancellable: false } : p)),
       });
-      // Refresh notes, Trash and links. Drafts stay as they are.
+      // Refresh notes, Trash and links, even if the dialog closed meanwhile.
+      // Drafts stay as they are.
       useAppStore.getState().bumpLibraryRevision();
-      if (mounted.current) setPhase({ name: "done", receipt });
+      if (isCurrent(run)) setPhase({ name: "done", receipt });
     } catch (error) {
-      if (error instanceof LibraryImportError && error.kind === "stale" && mounted.current) {
+      const kind = error instanceof LibraryImportError ? error.kind : null;
+      // The notes may be here, so show them if they are.
+      if (kind === "unconfirmed") useAppStore.getState().bumpLibraryRevision();
+      if (!isCurrent(run)) return;
+      const details = error instanceof LibraryImportError ? error.details : [];
+      const count = details.length;
+      const known = analysis.candidates.some((c) => details.includes(c.id));
+      // Both return to the review. Nothing is written until the user
+      // confirms again.
+      if (kind === "stale" || (kind === "unreadable" && known)) {
         setNotice(
-          error.details.length
-            ? `${plural(error.details.length, "note")} changed since the preview. Nothing was imported. Review ${error.details.length === 1 ? "its" : "their"} choices and import again.`
-            : "Another import finished since the preview. Nothing was imported. Review the choices and import again.",
+          kind === "unreadable"
+            ? `${plural(count, "note")} couldn’t be imported because ${count === 1 ? "its text is" : "their text is"} too complex to check for links. Nothing was imported yet. Review the rest and import again.`
+            : count
+              ? `${plural(count, "note")} changed since the preview. Nothing was imported. Review ${count === 1 ? "its" : "their"} choices and import again.`
+              : "Another import finished since the preview. Nothing was imported. Review the choices and import again.",
         );
-        const refresh = new AbortController();
-        controller.current = refresh;
+        const refresh = begin();
         try {
-          await refreshPreview(analysis, refresh, error.details);
+          if (kind === "unreadable") await refreshPreview(rejectUnreadable(analysis, details), refresh);
+          else await refreshPreview(analysis, refresh, details);
         } catch (again) {
-          fail(again, "Couldn’t check the archive again.");
+          fail(refresh, again, "Couldn’t check the archive again.");
         } finally {
-          if (controller.current === refresh) controller.current = null;
+          finish(refresh);
         }
         return;
       }
-      fail(error, "The import failed. Nothing was imported.");
+      fail(run, error, "The import failed. Nothing was imported.");
     } finally {
-      if (controller.current === abort) controller.current = null;
+      finish(run);
     }
-  }, [analysis, preview, plan, refreshPreview, fail]);
+  }, [review, plan, begin, isCurrent, finish, refreshPreview, fail]);
 
   const button =
     "px-4 py-2 rounded-lg text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ink-accent";
@@ -278,6 +322,19 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
           </>
         )}
 
+        {(phase.name === "opening" || phase.name === "checking") && (
+          <>
+            <p role="status" className="mt-3 text-sm text-ink-text-muted">
+              {phase.name === "opening" ? "Opening an archive…" : "Comparing with this library…"}
+            </p>
+            <div className="mt-5 flex justify-end">
+              <button ref={firstButton} onClick={() => controller.current?.abort()} className={secondary}>
+                Cancel
+              </button>
+            </div>
+          </>
+        )}
+
         {phase.name === "reading" && (
           <>
             <p role="status" className="mt-3 text-sm text-ink-text-muted">
@@ -294,16 +351,10 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
           </>
         )}
 
-        {phase.name === "checking" && (
-          <p role="status" className="mt-3 text-sm text-ink-text-muted">
-            Comparing with this library…
-          </p>
-        )}
-
-        {phase.name === "review" && analysis && preview && plan && (
+        {phase.name === "review" && review && plan && (
           <Review
-            analysis={analysis}
-            preview={preview}
+            analysis={review.analysis}
+            preview={review.preview}
             plan={plan}
             choices={choices}
             includeTrash={includeTrash}

@@ -7,6 +7,7 @@ import {
 } from "@inkleaf/library-archive";
 import { useAppStore } from "../stores/appStore";
 import { flushNote } from "../lib/saveNote";
+import { abortable } from "../lib/abortable";
 import type { NoteDraft } from "../lib/drafts";
 import {
   chooseLibraryDestination,
@@ -68,6 +69,23 @@ export default function LibraryExportDialog({
   return open ? <ExportDialog onClose={onClose} /> : null;
 }
 
+const LIST_LIMIT = 20;
+
+function NoteList({ items }: { items: string[] }) {
+  return (
+    <>
+      <ul className="mt-1 max-h-40 overflow-y-auto list-disc pl-5 break-words">
+        {items.slice(0, LIST_LIMIT).map((item, i) => (
+          <li key={i}>{item}</li>
+        ))}
+      </ul>
+      {items.length > LIST_LIMIT && (
+        <p className="mt-1">And {plural(items.length - LIST_LIMIT, "more note")}.</p>
+      )}
+    </>
+  );
+}
+
 function ExportDialog({ onClose }: { onClose: () => void }) {
   const notes = useAppStore((s) => s.notes);
   const trashNotes = useAppStore((s) => s.trashNotes);
@@ -112,23 +130,28 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", handleKey);
   }, [close]);
 
-  const stopped = (abort: AbortController) =>
-    !mounted.current || abort.signal.aborted;
+  // Only the current run may change the dialog, so an abandoned one, such as
+  // a save dialog answered late, can't disturb a later export.
+  const isCurrent = (abort: AbortController) =>
+    mounted.current && controller.current === abort;
 
   const runExport = useCallback(
     async (abort: AbortController) => {
+      if (controller.current !== abort) controller.current?.abort();
       controller.current = abort;
       const fileName = defaultFileName();
       const cancelled = () =>
         new LibraryExportError("cancelled", "Export cancelled.");
+      // Before the save dialog opens, so no second export can start.
+      setPhase({ name: "exporting", done: 0, total: 0, job: null });
       try {
         // The snapshot is created only after a destination is chosen, so
         // time spent in the save dialog can't expire it.
         const chosen = isTauri()
-          ? await chooseLibraryDestination(fileName)
+          ? await abortable(chooseLibraryDestination(fileName), abort.signal, cancelled)
           : null;
-        if (stopped(abort) || (isTauri() && !chosen)) throw cancelled();
-        setPhase({ name: "exporting", done: 0, total: 0, job: null });
+        if (!isCurrent(abort) || abort.signal.aborted || (isTauri() && !chosen))
+          throw cancelled();
         const result = await exportLibraryArchive({
           includeTrash,
           // Opened only after the snapshot passes its checks.
@@ -138,6 +161,7 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
               : createBrowserDownloadSink(fileName),
           signal: abort.signal,
           onSnapshot: (job) =>
+            isCurrent(abort) &&
             setPhase({
               name: "exporting",
               done: 0,
@@ -145,18 +169,19 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
               job,
             }),
           onProgress: (done, total) =>
+            isCurrent(abort) &&
             setPhase((p) =>
               p.name === "exporting" ? { ...p, done, total } : p,
             ),
         });
-        if (!mounted.current) return;
+        if (!isCurrent(abort)) return;
         setPhase({
           name: "done",
           result,
           fileName: chosen?.split(/[\\/]/).pop() || fileName,
         });
       } catch (error) {
-        if (!mounted.current) return;
+        if (!isCurrent(abort)) return;
         if (error instanceof LibraryExportError && error.kind === "cancelled") {
           setPhase({ name: "options" });
           return;
@@ -184,9 +209,10 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
       (d) => d.state === "saving",
     );
     await Promise.all(pending.map((d) => flushNote(d.note._id)));
-    if (stopped(abort)) {
-      if (mounted.current) setPhase({ name: "options" });
-      if (controller.current === abort) controller.current = null;
+    if (!isCurrent(abort)) return;
+    if (abort.signal.aborted) {
+      setPhase({ name: "options" });
+      controller.current = null;
       return;
     }
     const remaining = Object.values(useAppStore.getState().drafts);
@@ -282,11 +308,7 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
                   includes {overLimit.length === 1 ? "it" : "them"} in full, but Import
                   library will leave {overLimit.length === 1 ? "it" : "them"} out.
                 </p>
-                <ul className="mt-1 list-disc pl-5">
-                  {overLimit.slice(0, 20).map((n) => (
-                    <li key={n._id}>{n.title || "Untitled"}</li>
-                  ))}
-                </ul>
+                <NoteList items={overLimit.map((n) => n.title || "Untitled")} />
               </div>
             )}
             <div className="mt-5 flex justify-end gap-3">
@@ -392,6 +414,18 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
                 {phase.result.job.overNoteLimit === 1 ? "is" : "are"} larger than the{" "}
                 {MAX_NOTE_BYTES / 1024 / 1024} MB note limit and can’t be imported again.
               </p>
+            )}
+            {phase.result.refused.length > 0 && (
+              <div data-export-refused className="mt-2 text-xs text-ink-text-muted">
+                <p>{plural(phase.result.refused.length, "note")} in this archive can’t be imported again:</p>
+                <NoteList items={phase.result.refused.map((n) => `${n.title} ${n.reason}`)} />
+              </div>
+            )}
+            {phase.result.maybeRefused.length > 0 && (
+              <div data-export-maybe-refused className="mt-2 text-xs text-ink-text-muted">
+                <p>{plural(phase.result.maybeRefused.length, "note")} in this archive may be left out by an import:</p>
+                <NoteList items={phase.result.maybeRefused.map((n) => `${n.title} ${n.reason}`)} />
+              </div>
             )}
             {phase.result.job.unsynced > 0 && (
               <p className="mt-2 text-xs text-ink-text-muted">

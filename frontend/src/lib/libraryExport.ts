@@ -4,9 +4,11 @@ import {
   LIBRARY_ARCHIVE_LIMITS,
   LIBRARY_ARCHIVE_VERSION,
   MANIFEST_PATH,
+  MAX_NOTE_BYTES,
   bodyDigest,
   describeManifestIssue,
   manifestEntry,
+  manifestNoteBytes,
   pathKey,
   serializeManifest,
   validateLibraryManifest,
@@ -15,6 +17,7 @@ import {
   type LibraryManifestNote,
 } from "@inkleaf/library-archive";
 import { api } from "../api/client";
+import { TOO_MANY_TARGETS, importRefusal, mayExceedTargets } from "./importRules";
 
 /**
  * Destination for archive bytes. The browser collects a Blob; the desktop app
@@ -55,6 +58,25 @@ export interface LibraryExportResult {
   job: LibraryExportJob;
   manifest: LibraryManifest;
   archiveBytes: number;
+  /**
+   * Archived notes an import leaves out, except ones over the note limit,
+   * which `job.overNoteLimit` counts.
+   */
+  refused: ArchivedNoteWarning[];
+  /** Archived notes an import may leave out, once it parses their links. */
+  maybeRefused: ArchivedNoteWarning[];
+}
+
+export interface ArchivedNoteWarning {
+  title: string;
+  /** Completes a sentence that starts with the title. */
+  reason: string;
+}
+
+/** A title short enough for a message. */
+function shortTitle(title: string) {
+  const start = Array.from(title.slice(0, 200));
+  return start.length > 60 ? start.slice(0, 60).join("") + "…" : start.join("") || "Untitled";
 }
 
 const MB = 1024 * 1024;
@@ -92,6 +114,15 @@ function fromServer(error: unknown): LibraryExportError {
   return new LibraryExportError(
     "server",
     "Couldn’t read the saved library. Check that Inkleaf’s local server is running. Nothing was saved.",
+  );
+}
+
+// Import refuses a larger manifest, so stop before the archive is complete.
+function manifestTooLarge(largest: LibraryManifestNote | null) {
+  const name = shortTitle(largest?.title ?? "");
+  return new LibraryExportError(
+    "too-large",
+    `The titles, tags and dates in this library take more than the ${LIBRARY_ARCHIVE_LIMITS.maxManifestBytes / MB} MB one archive can hold. Nothing was saved. Shorten unusually long titles or tags, starting with “${name}”, then try again.`,
   );
 }
 
@@ -177,6 +208,11 @@ export async function exportLibraryArchive(options: {
     const notes: LibraryManifestNote[] = [];
     const paths = new Set<string>();
     let bodyBytes = 0;
+    let manifestBytes = 0;
+    let largest: LibraryManifestNote | null = null;
+    let largestBytes = 0;
+    const refused: ArchivedNoteWarning[] = [];
+    const maybeRefused: ArchivedNoteWarning[] = [];
     let cursor: string | null = job.cursor;
     options.onProgress?.(0, job.counts.total);
     while (cursor !== null) {
@@ -200,6 +236,22 @@ export async function exportLibraryArchive(options: {
           bodyBytes > LIBRARY_ARCHIVE_LIMITS.maxBodyBytes
         )
           throw fromServer({ status: 413 });
+        const entryBytes = manifestNoteBytes(entry);
+        manifestBytes += entryBytes;
+        if (entryBytes > largestBytes) {
+          largest = entry;
+          largestBytes = entryBytes;
+        }
+        if (manifestBytes > LIBRARY_ARCHIVE_LIMITS.maxManifestBytes)
+          throw manifestTooLarge(largest);
+        // The server counts notes over the body limit.
+        if (bytes.length <= MAX_NOTE_BYTES) {
+          const reason = importRefusal(entry, () => record.markdown);
+          const title = shortTitle(entry.title);
+          if (reason) refused.push({ title, reason });
+          else if (mayExceedTargets(record.markdown))
+            maybeRefused.push({ title, reason: `may ${TOO_MANY_TARGETS.replace("links", "link")}` });
+        }
         await add(entry.path, bytes, zipTime(record.updatedAt));
         notes.push(entry);
         options.onProgress?.(notes.length, job.counts.total);
@@ -226,9 +278,13 @@ export async function exportLibraryArchive(options: {
         `The archive manifest is invalid. ${describeManifestIssue(validation.issues[0])}. Nothing was saved.`,
       );
     checkCancelled();
+    const manifestData = encoder.encode(serializeManifest(manifest));
+    // The running total leaves out the few bytes around the note list.
+    if (manifestData.length > LIBRARY_ARCHIVE_LIMITS.maxManifestBytes)
+      throw manifestTooLarge(largest);
     await add(
       MANIFEST_PATH,
-      encoder.encode(serializeManifest(manifest)),
+      manifestData,
       zipTime(job.snapshotAt),
     );
     zip.end();
@@ -240,7 +296,7 @@ export async function exportLibraryArchive(options: {
       );
     checkCancelled();
     await sink.close();
-    return { job, manifest, archiveBytes };
+    return { job, manifest, archiveBytes, refused, maybeRefused };
   } catch (error) {
     zip.terminate();
     await sink?.abort();

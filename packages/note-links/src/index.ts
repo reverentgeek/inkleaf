@@ -358,6 +358,298 @@ export function exceedsParseBound(markdown: string): boolean {
 }
 
 /**
+ * Heap for a process that parses one body of up to 8 MiB, in MB. Prose needs
+ * at most 512 MB and most notes far less, but memory grows with the number
+ * of blocks, not bytes, so only a dense body reaches this.
+ */
+export const PARSE_HEAP_MB = 4096;
+
+/**
+ * Heap that `scanNoteLinks` needs per block, in KB: about 10% below the least
+ * measured on Node 26 and arm64 at 512 MB and 4 GB. Other blocks and inline
+ * content count as nothing. Exported for tests.
+ */
+export const PARSE_COST_KB = {
+  paragraph: 6.5,
+  /** Plus its content. */
+  listItem: 3.5,
+  heading: 4.5,
+  emptyHeading: 1,
+  /** Plus its cells. */
+  tableRow: 0.4,
+  cell: 4.5,
+  emptyCell: 1,
+} as const;
+
+// The densest blocks take about 1.6 million characters to reach the heap.
+const DENSE_MIN_UNITS = 1_000_000;
+
+// Only this much of a line is looked at: a longer one can overflow the stack
+// of a regular expression, and blocks start well before.
+const MAX_LINE_UNITS = 10_000;
+
+const BLANK = /^[ \t]*$/;
+const INDENTED = /^(?: {4}| {0,3}\t)/;
+const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
+const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
+const LIST_MARKER = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?=[ \t]|$)/;
+const HEADING = /^ {0,3}#{1,6}(?:[ \t]+(.*))?$/;
+const DEFINITION = /^ {0,3}\[[^\]]*\]:/;
+const DELIMITER_ROW = /^[ \t|:-]+$/;
+
+const HTML_NAMES =
+  "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul";
+// Any other complete tag, alone on its line. It can't interrupt a paragraph.
+const HTML_TAG =
+  /^ {0,3}<(?:\/[a-z][a-z0-9-]*[ \t]*|[a-z][a-z0-9-]*(?:[ \t]+[a-z_:][\w.:-]*(?:[ \t]*=[ \t]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?)>[ \t]*$/i;
+
+// How an HTML block that starts on this line ends, by CommonMark's seven
+// start conditions. The last two end at a blank line.
+const HTML_BLOCKS: Array<[start: RegExp, end: RegExp]> = [
+  [/^ {0,3}<(?:pre|script|style|textarea)(?=[\s>]|$)/i, /<\/(?:pre|script|style|textarea)>/i],
+  [/^ {0,3}<!--/, /-->/],
+  [/^ {0,3}<\?/, /\?>/],
+  [/^ {0,3}<!\[CDATA\[/, /\]\]>/],
+  [/^ {0,3}<![a-z]/i, />/],
+  [new RegExp(`^ {0,3}</?(?:${HTML_NAMES})(?=[ \\t]|/?>|$)`, "i"), BLANK],
+  [HTML_TAG, BLANK],
+];
+
+// A line that can't continue a paragraph from a list item it isn't in.
+const STARTS_BLOCK =
+  /^ {0,3}(?:[-+*][ \t]+\S|1[.)][ \t]+\S|>|#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3}|([-*_])(?:[ \t]*\1){2,}[ \t]*$)/i;
+
+function startsBlock(line: string): boolean {
+  return STARTS_BLOCK.test(line) || HTML_BLOCKS.some(([start]) => start.test(line));
+}
+
+/** Replaces the tabs that indent a line starting at `column`. */
+function expandIndent(line: string, column: number): string {
+  const space = /^[ \t]*/.exec(line)![0];
+  if (!space.includes("\t")) return line;
+  let width = 0;
+  for (const char of space) width += char === "\t" ? 4 - ((column + width) % 4) : 1;
+  return " ".repeat(width) + line.slice(space.length);
+}
+
+function indentOf(line: string): number {
+  return /^[ \t]*/.exec(line)![0].length;
+}
+
+function tableCells(line: string): string[] {
+  const row = line.replace(/\\[\\|]/g, "x").trim();
+  if (row === "|") return [];
+  return row
+    .replace(/^\||\|$/g, "")
+    .split("|");
+}
+
+function rowKb(cells: string[], columns: number): number {
+  let kb = PARSE_COST_KB.tableRow;
+  for (let i = 0; i < Math.min(cells.length, columns); i++)
+    kb += BLANK.test(cells[i]) ? PARSE_COST_KB.emptyCell : PARSE_COST_KB.cell;
+  return kb;
+}
+
+/**
+ * A low estimate, in KB, of the heap `scanNoteLinks` needs for the blocks of
+ * a body, without parsing it. It counts nothing in block quotes, code and
+ * HTML. A few odd mixtures of blocks, such as a lone tag inside a paragraph
+ * above a table, can still count for more than the parser makes of them.
+ */
+export function estimateParseKb(markdown: string): number {
+  let source = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  if (/\r(?!\n)/.test(source)) source = source.replace(/\r\n?/g, "\n");
+  let kb = 0;
+  let blank = true; // The previous line was blank.
+  let listed = false; // The previous line started a list item.
+  let paragraph = false; // In a paragraph that was counted.
+  let header = ""; // The previous line, if it can be a table's header.
+  let columns = 0; // In a table with this many columns.
+  let indent = 0; // Of that table.
+  let fence = "";
+  let html: RegExp | null = null;
+  let items: number[] = []; // Content columns of the open list items.
+  let depth = 0; // List items around the open fence or HTML block.
+  let text = false; // The previous line was paragraph text.
+  let prose = false; // That text was outside a block quote.
+  let code = false; // The last line with text was indented code.
+  let emptyItem = false; // The previous line was a list item with no content.
+
+  for (let from = 0; from < source.length; ) {
+    let to = source.indexOf("\n", from);
+    if (to < 0) to = source.length;
+    let line = source.slice(from, Math.min(to, from + MAX_LINE_UNITS));
+    if (line.endsWith("\r")) line = line.slice(0, -1);
+    from = to + 1;
+
+    // Leave the list items that this line isn't indented enough for. They
+    // take an open fence or HTML block with them.
+    const wasText: boolean = text;
+    text = false;
+    const afterCode: boolean = code;
+    code = false;
+    const wasProse: boolean = prose;
+    prose = false;
+    let lazy = false;
+    let left = false;
+    if (!BLANK.test(line)) {
+      if (items.length) {
+        line = expandIndent(line, 0);
+        const indent = indentOf(line);
+        const top = items[items.length - 1];
+        lazy = wasText && top > indent && !startsBlock(line);
+        if (!lazy) while (items.length && items[items.length - 1] > indent) items.pop();
+        left = top !== items[items.length - 1];
+        if (items.length < depth) {
+          fence = "";
+          html = null;
+          depth = 0;
+          blank = true;
+        }
+        line = line.slice(Math.min(indent, items[items.length - 1] ?? 0));
+      }
+    } else if (emptyItem) items.pop();
+    emptyItem = false;
+
+    if (fence) {
+      const close = FENCE.exec(line);
+      if (close?.[1].startsWith(fence) && BLANK.test(line.slice(close[0].length))) {
+        fence = "";
+        depth = 0;
+      }
+      continue;
+    }
+    if (html) {
+      if (!html.test(line)) continue;
+      const atBlank = html === BLANK;
+      html = null;
+      depth = 0;
+      if (!atBlank) {
+        blank = true;
+        continue;
+      }
+    }
+    const wasBlank = blank;
+    const wasListed = listed;
+    const wasParagraph: boolean = paragraph;
+    const above = header;
+    const table: number = left ? 0 : columns;
+    blank = listed = paragraph = false;
+    header = "";
+    columns = 0;
+    if (BLANK.test(line)) {
+      blank = true;
+      code = afterCode;
+      continue;
+    }
+    if (wasParagraph && !lazy && UNDERLINE.test(line)) {
+      kb += PARSE_COST_KB.heading - PARSE_COST_KB.paragraph;
+      blank = true;
+      continue;
+    }
+    if (RULE.test(line)) {
+      blank = true;
+      continue;
+    }
+
+    // Peel list markers, then look at what the innermost item starts with.
+    let starts = wasBlank;
+    let column = items[items.length - 1] ?? 0;
+    for (let level = 0; level < 16 && !RULE.test(line); level++) {
+      const marker = LIST_MARKER.exec(line);
+      if (!marker) break;
+      const rest = line.slice(marker[0].length);
+      if (afterCode && marker[1] && Number(marker[1]) !== 1) break;
+      // An empty item, or a number other than 1, can't interrupt a paragraph.
+      if (!starts && !wasListed && !table && (BLANK.test(rest) || (marker[1] && Number(marker[1]) !== 1))) break;
+      kb += PARSE_COST_KB.listItem;
+      listed = starts = true;
+      column += marker[0].length;
+      const content = expandIndent(rest, column);
+      const spaces = indentOf(content);
+      // More than four columns of space start indented code.
+      const indented = spaces > 4;
+      column += indented || BLANK.test(rest) ? 1 : spaces;
+      items.push(column);
+      emptyItem = BLANK.test(rest);
+      line = indented ? "" : content.slice(spaces);
+      if (indented || emptyItem) break;
+    }
+    if (listed && BLANK.test(line)) continue;
+
+    const open = FENCE.exec(line);
+    if (open) {
+      fence = open[1];
+      depth = items.length;
+      blank = true;
+      continue;
+    }
+    const block: (typeof HTML_BLOCKS)[number] | undefined = HTML_BLOCKS.find(
+      ([start]) => start.test(line) && !(start === HTML_TAG && wasProse && !left),
+    );
+    if (block) {
+      if (block[1] === BLANK || !block[1].test(line.replace(/^ *<(?:!--|\?|!)/, ""))) {
+        html = block[1];
+        depth = items.length;
+      } else blank = true;
+      continue;
+    }
+    if (/^ {0,3}>/.test(line) || INDENTED.test(line)) {
+      code = !wasText && INDENTED.test(line);
+      text = wasText || !INDENTED.test(line);
+      paragraph = wasParagraph && INDENTED.test(line);
+      prose = wasProse && INDENTED.test(line);
+      continue;
+    }
+    const heading = HEADING.exec(line);
+    if (heading) {
+      const empty = !heading[1] || /^#*[ \t]*$/.test(heading[1]);
+      kb += empty ? PARSE_COST_KB.emptyHeading : PARSE_COST_KB.heading;
+      if (!listed) blank = true;
+      continue;
+    }
+    const spaces = indentOf(line);
+    if (table && spaces >= indent && !listed) {
+      kb += rowKb(tableCells(line), table);
+      columns = table;
+      continue;
+    }
+    if (above && !listed && !lazy && line.includes("|") && line.includes("-") && DELIMITER_ROW.test(line)) {
+      const cells = tableCells(line);
+      const names = tableCells(above);
+      if (names.length === cells.length && cells.every((c) => /^[ \t]*:?-+:?[ \t]*$/.test(c))) {
+        kb += rowKb(names, names.length) - PARSE_COST_KB.paragraph;
+        columns = names.length;
+        indent = indentOf(above);
+        continue;
+      }
+    }
+    prose = !wasText || wasProse;
+    text = true;
+    if (starts && !DEFINITION.test(line)) {
+      kb += PARSE_COST_KB.paragraph;
+      paragraph = true;
+      header = line;
+    } else paragraph = wasParagraph;
+  }
+  return kb;
+}
+
+/**
+ * True when a body has so many blocks that parsing it would run out of heap.
+ * The estimate is low: bodies slightly over the limit, or dense with inline
+ * formatting, still pass and fail in the parser instead.
+ */
+export function exceedsParseMemory(markdown: string, heapMb = PARSE_HEAP_MB): boolean {
+  return (
+    markdown.length >= (DENSE_MIN_UNITS * heapMb) / PARSE_HEAP_MB &&
+    estimateParseKb(markdown) > heapMb * 1024
+  );
+}
+
+/**
  * False only when the document cannot contain a bound link: a binding needs
  * the literal, lowercase `inkleaf:note/` prefix in its source. Imports use it
  * to skip parsing bodies whose links need no ID remapping.
