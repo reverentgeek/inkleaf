@@ -54,6 +54,33 @@ const recordOpeners = `
   window.open = (url) => { window.__opened.push(String(url)); return null; };
 `;
 
+/**
+ * Init script that records what each worker did in `window.__workers`:
+ * jobs it was sent, results it returned and errors that reached the page.
+ * The app's own fallback hides a worker that failed, so tests check this instead.
+ */
+export const recordWorkers = `
+  window.__workers = [];
+  window.Worker = class extends Worker {
+    constructor(url, options) {
+      super(url, options);
+      const log = { url: String(url), jobs: [], results: 0, errors: [] };
+      this.__log = log;
+      window.__workers.push(log);
+      this.addEventListener("message", ({ data }) => {
+        if (data?.result !== undefined) log.results++;
+      });
+      this.addEventListener("error", (event) => {
+        log.errors.push(event.message || "load failed");
+      });
+    }
+    postMessage(message) {
+      this.__log.jobs.push(String(message?.text).slice(0, 40));
+      super.postMessage(message);
+    }
+  };
+`;
+
 export async function openApp(
   t,
   harness,

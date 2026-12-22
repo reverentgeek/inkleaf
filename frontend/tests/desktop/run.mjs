@@ -224,6 +224,17 @@ export const save = async (options) => {
       },
     ],
   });
+  // Tauri adds the CSP only to bundled assets, so send the configured policy
+  // here, with hashes for the page's inline scripts as Tauri does. The API
+  // shares this test origin.
+  const { app: appConfig } = JSON.parse(await readFile("src-tauri/tauri.conf.json", "utf8"));
+  const html = await readFile(join(outDir, "index.html"), "utf8");
+  const hashes = [...html.matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(
+    ([, code]) => `'sha256-${createHash("sha256").update(code).digest("base64")}'`,
+  );
+  const csp = appConfig.security.csp
+    .replace("script-src 'self'", ["script-src 'self'", ...hashes].join(" "))
+    .replace("connect-src", "connect-src 'self'");
   web = await preview({
     envDir: false,
     build: { outDir },
@@ -237,6 +248,7 @@ export const save = async (options) => {
         name: "desktop-controls",
         configurePreviewServer(server) {
           server.middlewares.use(async (req, res, next) => {
+            res.setHeader("Content-Security-Policy", csp);
             if (req.url.startsWith("/api/") && !api.listening)
               return req.socket.destroy();
             // Fail or hold the second export page, after the first page's
