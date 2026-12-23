@@ -8,7 +8,7 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 | [1.7.0](#170-revision-history) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.7.0) | Compare and recover saved versions across devices | Reliable version checks in 1.6.3 |
 | [1.8.0](#180-explain-search-results) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0) | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
 | [1.9.0](#190-linked-notes-and-library-export) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.9.0) | Connect notes and move a library safely | History and stable note IDs |
-| [1.9.1](#191-outdated-embeddings-and-startup-errors) | Release candidate | Search current text and see why the backend didn't start | 1.9.0 |
+| [1.9.1](#191-outdated-embeddings-and-startup-errors) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.9.1) | Search current text and see why the backend didn't start | 1.9.0 |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
 
 Versions after 1.9.1 describe the proposed order of work. Dates depend on passing the checks below.
@@ -115,7 +115,7 @@ A single edit reached **Saved locally** in about 420 ms at 10 KB and 100 KB in b
 **Release checks**
 
 - [x] Reproduce both bugs with tests that fail on 1.9.0.
-- [ ] Bump the version and verify both workflows on the release commit.
+- [x] Bump the version and verify both workflows on the release commit.
 
 **Known limits**
 
