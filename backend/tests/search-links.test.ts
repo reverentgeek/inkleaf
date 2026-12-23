@@ -321,3 +321,19 @@ test("a hit deep inside a long paragraph keeps its highlight", async () => {
     assert.ok(!texts.some((t) => t.value.includes("inkleaf:")));
   }
 });
+
+test("a snippet never starts or ends inside a link", async () => {
+  const { linkSafeSnippet } = await import("../src/services/snippet.js");
+  const id = "0123456789abcdef01234567";
+  const link = `[Fig](inkleaf:note/${id}) `;
+  for (let shift = 0; shift < link.length; shift++) {
+    const pad = "y".repeat(shift) + " ";
+    for (const [body, query] of [
+      [pad + link.repeat(400) + "kumquat " + link.repeat(400), "kumquat"],
+      ["lorem ipsum ".repeat(500) + pad + link.repeat(200) + `[Fig](inkleaf:note/ffff${id.slice(4)})` + " dolor".repeat(2000), "ffff"],
+    ]) {
+      const shown = linkSafeSnippet(body, query).flatMap((h) => h.texts.map((t) => t.value)).join("");
+      assert.ok(!/inkleaf:|[0-9a-f]{8}/.test(shown), shown.slice(0, 200));
+    }
+  }
+});

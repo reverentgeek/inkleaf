@@ -104,17 +104,19 @@ export default function NotePickerDialog({ request, onClose }: Props) {
   }, [token]);
 
   const choose = async (note: Note) => {
-    if (busyRef.current || !link.current) return;
-    busyRef.current = true;
+    const tracked = link.current;
+    if (busyRef.current || checkingRef.current || !tracked) return;
+    checkingRef.current = true;
+    setNotice("Checking the link…");
     const label = useTitleLabel || !token.label ? note.title : token.label;
-    await bindToken(token, link.current, note, label);
-    // Bound, or a toast says to select the link again.
-    onClose();
+    await bindToken(token, tracked, note, label);
+    // Bound, or a toast says why not. Closing the picker cancels the check.
+    if (!tracked.stopped) onClose();
   };
 
   const create = async (allowDuplicate: boolean) => {
     const title = query.trim();
-    if (!title || busy) return;
+    if (!title || busy || checkingRef.current) return;
     setBusy(true);
     const outcome = await createAndLink(token, title, {
       label: useTitleLabel || !token.label ? title : token.label,
@@ -141,6 +143,7 @@ export default function NotePickerDialog({ request, onClose }: Props) {
   const dismiss = () => {
     if (!busyRef.current) onClose();
   };
+  const checkingRef = useRef(false);
   const busyRef = useRef(false);
   busyRef.current = busy;
 

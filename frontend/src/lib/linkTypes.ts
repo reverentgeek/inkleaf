@@ -18,6 +18,8 @@ export interface LinkToken {
   label: string;
   /** Bound target, if any. */
   targetId: string | null;
+  /** Found without parsing the whole note, so it may be inside code. */
+  unverified?: boolean;
 }
 
 export type LinkProblem = "unbound" | "missing" | "trashed" | "malformed";

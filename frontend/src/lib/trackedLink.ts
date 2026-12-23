@@ -1,10 +1,18 @@
 // Follows one link through edits, so an action chosen for it can never land
-// on another link that reads the same. Positions are never guessed: when the
-// text can't tell which link was meant, there is no position.
+// on another link that reads the same. Edits in the editor are followed
+// exactly. When the whole text is replaced, for example by a sync, a link is
+// found again only if nothing else reads the same.
+import type { ChangeDesc, Text } from "@codemirror/state";
 
 export interface Range {
   start: number;
   end: number;
+}
+
+/** One edit in an editor: the text before it and what changed. */
+export interface Edit {
+  before: Text;
+  changes: ChangeDesc;
 }
 
 /** The text CodeMirror holds for `text`, which has `\n` line breaks only. */
@@ -24,7 +32,7 @@ function toEditorRange(text: string, { start, end }: Range): Range {
 }
 
 /** A range of the editor form of `text` as a range of `text`. */
-export function fromEditorRange(text: string, range: Range): Range {
+function fromEditorRange(text: string, range: Range): Range {
   if (!text.includes("\r\n")) return range;
   const raw = (offset: number) => {
     let at = offset;
@@ -34,69 +42,108 @@ export function fromEditorRange(text: string, range: Range): Range {
   return { start: raw(range.start), end: raw(range.end) };
 }
 
-/**
- * Where `range` of `before` is in `after`, both in editor form, if the only
- * change was one replaced stretch elsewhere. Null when the range changed, or
- * when repeated text makes more than one answer possible.
- */
-export function moveRange(before: string, after: string, range: Range): Range | null {
-  if (before === after) return range;
-  const shorter = Math.min(before.length, after.length);
-  let same = 0;
-  while (same < shorter && before[same] === after[same]) same++;
-  let sameEnd = 0;
-  while (
-    sameEnd < shorter &&
-    before[before.length - 1 - sameEnd] === after[after.length - 1 - sameEnd]
-  )
-    sameEnd++;
-  // Where both could claim the same characters, neither can be trusted.
-  if (range.end <= Math.min(same, shorter - sameEnd)) return range;
-  if (before.length - range.start <= Math.min(sameEnd, shorter - same)) {
-    const shift = after.length - before.length;
-    return { start: range.start + shift, end: range.end + shift };
-  }
-  return null;
-}
+const mapRange = ({ start, end }: Range, changes: ChangeDesc): Range | null => {
+  const from = changes.mapPos(start, 1);
+  const to = changes.mapPos(end, -1);
+  return to > from ? { start: from, end: to } : null;
+};
 
-/** Follows ranges of an editor's text from the moment it is created. */
-export interface TextTracker {
-  /** The editor's text now, or when it was closed. */
-  text(): string;
-  /** Where a range of the original text is now, or null if it was edited. */
-  map(range: Range): Range | null;
-  stop(): void;
-}
+/** The only place `literal` occurs in `text`, or -1. */
+const onlyIndex = (text: string, literal: string) => {
+  const at = text.indexOf(literal);
+  return at >= 0 && text.indexOf(literal, at + 1) < 0 ? at : -1;
+};
 
-/** One link, followed from the text it was chosen in. */
+/** Links being followed, by note. They outlive the note's editor. */
+const following = new Map<string, Set<TrackedLink>>();
+
 export class TrackedLink {
-  private readonly range: Range | null;
+  private constructor(
+    private readonly noteId: string,
+    private readonly literal: string,
+    /** The latest text of the note this link was followed to. */
+    private text: { toString(): string },
+    private range: Range | null,
+  ) {
+    let links = following.get(noteId);
+    if (!links) following.set(noteId, (links = new Set()));
+    links.add(this);
+  }
 
-  constructor(
+  /**
+   * Follows `range` of `source` from now on. `editor` has the note's current
+   * text and its latest edits, oldest first, when the note is open.
+   */
+  static start(
+    noteId: string,
     source: string,
     range: Range,
-    private readonly tracker: TextTracker | null,
-  ) {
+    editor: { doc: Text; edits: readonly Edit[] } | null,
+  ): TrackedLink {
     const form = editorForm(source);
-    this.base = tracker ? tracker.text() : form;
-    this.range = moveRange(form, this.base, toEditorRange(source, range));
+    const at = toEditorRange(source, range);
+    const link = new TrackedLink(noteId, form.slice(at.start, at.end), form, at);
+    if (!editor) return link;
+    const { doc, edits } = editor;
+    const same = (text: Text) => text.length === form.length && text.toString() === form;
+    if (!same(doc)) {
+      // The link may have been found in a slightly older text. Replay the
+      // edits made since then.
+      let first = edits.length - 1;
+      while (first >= 0 && !same(edits[first].before)) first--;
+      if (first < 0) link.replaced(doc);
+      else for (const edit of edits.slice(first)) link.edited(doc, edit.changes);
+    }
+    link.text = doc;
+    return link;
   }
 
-  private readonly base: string;
+  /** Another follower of the same link, with its own lifetime. */
+  copy(): TrackedLink {
+    return new TrackedLink(this.noteId, this.literal, this.text, this.range);
+  }
+
+  get stopped() {
+    return !following.get(this.noteId)?.has(this);
+  }
+
+  edited(after: Text, changes: ChangeDesc) {
+    this.range = this.range && mapRange(this.range, changes);
+    this.text = after;
+  }
+
+  replaced(after: Text) {
+    this.range = this.find(after.toString());
+    this.text = after;
+  }
+
+  // The link's range in `form`, which may be another version of the text.
+  private find(form: string): Range | null {
+    if (!this.range) return null;
+    const text = this.text.toString();
+    if (text.slice(this.range.start, this.range.end) !== this.literal) return null;
+    if (text === form) return this.range;
+    if (onlyIndex(text, this.literal) < 0) return null;
+    const start = onlyIndex(form, this.literal);
+    return start < 0 ? null : { start, end: start + this.literal.length };
+  }
 
   /** The link's range in `text`, or null when it changed or is ambiguous. */
   in(text: string): Range | null {
-    if (!this.range) return null;
-    const now = this.tracker ? this.tracker.map(this.range) : this.range;
-    if (!now) return null;
-    const form = editorForm(text);
-    const at = moveRange(this.tracker ? this.tracker.text() : this.base, form, now);
-    if (!at) return null;
-    const literal = this.base.slice(this.range.start, this.range.end);
-    return form.slice(at.start, at.end) === literal ? fromEditorRange(text, at) : null;
+    const at = this.stopped ? null : this.find(editorForm(text));
+    return at && fromEditorRange(text, at);
   }
 
   stop() {
-    this.tracker?.stop();
+    const links = following.get(this.noteId);
+    links?.delete(this);
+    if (links && !links.size) following.delete(this.noteId);
   }
+}
+
+/** Tells the links followed in a note about an edit, or a replaced text. */
+export function followChange(noteId: string, after: Text, changes: ChangeDesc | null) {
+  for (const link of following.get(noteId) ?? [])
+    if (changes) link.edited(after, changes);
+    else link.replaced(after);
 }

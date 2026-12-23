@@ -136,6 +136,11 @@ export function linkSafeHighlights(
   const rebuilt = projectedHighlight(markdown, query);
   return [...highlights.filter((h) => h.path !== "markdown"), ...rebuilt];
 }
+
+// A note link, or its end if the label holds brackets.
+const NOTE_LINK = /(?:\[(?:\\.|[^[\]\\\n])*)?\]\(<?inkleaf:[^)\n]*\)/g;
+const LINK_REACH = 400;
+
 function projectedHighlight(markdown: string, query: string): SearchHighlight[] {
   let source = markdown;
   if (source.length > WINDOW * 2) {
@@ -156,6 +161,18 @@ function projectedHighlight(markdown: string, query: string): SearchHighlight[] 
     if (lineStart > 0 && lineStart <= hit) from = lineStart;
     const lineEnd = markdown.lastIndexOf("\n", to);
     if (to < markdown.length && lineEnd > hit) to = lineEnd;
+    // Never start or end inside a link: the rest of it wouldn't be projected.
+    const near = Math.max(0, from - LINK_REACH);
+    for (const m of markdown.slice(near, from + LINK_REACH).matchAll(NOTE_LINK)) {
+      const start = near + m.index;
+      const end = start + m[0].length;
+      if (start < from && end > from && end <= hit) from = end;
+    }
+    const last = Math.max(0, to - LINK_REACH);
+    for (const m of markdown.slice(last, to + LINK_REACH).matchAll(NOTE_LINK)) {
+      const start = last + m.index;
+      if (start > hit && start < to && start + m[0].length > to) to = start;
+    }
     source = markdown.slice(from, to);
   }
   const projected = projectNoteLinks(source);

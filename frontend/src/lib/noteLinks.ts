@@ -13,16 +13,17 @@ import { api, type Note } from "../api/client";
 import { useAppStore } from "../stores/appStore";
 import { flushNote, runExclusive, setBeforeSave } from "./saveNote";
 import type { LinkToken, TargetState } from "./linkTypes";
-import { editorForm, TrackedLink, type Range, type TextTracker } from "./trackedLink";
-import { scanForAction, WorkerTimeout, WorkerUnavailable } from "./workerClient";
+import type { Text } from "@codemirror/state";
+import { editorForm, TrackedLink, type Edit, type Range } from "./trackedLink";
+import { scanForAction } from "./workerClient";
 
 // ---------------------------------------------------------------------------
 // Mounted editors
 
 export interface EditorLinkApi {
   getText(): string;
-  /** Follows ranges of the current text through every later change. */
-  track(): TextTracker;
+  /** The current text and the latest edits that led to it, oldest first. */
+  current(): { doc: Text; edits: readonly Edit[] };
   /**
    * Replaces `from`..`to` if it still reads `expected`, as one transaction.
    * `external` keeps the change out of autosave (the server already has
@@ -160,24 +161,26 @@ export function exactMatches(title: string, notes: Note[]) {
 
 /** Follows `token` from now on. Call `stop` when the action ends. */
 export function trackLink(token: LinkToken): TrackedLink {
-  return new TrackedLink(token.source, token, editorFor(token.noteId)?.track() ?? null);
+  const editor = editorFor(token.noteId)?.current() ?? null;
+  return TrackedLink.start(token.noteId, token.source, token, editor);
 }
 
 const LINK_CHANGED =
   "That link changed, so nothing was updated. Select it again.";
 
-// Edits around a link can turn it into code. Unless the text is as it was
-// when the link was found, check that the range is still a link.
-async function stillLink(token: LinkToken, text: string, range: Range): Promise<boolean> {
-  if (text === editorForm(token.source)) return true;
+const LINK_UNCHECKED =
+  "This note is too complex to check that link, so nothing was updated.";
+
+// Edits around a link can turn it into code. Unless it was found by parsing
+// this same text, check that the range is a link. Null when that failed.
+async function stillLink(token: LinkToken, text: string, range: Range): Promise<boolean | null> {
+  if (!token.unverified && text === editorForm(token.source)) return true;
   if (!mayContainNoteLinkSyntax(text)) return false;
   try {
     const { tokens } = await scanForAction(text);
     return tokens.some((t) => t.start === range.start && t.end === range.end);
-  } catch (error) {
-    // Too slow to check. The author chose this very text, which is unchanged,
-    // and one undo reverts the edit.
-    return error instanceof WorkerTimeout || error instanceof WorkerUnavailable;
+  } catch {
+    return null;
   }
 }
 
@@ -213,8 +216,16 @@ async function replaceLink(
     }
     const text = editor.getText();
     const at = link.in(text);
-    if (!at || !(await stillLink(token, text, at))) break;
+    if (!at) break;
+    const checked = await stillLink(token, text, at);
+    // The author closed the picker meanwhile.
+    if (link.stopped) return false;
     if (editorFor(token.noteId) !== editor || editor.getText() !== text) continue;
+    if (checked === null) {
+      toast(LINK_UNCHECKED);
+      return false;
+    }
+    if (!checked) break;
     if (editor.replaceRange(at.start, at.end, text.slice(at.start, at.end), insert)) return true;
     break;
   }
@@ -249,7 +260,9 @@ export function revealToken(token: LinkToken): boolean {
   const editor = editorFor(token.noteId);
   if (!editor) return false;
   const text = editor.getText();
-  let at = new TrackedLink(token.source, token, null).in(text);
+  const link = trackLink(token);
+  let at = link.in(text);
+  link.stop();
   if (!at) {
     const literal = editorForm(token.literal);
     const before = text.lastIndexOf(literal, token.start);
@@ -340,19 +353,18 @@ export async function createAndLink(
   title: string,
   options: { label?: string; allowDuplicate?: boolean; chosen?: TrackedLink } = {},
 ): Promise<CreateOutcome> {
-  if (options.chosen) return create(token, title, options.chosen, options);
-  const chosen = trackLink(token);
-  try {
-    return await create(token, title, chosen, options);
-  } finally {
-    chosen.stop();
-  }
+  // Its own follower: closing the picker must not end a create in progress.
+  const link = options.chosen?.copy() ?? trackLink(token);
+  const outcome = await create(token, title, link, options);
+  // Only a create whose reply was lost still needs it.
+  if (outcome.status !== "uncertain") link.stop();
+  return outcome;
 }
 
 async function create(
   token: LinkToken,
   title: string,
-  chosen: TrackedLink,
+  link: TrackedLink,
   options: { label?: string; allowDuplicate?: boolean },
 ): Promise<CreateOutcome> {
   const sourceId = token.noteId;
@@ -372,7 +384,7 @@ async function create(
   const saved = state.notes.find((n) => n._id === sourceId);
   if (!saved || state.drafts[sourceId]) return { status: "draft-saving" };
   // The server checks that this range is a link before it creates anything.
-  const at = chosen.in(saved.markdown);
+  const at = link.in(saved.markdown);
   if (!at) {
     toast("That link changed, so no note was created. Select it again.");
     return { status: "failed" };
@@ -387,7 +399,6 @@ async function create(
     title: cleanTitle,
     ...(label !== cleanTitle ? { label } : {}),
   };
-  const link = new TrackedLink(saved.markdown, at, editorFor(sourceId)?.track() ?? null);
   return sendCreate({ body, baseUpdatedAt: saved.updatedAt, link, sourceId });
 }
 
@@ -442,8 +453,8 @@ async function replayCreate(pending: PendingCreate, explicit: boolean) {
       explicit ? pending.body : { ...pending.body, replayOnly: true },
     );
     setBeforeSave(sourceId, null);
-    applyCreated(pending, response);
     if (explicit) useAppStore.getState().dismissToast();
+    applyCreated(pending, response);
   } catch (error) {
     const status = (error as { status?: number }).status;
     if (status !== undefined && status < 500) {
@@ -498,6 +509,7 @@ function applyCreated(
     response.sourceUpdatedAt,
     draftMarkdown,
   );
+  let placed = !rebasing || draftMarkdown !== null;
   if (rebasing && editor) {
     // The draft is now based on the version the create wrote. Edit it like
     // typing, so the next save carries both the typed text and the link. If
@@ -505,7 +517,14 @@ function applyCreated(
     const text = editor.getText();
     const at = link.in(text);
     if (at)
-      editor.replaceRange(at.start, at.end, text.slice(at.start, at.end), response.replacement);
+      placed = editor.replaceRange(
+        at.start,
+        at.end,
+        text.slice(at.start, at.end),
+        response.replacement,
+      );
   }
+  if (!placed)
+    toast("The new note was created but isn’t linked, because the link changed meanwhile.");
   link.stop();
 }

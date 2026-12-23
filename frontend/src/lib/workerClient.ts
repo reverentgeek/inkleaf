@@ -345,17 +345,27 @@ export function scanInWorker(
   return scanChannel.run(text, { timeoutMs });
 }
 
-let lastActionScan: { text: string; result: Promise<LinkScanResult> } | null = null;
+/** Nothing else waits for these scans, so slow notes get more time. */
+const ACTION_SCAN_TIMEOUT_MS = 30_000;
+let lastActionScan: {
+  text: string;
+  result: Promise<LinkScanResult>;
+  abort: AbortController;
+} | null = null;
 
 /**
  * Every link in `text` for an action the author just chose. Repeating it for
- * the same text reuses the result. Rejects like scanInWorker, but is never
- * superseded.
+ * the same text reuses the result. Scanning another text ends this scan.
  */
-export function scanForAction(text: string, timeoutMs = 5000): Promise<LinkScanResult> {
+export function scanForAction(text: string): Promise<LinkScanResult> {
   if (lastActionScan?.text === text) return lastActionScan.result;
-  const result = actionScanChannel.run(text, { timeoutMs });
-  const scan = { text, result };
+  lastActionScan?.abort.abort();
+  const abort = new AbortController();
+  const result = actionScanChannel.run(text, {
+    timeoutMs: ACTION_SCAN_TIMEOUT_MS,
+    signal: abort.signal,
+  });
+  const scan = { text, result, abort };
   lastActionScan = scan;
   result.catch(() => {
     if (lastActionScan === scan) lastActionScan = null;

@@ -15,7 +15,7 @@ import {
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView } from "@codemirror/view";
-import { EditorState, type ChangeDesc, type Text } from "@codemirror/state";
+import { EditorState, type Text } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import {
   autocompletion,
@@ -49,13 +49,16 @@ import {
   type LinkCandidate,
 } from "../../lib/noteLinks";
 import type { LinkToken } from "../../lib/linkTypes";
-import type { Range, TextTracker } from "../../lib/trackedLink";
+import { editorForm, followChange, type Edit, type Range } from "../../lib/trackedLink";
 
 const urlPattern = /https?:\/\/[^\s)>\]]+/g;
 const isMac =
   typeof navigator !== "undefined" && navigator.platform.includes("Mac");
 
 type FoundToken = Omit<LinkToken, "noteId" | "source" | "literal">;
+
+// Edits remembered per editor, to follow a link found in a slightly older text.
+const MAX_EDITS = 200;
 
 const listTokens = (scan: NoteLinkScan, offset = 0): FoundToken[] => [
   ...scan.occurrences.map((o) => ({
@@ -102,12 +105,24 @@ function tokensNear(doc: Text, pos: number): { tokens: FoundToken[]; exact: bool
 }
 
 /** Every link in the document. A long one is parsed off the main thread. */
-async function scanDoc(doc: Text, timeoutMs?: number): Promise<FoundToken[]> {
+async function scanDoc(doc: Text): Promise<FoundToken[]> {
   const near = tokensNear(doc, 0);
   if (near.exact) return near.tokens;
-  const { tokens } = await scanForAction(doc.toString(), timeoutMs);
+  const { tokens } = await scanForAction(doc.toString());
   scans.set(doc, tokens);
   return tokens;
+}
+
+// A link on the pointer's own line, whatever the text before it is. Only a
+// full scan can tell whether that line is inside a code block.
+function tokensOnLine(doc: Text, pos: number): FoundToken[] {
+  const line = doc.lineAt(pos);
+  const from = Math.max(line.from, pos - NEARBY_UNITS);
+  const text = doc.sliceString(from, Math.min(line.to, pos + NEARBY_UNITS));
+  const start = text.length - text.trimStart().length;
+  return mayContainNoteLinkSyntax(text)
+    ? listTokens(scanNoteLinks(text.slice(start)), from + start)
+    : [];
 }
 
 const covering = (tokens: FoundToken[], pos: number) =>
@@ -122,6 +137,7 @@ const asLinkToken = (doc: Text, noteId: string, t: FoundToken): LinkToken => ({
   kind: t.kind,
   label: t.label,
   targetId: t.targetId,
+  unverified: t.unverified,
 });
 
 export type EditorLinkAction = (token: LinkToken) => void;
@@ -156,10 +172,11 @@ function clickTarget(view: EditorView, event: MouseEvent): ClickTarget {
     if (colOffset >= match.index && colOffset < end)
       url = { text: match[0], from: line.from + match.index, to: line.from + end };
   }
-  const token =
-    covering(tokens, pos) ??
+  const under = (list: FoundToken[]) =>
+    covering(list, pos) ??
     // A URL that reaches into a link token belongs to that token.
-    (url && tokens.find((t) => t.start < url.to && t.end > url.from));
+    (url && list.find((t) => t.start < url.to && t.end > url.from));
+  const token = under(tokens) ?? (exact ? null : under(tokensOnLine(view.state.doc, pos)));
   if (token)
     return { kind: "token", token, exact, pos: Math.max(pos, token.start), url: url?.text ?? null };
   return url && { kind: "url", url: url.text };
@@ -199,13 +216,13 @@ function linkClickHandler(
       const act = (token: FoundToken) => onLink.current?.(asLinkToken(doc, noteId, token));
       if (target.exact) act(target.token);
       else
-        void scanDoc(doc, CLICK_SCAN_MS)
-          .then(
-            (tokens) => covering(tokens, target.pos),
-            // Too slow to be sure. Following a link changes nothing, and an
-            // edit is checked again before it is made.
-            () => target.token,
-          )
+        void Promise.race([
+          scanDoc(doc).then((tokens) => covering(tokens, target.pos)),
+          new Promise<never>((_, reject) => setTimeout(reject, CLICK_SCAN_MS)),
+        ])
+          // Too slow to be sure. Following a link changes nothing, and an
+          // edit waits until the scan confirms it.
+          .catch((): FoundToken => ({ ...target.token, unverified: true }))
           .then((token) => {
             // Typing, or leaving the note, withdraws the click.
             if (view.state.doc !== doc || !view.dom.isConnected) return;
@@ -464,14 +481,22 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
     const storeTheme = useAppStore((s) => s.theme);
     const linkAction = useRef<EditorLinkAction | undefined>(onLinkAction);
     linkAction.current = onLinkAction;
-    // Text trackers of link actions in progress, told of every change.
-    const trackers = useRef(new Set<(changes: ChangeDesc) => void>());
+    const edits = useRef<Edit[]>([]);
     // Stable for this mounted note. The parent keys the editor by note ID.
     const extensions = useMemo(
       () => {
         const follow = EditorView.updateListener.of((update) => {
-          if (update.docChanged)
-            for (const add of trackers.current) add(update.changes.desc);
+          for (const tr of update.transactions) {
+            if (!tr.docChanged) continue;
+            if (tr.annotation(ExternalChange)) {
+              edits.current = [];
+              followChange(noteId, tr.newDoc, null);
+            } else {
+              edits.current.push({ before: tr.startState.doc, changes: tr.changes.desc });
+              if (edits.current.length > MAX_EDITS) edits.current.shift();
+              followChange(noteId, tr.newDoc, tr.changes.desc);
+            }
+          }
         });
         // CodeMirror matches results to sources by identity, so the
         // language data must return the same function every time.
@@ -508,8 +533,10 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       const draft = useAppStore.getState().drafts[noteId];
       if (draft && initialized.current === view) return;
       initialized.current = view;
-      const body = draft?.note.markdown ?? savedBody;
-      if (body === undefined) return;
+      const stored = draft?.note.markdown ?? savedBody;
+      if (stored === undefined) return;
+      // The editor holds only \n line breaks. Comparing others would add lines.
+      const body = editorForm(stored);
       const current = view.state.doc.toString();
       if (current === body) return;
       view.dispatch({
@@ -527,29 +554,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       if (!view) return;
       return registerEditor(noteId, {
         getText: () => view.state.doc.toString(),
-        track(): TextTracker {
-          const before = view.state.doc;
-          let after = before;
-          let all: ChangeDesc | null = null;
-          const add = (changes: ChangeDesc) => {
-            all = all ? all.composeDesc(changes) : changes;
-            after = view.state.doc;
-          };
-          const active = trackers.current;
-          active.add(add);
-          return {
-            text: () => after.toString(),
-            map({ start, end }: Range) {
-              if (!all) return { start, end };
-              const from = all.mapPos(start, 1);
-              const to = all.mapPos(end, -1);
-              return to > from && after.sliceString(from, to) === before.sliceString(start, end)
-                ? { start: from, end: to }
-                : null;
-            },
-            stop: () => void active.delete(add),
-          };
-        },
+        current: () => ({ doc: view.state.doc, edits: edits.current }),
         replaceRange(from, to, expected, insert, options) {
           if (!view.dom.isConnected) return false;
           if (to > view.state.doc.length || view.state.sliceDoc(from, to) !== expected)
@@ -618,7 +623,10 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
           if (target) show(target);
           else showToast({ message: "That link is no longer in this note." });
         },
-        () => showToast({ message: "Couldn’t find that link. This note is too complex to search." }),
+        () => {
+          if (view.dom.isConnected && view.state.doc === doc)
+            showToast({ message: "Couldn’t find that link. This note is too complex to search." });
+        },
       );
     }, [view, reveal]);
 
