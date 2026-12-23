@@ -1,6 +1,6 @@
 {
 	"name": "inkleaf",
-	"version": "1.9.0",
+	"version": "1.9.1",
 	"private": true,
 	"scripts": {
 		"dev": "pnpm --filter \"@inkleaf/*\" build && concurrently -n backend,frontend -c blue,green \"pnpm --filter backend dev\" \"pnpm --filter frontend dev\"",
