@@ -15,7 +15,7 @@ const {
   pushDirtyNotes,
   pushPendingEmbeddings,
 } = await import("../src/services/sync.service.js");
-const { updateNote } = await import("../src/services/notes.service.js");
+const { restoreNote, updateNote } = await import("../src/services/notes.service.js");
 const { ensureRevisionIndex, pendingRevisions, pushPendingRevisions } =
   await import("../src/services/revision-sync.service.js");
 const sqlite = getSqlite();
@@ -500,4 +500,51 @@ test("a remote change during inference blocks the write and further charges unti
   assert.equal(calls, 2);
   assert.deepEqual(c.docs.get(id).embedding, [1, 2]);
   assert.equal(pending.get(id)?.embedding_pending, 0);
+});
+
+test("a restored note is embedded even if it reached this device from another's Trash", async () => {
+  const [id, empty] = [new ObjectId().toHexString(), new ObjectId().toHexString()];
+  // The pull stores remote notes with nothing pending. This one was moved to
+  // Trash before its first embedding, so Atlas has no vector either.
+  note(id, { dirty: 0, deleted: 1, deleted_at: 20, embedding_pending: 0, updated_at: 20 });
+  note(empty, { dirty: 0, deleted: 1, deleted_at: 20, embedding_pending: 0, updated_at: 20, markdown: "" });
+  const pending = getSqlite().prepare("SELECT embedding_pending AS p FROM notes WHERE id = ?");
+  await restoreNote(id);
+  await restoreNote(empty);
+  assert.deepEqual([pending.get(id)!.p, pending.get(empty)!.p], [1, 1]);
+
+  // A body cleared before Trash still has its old vector to replace.
+  const cleared = new ObjectId().toHexString();
+  note(cleared, { deleted: 1, deleted_at: 20, embedding_pending: 1, markdown: "" });
+  await restoreNote(cleared);
+  assert.equal(pending.get(cleared)!.p, 1);
+});
+
+test("a restored note never keeps the embedding of its earlier text", async () => {
+  const remote = collection();
+  const embedded = (id: string) => (remote as any).docs.get(id)?.embedding;
+  const inputs: string[] = [];
+  const embed = async (text: string) => (inputs.push(text), [inputs.length]);
+  for (const [title, tags, expected] of [
+    ["Apples", "[]", ["Apples"]],
+    ["", '["fruit"]', ["fruit"]],
+    // Nothing left to embed: the old vector goes, without a provider call.
+    ["", "[]", []],
+  ] as const) {
+    const id = new ObjectId().toHexString();
+    inputs.length = 0;
+    // Another device cleared the body and trashed the note before embedding
+    // it again. A pull then cleared the pending flag here.
+    note(id, { title, tags, markdown: "", dirty: 0, deleted: 1, deleted_at: 20, embedding_pending: 0, updated_at: 20 });
+    (remote as any).docs.set(id, {
+      _id: new ObjectId(id), title, markdown: "", tags: JSON.parse(tags), updatedAt: new Date(20), deletedAt: new Date(20), embedding: [99],
+    });
+    await restoreNote(id);
+    await pushDirtyNotes(remote);
+    await pushPendingEmbeddings(remote, embed);
+    assert.deepEqual(inputs, expected);
+    assert.deepEqual(embedded(id), expected.length ? [1] : undefined);
+    assert.equal((getSqlite().prepare("SELECT embedding_pending p FROM notes WHERE id = ?").get(id) as { p: number }).p, 0);
+    getSqlite().prepare("DELETE FROM notes WHERE id = ?").run(id);
+  }
 });

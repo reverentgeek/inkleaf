@@ -377,7 +377,8 @@ test("discard after a 413 restores the saved body and unblocks Trash", async (t)
       r.url().endsWith("/api/notes" + path) && r.request().method() === "PUT",
   );
   await editor.focus();
-  await page.keyboard.insertText("x".repeat(5 * 1024 * 1024));
+  // Over the 8 MB note limit, so even the framed save path refuses it.
+  await page.keyboard.insertText("x".repeat(8 * 1024 * 1024 + 1));
   assert.equal((await rejected).status(), 413);
   await page.getByText(/Too large to save/).waitFor();
   await page.getByRole("button", { name: "Discard", exact: true }).click();

@@ -19,7 +19,7 @@ CodeMirror, title or tags
 
 ## When SQLite acknowledges the edit
 
-[The notes route](../backend/src/routes/notes.ts) validates the request. [The service](../backend/src/services/notes.service.ts) updates the row only if it is active and still has the expected timestamp. The same SQL statement advances the version, sets the dirty flag and queues an embedding for content changes. SQLite triggers update FTS when indexed text changes.
+[The notes route](../backend/src/routes/notes.ts) validates the request. [The service](../backend/src/services/notes.service.ts) updates the row only if it is active and still has the expected timestamp. The same SQL statement advances the version, sets the dirty flag and queues an embedding for content changes. SQLite triggers update FTS when indexed text changes. After a markdown change, FTS ignores the note's link-projected search text, built from the previous body, until the link indexer replaces it (see [note links in search](hybrid-search.md#note-links-in-search)).
 
 An acknowledged write clears the submitted draft. If typing continued during the request, the newer draft inherits the acknowledged version and stays queued. Each list refresh merges changes by note ID. Saves, creations and moves to Trash completed during the read stay visible alongside updates from other devices. A background refresh can update a clean editor. A pending draft still takes precedence over the fetched snapshot.
 
@@ -27,7 +27,34 @@ An acknowledged write clears the submitted draft. If typing continued during the
 
 A stale revision returns HTTP 409. A deleted or missing note returns 404. **Save as copy** creates a new note with the draft contents and leaves the stored original alone. After an interruption, **Retry** resubmits the recovered draft. If SQLite already accepted the edit before the interruption, retrying can report a conflict. **Discard** asks for confirmation, removes the local recovery copy and shows the saved version without creating a duplicate. It also works when the original was deleted.
 
-If the request exceeds 5 MB, shorten the draft or export it before discarding. Retrying or copying the same oversized content would also exceed the limit. Other save failures offer **Retry**. A note with unresolved changes stays protected from being moved to Trash.
+A note's Markdown can be up to 8 MiB (8,388,608 bytes of UTF-8). Above that, Express returns 413 with code `TOO_LARGE` and the status reads **Too large to save (8 MB limit)**. Shorten the draft or export it before discarding. Retrying or copying the same oversized content would also exceed the limit. Other save failures offer **Retry**. A note with unresolved changes stays protected from being moved to Trash.
+
+### Large notes
+
+Express parses JSON with a 5 MB limit (5,242,880 bytes), and JSON escaping makes a note's request larger than its Markdown: each line break, tab, quote or backslash takes 2 bytes. So a note well under 5 MB can need a request over the limit. When a create or save request wouldn't fit as JSON, [the API client](../frontend/src/api/client.ts) sends it framed instead, as `Content-Type: application/vnd.inkleaf.note`:
+
+```text
+{"title":"…","tags":[],"notebookId":"default","expectedUpdatedAt":"…","bytes":4899984}\n
+<exactly `bytes` bytes of UTF-8 Markdown>
+```
+
+`POST /api/notes` and `PUT /api/notes/:id` accept both forms. A route-scoped raw parser limits the framed request to 8 MiB of Markdown plus 1 MiB of metadata. `decodeNoteRequest` in `@inkleaf/library-archive` checks that the body length matches `bytes` and that the body is valid UTF-8, and rejects metadata that carries its own `markdown`. Then the request takes the same validation and service path as JSON, so every rule above holds: per-note serialization, the `expectedUpdatedAt` comparison in SQL, monotonic `updatedAt`, revision capture in the same transaction, dirty and embedding flags, drafts and recovery, and 409 or 404 with **Save as copy**. **Save as copy** and single-file Markdown import use the same fallback through `api.notes.create`.
+
+Every local write path enforces the limit: create, save, **Save as copy**, Markdown import, Create and link, revision restore and library import all return 413 `TOO_LARGE` rather than store a larger body. Sync pulls don't: a larger note from Atlas, for example one written by another tool, is stored as is so remote data is never dropped. Such a note opens, syncs, moves to Trash and exports. Its title and tags can still change. A change to its body is refused with 413 and stays a draft until you shorten it or discard it. Library export flags these notes, because import leaves them out.
+
+Inkleaf 1.8.0 accepts only JSON saves under 5 MB. A note between that and 8 MiB saved by 1.9.0 syncs to a 1.8.0 device and opens there, but saving an edit on 1.8.0 fails with its own 413 until that device is updated.
+
+The 8 MiB limit is conservative. It leaves room under the 16 MiB BSON document limit for a note plus its fields in Atlas, and for a parent note with two revision snapshots in one revision-sync transaction. Sync pushes and pulls each note on its own, so notes up to this size sync without change. Embedding requests truncate their input, as before.
+
+**Preview of extreme notes on macOS.** A note with hundreds of thousands of short paragraphs opens in Preview in about 3 seconds. If another app asks for the window's accessibility information at that moment, it can take minutes. VoiceOver and window managers such as Magnet do this. WebKit then walks one flat list of every paragraph many times over (`AXObjectCache::performDeferredCacheUpdate`). Text isn't affected, and Edit stays fast.
+
+## Create and link
+
+Choosing **Create and link** for a `[[Title]]` reference (from the picker, the Links panel or the editor's `[[` list) asks before creating a second note with an existing title. It then saves the source the usual way, again if typing continues. If a draft still cannot be saved, nothing is sent.
+
+`POST /api/notes/:id/links/create` sends a fresh operation ID, the source's `expectedUpdatedAt`, the token's range and literal text, and the new title. In one SQLite transaction the server checks the version and the token, inserts the new note, rewrites the token as `[Label](inkleaf:note/<new id>)` with the same revision rules as an edit, and stores a receipt keyed by the operation ID. Any failure rolls all of it back.
+
+The source's later saves wait for the request in its save queue. Text typed meanwhile stays in the draft, which is rebased onto the returned version with the link applied, so the next save carries both. A lost reply is retried with the same operation ID: the receipt returns the committed IDs instead of creating another note, and a different request with that ID is refused (409). If every retry loses its reply, the note may exist. A toast offers **Retry**, which sends the same request and may create the note. Before the source's next save, a lookup-only replay (`replayOnly: true`) runs automatically: it adopts a committed create, so that save uses the right version instead of reporting a conflict, and otherwise gets 404 `NOT_COMMITTED` and creates nothing, because the author may have removed the link since the request was lost. This uncertain state lives in memory only. After a reload, a create that committed without the client seeing it makes the next save a 409 conflict draft, kept for **Save as copy**. The picker cannot be closed while a request is in flight.
 
 ## When Atlas is available
 

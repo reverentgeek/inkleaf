@@ -1,5 +1,35 @@
 # Inkleaf release notes
 
+## 1.9.0 · Linked notes and portable libraries
+
+Type `[[` in the editor to link to another note. Links keep working when you rename the note they point to.
+
+- **Follow and repair links.** The **Links** panel lists a note's links, the notes that link back to it and any links that need attention. It works offline. If two notes share a title, you choose which one to link.
+- **Star notes and write in Split view.** Favorites and your preferred view stay on the current device. Split shows the editor and preview side by side when the window has room for both.
+- **Export your library.** **Export library** saves your notes as Markdown files in one ZIP archive. Trash is left out unless you include it.
+- **Import a library.** **Import library** shows what will change before it writes anything, and never overwrites a note. Imported notes get new IDs, and links between them are updated to match. Links to notes missing from the archive stay unresolved until you repair them.
+- **Save larger notes.** A note can now hold up to 8 MiB of Markdown.
+- **Safer Markdown export.** A failed desktop export no longer damages the file it was replacing. This applies to visible folders inside your home folder. In other places the app writes only new files, and tells you if one may be incomplete. It won't replace a file it can't replace safely, such as a symbolic link or a read-only file. Export with a new name instead.
+- **Related notes after a restore.** A note restored from Trash is queued for a new embedding, so semantic search uses its current text. This can add a small charge from your embedding provider.
+
+An archive holds the current saved version of each note. It leaves out revision history, unsaved drafts, favorites and saved searches, so keep a separate backup. See [library export](docs/library-export.md) and [library import](docs/library-import.md).
+
+### Upgrading from 1.8.0
+
+The desktop app now declares macOS 13.3 as its minimum, because its code needs the WebKit that came with that version.
+
+1. Stop the app and backend.
+2. Copy the SQLite database along with its `-wal` and `-shm` files, if they exist. The `.db` file alone may be missing recent notes.
+3. Update the source and run `pnpm install --frozen-lockfile`.
+
+SQLite migrates the first time the backend starts, then indexes links in the background. No reseeding, re-embedding or Atlas index change is required.
+
+### Going back to 1.8.0
+
+Version 1.8.0 can open an upgraded library. It keeps your links as text but can't follow them, and it can't save any change to a note over its 5 MB limit, including the title or tags. If you edit notes in 1.8.0, version 1.9.0 updates its link and search indexes the next time it starts.
+
+To restore your backup instead, stop both processes and delete the current `.db`, `-wal` and `-shm` files before you copy the backup into place. If an old `-wal` file is left behind, SQLite can bring back the upgraded library. If you sync with Atlas, compare the backup with the remote library before you reconnect.
+
 ## 1.8.0 · Explain search results
 
 Press `Cmd+K` or `Ctrl+K` to search, then choose **Why?** next to a result. You can also reach the button with Tab and expand it with Enter or Space.

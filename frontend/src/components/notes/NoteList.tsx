@@ -12,6 +12,10 @@ interface NoteListProps {
   trashMode?: boolean;
   onRestore?: (id: string) => void;
   emptyMessage?: string;
+  favoriteIds?: ReadonlySet<string>;
+  onToggleFavorite?: (id: string) => void;
+  // Date group headings. The compact Favorites list omits them.
+  grouped?: boolean;
 }
 
 // Notes arrive sorted by updatedAt desc, so consecutive labels form groups.
@@ -38,6 +42,9 @@ export default function NoteList({
   trashMode = false,
   onRestore,
   emptyMessage,
+  favoriteIds,
+  onToggleFavorite,
+  grouped = true,
 }: NoteListProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -90,7 +97,7 @@ export default function NoteList({
     >
       {notes.map((note) => {
         const label = groupLabel(note.updatedAt);
-        const showLabel = label !== prevLabel;
+        const showLabel = grouped && label !== prevLabel;
         prevLabel = label;
         return (
           <div key={note._id} className="flex flex-col gap-px">
@@ -106,6 +113,10 @@ export default function NoteList({
               onDelete={() => onDelete(note._id)}
               trashMode={trashMode}
               onRestore={onRestore ? () => onRestore(note._id) : undefined}
+              isFavorite={favoriteIds?.has(note._id) ?? false}
+              onToggleFavorite={
+                onToggleFavorite ? () => onToggleFavorite(note._id) : undefined
+              }
             />
           </div>
         );

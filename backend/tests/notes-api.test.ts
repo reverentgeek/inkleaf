@@ -113,6 +113,28 @@ test("trash, restore and queued purge preserve FTS visibility and literal tag pa
   assert.deepEqual(await (await request("/notes/trash")).json(), []);
 });
 
+test("purges report exactly which notes they marked", async () => {
+  const create = async (title: string) =>
+    (await (await request("/notes", "POST", { title })).json())._id as string;
+  const active = await create("Purge active");
+  const trashed = await create("Purge trashed");
+  const restored = await create("Purge restored");
+  for (const id of [trashed, restored]) await request(`/notes/${id}`, "DELETE");
+  // A note outside Trash is never marked by a per-note purge.
+  assert.equal((await request(`/notes/${active}/permanent`, "DELETE")).status, 404);
+  await request(`/notes/${restored}/restore`, "POST");
+  const body = await (await request("/notes/trash", "DELETE")).json();
+  assert.ok(body.ids.includes(trashed));
+  assert.ok(!body.ids.includes(restored) && !body.ids.includes(active));
+  assert.equal(body.purged, body.ids.length);
+  const again = await (await request("/notes/trash", "DELETE")).json();
+  assert.deepEqual(again, { success: true, purged: 0, ids: [] });
+  assert.equal(
+    (await (await request(`/notes/${active}`)).json()).title,
+    "Purge active",
+  );
+});
+
 test("legacy bad tags cannot break note listing or local search", async () => {
   const n = await (
     await request("/notes", "POST", { title: "Malformed" })

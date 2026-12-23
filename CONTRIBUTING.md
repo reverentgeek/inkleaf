@@ -53,11 +53,13 @@ The **Inkleaf checks** workflow runs on pushes and pull requests. It runs `pnpm 
 | Command | Coverage |
 | --- | --- |
 | `pnpm test` | Version consistency, API, maintenance scripts, three temporary SQLite stores syncing against a simulated remote, and Chromium using the built frontend |
-| `pnpm test:desktop` | Two launches of the macOS Tauri app, switching notes before autosave, preview and export during an Express outage, crash recovery, Retry and SQLite readback |
+| `pnpm test:desktop` | Launches of the macOS Tauri app covering edits, preview and export during an Express outage, crash recovery, library export and import, and opening very large notes |
 | `pnpm test:atlas` | Multi-device sync and revision recovery, text and hybrid search, SQLite fallback, and interrupted re-embedding on a fresh Atlas Local instance. Requires Docker and Bash |
 | `pnpm test:release` | All three suites on macOS. Runs the isolated Atlas Local checks first |
 
-The desktop test needs a macOS graphical session and the Tauri build tools. It builds a separate debug binary with locked Rust dependencies and a temporary frontend bundle. A test picker supplies the export path. The webview, native file write, Express and SQLite are real. The runner stops only the processes it started. It removes its temporary files on exit.
+The desktop test needs a macOS graphical session and the Tauri build tools. It builds a separate debug binary with locked Rust dependencies and a temporary frontend bundle. A test picker supplies the export path. The webview, native file write, Express and SQLite are real. The runner stops only the processes it started. It removes its temporary files on exit. The window opens behind your other windows and never takes focus.
+
+Two more desktop scripts use the real macOS file panels, which open in front of your work, so they need `--show-dialogs`. From `frontend/`, `node tests/desktop/native.mjs --show-dialogs` checks menus, panels and refused folders. `node tests/desktop/memory.mjs --show-dialogs` measures memory near the archive limit.
 
 ### Atlas integration tests
 

@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { NoteTooLargeError } from "../services/notes.service.js";
 
 export function errorHandler(
   err: Error,
@@ -7,7 +8,11 @@ export function errorHandler(
   _next: NextFunction,
 ): void {
   if ("type" in err && err.type === "entity.too.large") {
-    res.status(413).json({ error: "Note exceeds the 5 MB request limit" });
+    res.status(413).json({ error: "Request too large", code: "TOO_LARGE" });
+    return;
+  }
+  if (err instanceof NoteTooLargeError) {
+    res.status(413).json({ error: err.message, code: "TOO_LARGE" });
     return;
   }
   if ("type" in err && err.type === "entity.parse.failed") {

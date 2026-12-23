@@ -18,6 +18,11 @@ const shortcuts = [
   { keys: `${mod}\\`, description: "Toggle sidebar" },
   { keys: "↑ ↓", description: "Previous / next note in list" },
   { keys: `${mod}${shift}F`, description: "Format markdown" },
+  { keys: "[[", description: "Link a note (in the editor)" },
+  {
+    keys: isMac ? "\u2318-click" : "Ctrl+click",
+    description: "Open a note link in the editor",
+  },
   { keys: `${mod}O`, description: "Import Markdown file" },
   { keys: `${mod}S`, description: "Export note as Markdown" },
   { keys: `${mod}/`, description: "Keyboard shortcuts" },

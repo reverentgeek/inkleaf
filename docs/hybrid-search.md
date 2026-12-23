@@ -222,11 +222,18 @@ Both aggregations run in parallel, and the `$search` stage itself is built by on
 That leaves documents only the *vector* retriever found. They have no keyword hit to highlight, by definition. `services/snippet.ts` fills the gap with Atlas-shaped output so the UI can't tell the difference:
 
 ```ts
-const built = buildHighlight(doc.markdown, query);
-return built.length > 0 ? built : buildExcerpt(doc.markdown);
+return linkSafeSnippet(doc.markdown, query);
 ```
 
-`buildHighlight()` marks any query terms that do appear in the body (a semantic hit often shares *some* words), windowed around the first match. `buildExcerpt()` is the last resort: a plain leading excerpt, no marks. Both emit the same `{ value, type: "hit" | "text" }` segments that Atlas Search returns and that the local FTS5 path already mimics.
+`linkSafeSnippet()` calls `buildHighlight()`, which marks any query terms that do appear in the body (a semantic hit often shares *some* words), windowed around the first match. `buildExcerpt()` is the last resort: a plain leading excerpt, no marks. Both emit the same `{ value, type: "hit" | "text" }` segments that Atlas Search returns and that the local FTS5 path already mimics. For a note that may contain note links, both work on the body with links projected to their labels (`projectNoteLinks`), so a window never starts or ends inside `[Label](inkleaf:note/<id>)`.
+
+### Note links in search
+
+A note link is stored as `[Label](inkleaf:note/<24-hex id>)`. Search treats the label as the text:
+
+- **Offline (SQLite FTS5)** indexes `notes.search_markdown`, the body with links projected to labels, through the `notes_fts_source` view. The link indexer fills it after each change, with `search_source` recording the body it was built from. A markdown change makes it stale in the same write (the view and triggers use it only while `search_source` equals `markdown`), so a search for `note`, `inkleaf` or a generated ID never matches a link destination. Until the indexer catches up (normally well under a second), and for a note too large to parse, FTS falls back to the raw body with `inkleaf:` destinations stripped textually (too-large notes) or as written (the short window).
+- **Embeddings** use the same projection, so IDs never reach a provider.
+- **Atlas Search** indexes the raw `markdown` field. 1.9.0 does not change Atlas indexes, so a query for a generated hex ID can still match the notes that link to it in Atlas text and hybrid search. `inkleaf:note/<id>` is a single token under the standard analyzer, so `note` and `inkleaf` alone do not match. Displayed snippets never show the destination: `linkSafeHighlights()` keeps an Atlas or FTS highlight only when its text appears verbatim in the projected body and rebuilds it from that body otherwise.
 
 ---
 

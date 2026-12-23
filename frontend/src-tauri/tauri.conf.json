@@ -1,6 +1,6 @@
 {
   "productName": "Inkleaf",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "identifier": "com.inkleaf.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -31,6 +31,9 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.3"
+    }
   }
 }

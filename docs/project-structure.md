@@ -1,8 +1,43 @@
 # Project Structure
 
 A quick tour of how the repo is laid out and which piece does what. It's a pnpm
-workspace with two packages, `backend/` and `frontend/`, plus a Tauri shell
+workspace with two apps, `backend/` and `frontend/`, shared libraries in
+`packages/note-links/` and `packages/library-archive/`, plus a Tauri shell
 nested inside the frontend.
+
+## Shared note links (`packages/note-links/`)
+
+`@inkleaf/note-links` parses and writes the note-link syntax planned for 1.9.0:
+`[[Title]]` for an unbound title reference and
+`[Label](inkleaf:note/<id>)` for a link bound to one note. It uses the same
+micromark GFM parser as the preview, so code, raw HTML, images and external
+links stay literal. It returns occurrences with exact UTF-16 offsets, escapes
+labels, applies validated range replacements and normalizes titles for
+suggestions without binding anything. `src/fixtures.ts` holds fixtures that
+the package, backend and Chromium tests share.
+
+## Shared library archive (`packages/library-archive/`)
+
+`@inkleaf/library-archive` defines library archive format v1: the manifest
+types, the export API shapes, filename rules, size limits and
+`validateLibraryManifest`. `src/import.ts` adds the import contract: chunk
+sizes, fingerprints, the framed note request and the job and receipt shapes.
+The `./reader` entry reads and verifies an archive with its ZIP safety checks.
+Express and the webview both use the package, so both sides check the same
+contract. `src/fixtures.ts` holds the round-trip bodies and the two reference
+large notes the backend, Chromium and desktop tests share. See
+[library export](library-export.md) and [library import](library-import.md).
+
+## Building the shared packages
+
+Consumers import each package's compiled, gitignored `dist/`. Every root,
+backend and frontend script that needs them runs
+`pnpm --filter "@inkleaf/*" build` first. That build is incremental, so repeating it is cheap. The package's
+`prepare` script also builds it during a fresh `pnpm install`, but not when
+`node_modules` is already up to date. If you run tests or scripts directly,
+for example with `node --test`, `pnpm --filter backend exec tsx` or an IDE,
+run that build command yourself after switching branches or editing a
+package.
 
 ## Backend (`backend/`)
 
@@ -31,7 +66,18 @@ Route groups:
 - `/api/semantic`: just the "related notes" lookup now, note-to-note similarity
   with `$vectorSearch`. Online only, because it needs Atlas and an embedding
   provider.
+- `/api/links`: the offline note-link index. `GET /api/notes/:id/links` returns
+  a note's outgoing links, grouped backlinks and indexing status.
+  `GET /api/links/unresolved` pages unbound, unavailable and malformed references,
+  `GET /api/links/status` reports progress and `POST /api/links/rebuild`
+  reparses every note in the background.
 - `/api/sync`: reports sync status, and `POST /api/sync/now` forces a sync tick.
+- `/api/library`: library export and import jobs. `POST /exports` snapshots saved
+  notes, `GET /exports/:id?cursor=` pages through the snapshot once and
+  `DELETE /exports/:id` releases it. The webview builds the ZIP. For import,
+  `POST /imports/preview` compares archived metadata without writing,
+  `POST /imports` opens a job, batches and 1 MiB chunks stage the bodies and
+  `POST /imports/:id/commit` inserts every note in one transaction.
 - `/api/health`: a liveness check the frontend uses to tell online from offline.
 
 Inside `src/`:
@@ -44,6 +90,10 @@ Inside `src/`:
 | `db/search-indexes.ts` | Shared Atlas Search and Vector Search index definitions |
 | `services/sync.service.ts` | The background push/pull engine and conflict resolution |
 | `services/notes.service.ts` | Notes CRUD against SQLite |
+| `services/links.service.ts` | Background link indexing, backlinks and unresolved references |
+| `services/parser-process.ts` | Child process that parses note bodies for indexing and import, with a fixed heap |
+| `services/library-export.service.ts` | Snapshot jobs for library export, held in TEMP tables |
+| `services/library-import.service.ts` | Import preview, staged uploads in TEMP tables, ID mapping and the atomic commit with its receipt |
 | `services/local-search.service.ts` | Offline SQLite FTS5 search |
 | `services/search.service.ts` | The strategy ladder: hybrid, then text-only, then local |
 | `services/hybrid-search.service.ts` | `$rankFusion` over `$search` + `$vectorSearch`, and highlight harvesting |
@@ -51,9 +101,13 @@ Inside `src/`:
 | `services/semantic.service.ts` | `$vectorSearch` pipeline for related notes |
 | `services/embeddings.ts` | Pluggable embedding provider (Voyage or OpenAI) |
 
-`backend/scripts/` holds the three CLI utilities: `seed.ts` (sample notes),
+`backend/scripts/` holds three CLI utilities: `seed.ts` (sample notes),
 `create-indexes.ts` (Atlas Search and Vector Search indexes), and `reembed.ts`
 (re-embed everything after switching providers).
+The `benchmark-*.ts` scripts and `rehearse-upgrade.ts`, which runs an older
+built copy against the current one, use temporary stores.
+`frontend/scripts/benchmark-editor.mjs` compares typing and saving between two
+builds.
 
 ## Frontend (`frontend/`)
 
@@ -74,8 +128,14 @@ identically in a browser tab or inside the Tauri window.
 - **Light and dark themes** through CSS custom properties, toggled with
   `Cmd+Shift+T` and persisted to `localStorage`.
 - `lib/markdownFile.ts` and `lib/fileIO.ts` handle Markdown import and export,
-  including YAML frontmatter. Import and export are entirely frontend-side, with
-  no backend endpoints involved.
+  including YAML frontmatter. Single-note import and export are entirely
+  frontend-side, with no backend endpoints involved.
+- `lib/libraryExport.ts` and `components/LibraryExportDialog.tsx` export the
+  whole library as a ZIP with fflate. `lib/fileIO.ts` supplies the browser
+  download and the native temporary-file writer.
+- `lib/libraryImport.ts` and `components/LibraryImportDialog.tsx` read an
+  archive, preview it, then upload and commit the chosen notes. `lib/fileIO.ts`
+  supplies the file input and the native binary read.
 
 Running `pnpm dev` serves this at `localhost:5173` in your browser.
 
@@ -86,7 +146,7 @@ app into a native desktop application instead of a browser tab.
 
 The Rust side is small but not empty. `lib.rs` builds the **native menu** and
 emits events the webview listens for (`show-keyboard-shortcuts`, `menu-import`,
-`menu-export`), registers the `dialog` and `fs` plugins that make desktop file
+`menu-export`, `menu-export-library`, `menu-import-library`), registers the `dialog` and `fs` plugins that make desktop file
 import and export work, and exposes one command, `open_external`. Tauri itself
 handles:
 
@@ -95,7 +155,11 @@ handles:
   in `../dist`.
 - **Security**: a Content Security Policy that keeps network access to
   `localhost:3001` and the Tauri IPC channel. Filesystem access is scoped to
-  `$HOME/**` in `capabilities/default.json`.
+  `$HOME/**` in `capabilities/default.json`. Library export adds `open`,
+  `stat`, `rename` and `remove` only for `$HOME/**/*.inkleaf-partial`
+  temporary files, plus `write` on an open file handle. The save dialog
+  grants the chosen destination. Library import adds `read-file` with no
+  path of its own, so it reads only the file the open dialog granted.
 - **Bundling**: packaging the app with platform icons for distribution.
 - **Dev orchestration**: `beforeDevCommand` runs `pnpm dev`, so a single
   `pnpm dev:tauri` starts the backend, Vite, and the native window together.

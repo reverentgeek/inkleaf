@@ -35,6 +35,7 @@ export function useNotes() {
       ? null
       : s.syncStatus?.revision,
   );
+  const libraryRevision = useAppStore((s) => s.libraryRevision);
   const requestNumber = useRef(0);
   const trashRequestNumber = useRef(0);
 
@@ -86,7 +87,7 @@ export function useNotes() {
     if (syncRevision === null) return;
     fetchNotes();
     fetchTrash();
-  }, [fetchNotes, fetchTrash, syncRevision]);
+  }, [fetchNotes, fetchTrash, syncRevision, libraryRevision]);
 
   const filteredNotes = useMemo(() => {
     if (!activeTag) return notes;
@@ -191,6 +192,10 @@ export function useNotes() {
       try {
         await api.notes.permanentDelete(id);
         setTrashNotes(trashNotes.filter((n) => n._id !== id));
+        // Trash keeps the star so Undo and Restore bring it back. The route
+        // returns 404 unless it marked this trashed note, so success is a
+        // confirmed local purge. Never infer one from a missing list entry.
+        useAppStore.getState().forgetFavorites([id]);
       } catch (err) {
         console.error("Failed to permanently delete note:", err);
       }
@@ -201,8 +206,11 @@ export function useNotes() {
   // Permanently remove every trashed note.
   const emptyTrash = useCallback(async () => {
     try {
-      await api.notes.emptyTrash();
+      const { ids } = await api.notes.emptyTrash();
       setTrashNotes([]);
+      // Forget exactly the IDs the server marked, not this window's
+      // possibly stale Trash list.
+      useAppStore.getState().forgetFavorites(ids ?? []);
     } catch (err) {
       console.error("Failed to empty trash:", err);
     }

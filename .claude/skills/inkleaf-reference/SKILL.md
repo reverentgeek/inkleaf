@@ -39,6 +39,8 @@ Stop the backend before changing `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL` or `EMB
 | Cmd+/ | Show keyboard shortcuts |
 | Cmd+E / Cmd+Shift+E | Switch to edit / preview |
 | Cmd+Shift+F | Format Markdown |
+| `[[` | Open the note picker in the editor. ↑ / ↓ and Enter choose, Escape keeps the typed text |
+| Cmd+click (Ctrl+click elsewhere) | Follow or repair the note link under the pointer in the editor |
 | ↑ / ↓ and Enter | Navigate and select search results |
 | Cmd+Shift+T | Toggle light/dark theme |
 | Cmd+\ | Toggle sidebar |

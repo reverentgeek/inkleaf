@@ -20,7 +20,7 @@ import {
 import { getDb } from "../db/connection.js";
 import { config } from "../config.js";
 import { generateEmbedding } from "./embeddings.js";
-import { buildHighlight, buildExcerpt } from "./snippet.js";
+import { linkSafeSnippet } from "./snippet.js";
 import type { SearchResult, SearchHighlight } from "../types/index.js";
 
 // Each retriever returns this many candidates into the fusion. Wider than the
@@ -163,11 +163,9 @@ export async function hybridSearch(
     const highlights =
       atlasHighlights && atlasHighlights.length > 0
         ? atlasHighlights
-        : // Vector-only hit: mark any shared terms, else show a plain excerpt.
-          (() => {
-            const built = buildHighlight(doc.markdown, query);
-            return built.length > 0 ? built : buildExcerpt(doc.markdown);
-          })();
+        : // Vector-only hit: mark any shared terms, else show a plain excerpt,
+          // built from the text with links projected to labels.
+          linkSafeSnippet(doc.markdown, query);
 
     return {
       _id: doc._id,

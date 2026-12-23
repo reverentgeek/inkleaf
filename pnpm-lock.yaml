@@ -191,6 +191,12 @@ importers:
 
   backend:
     dependencies:
+      '@inkleaf/library-archive':
+        specifier: workspace:*
+        version: link:../packages/library-archive
+      '@inkleaf/note-links':
+        specifier: workspace:*
+        version: link:../packages/note-links
       cors:
         specifier: ^2.8.6
         version: 2.8.6
@@ -231,9 +237,15 @@ importers:
 
   frontend:
     dependencies:
+      '@codemirror/autocomplete':
+        specifier: ^6.20.4
+        version: 6.20.4
       '@codemirror/lang-markdown':
         specifier: ^6.5.3
         version: 6.5.3
+      '@codemirror/language':
+        specifier: ^6.13.1
+        version: 6.13.1
       '@codemirror/state':
         specifier: ^6.7.6
         version: 6.7.6
@@ -243,6 +255,12 @@ importers:
       '@codemirror/view':
         specifier: ^6.44.3
         version: 6.44.3
+      '@inkleaf/library-archive':
+        specifier: workspace:*
+        version: link:../packages/library-archive
+      '@inkleaf/note-links':
+        specifier: workspace:*
+        version: link:../packages/note-links
       '@tauri-apps/api':
         specifier: ^2.13.0
         version: 2.13.0
@@ -258,6 +276,9 @@ importers:
       cmdk:
         specifier: ^1.1.1
         version: 1.1.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      fflate:
+        specifier: ^0.8.4
+        version: 0.8.4
       highlight.js:
         specifier: ^11.13.0
         version: 11.13.0
@@ -325,6 +346,65 @@ importers:
       vite:
         specifier: ^8.4.4
         version: 8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)
+
+  packages/library-archive:
+    dependencies:
+      fflate:
+        specifier: ^0.8.4
+        version: 0.8.4
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
+      tsx:
+        specifier: ^4.23.16
+        version: 4.23.16
+      typescript:
+        specifier: ^7.0.2
+        version: 7.1.2
+
+  packages/note-links:
+    dependencies:
+      mdast-util-from-markdown:
+        specifier: ^2.0.2
+        version: 2.1.0(supports-color@11.0.0)
+      mdast-util-gfm-autolink-literal:
+        specifier: ^2.1.2
+        version: 2.1.2
+      mdast-util-gfm-footnote:
+        specifier: ^2.1.0
+        version: 2.1.0(supports-color@11.0.0)
+      mdast-util-gfm-strikethrough:
+        specifier: ^2.0.1
+        version: 2.0.1(supports-color@11.0.0)
+      mdast-util-gfm-table:
+        specifier: ^2.0.1
+        version: 2.0.1(supports-color@11.0.0)
+      mdast-util-gfm-task-list-item:
+        specifier: ^2.0.1
+        version: 2.0.1(supports-color@11.0.0)
+      micromark-extension-gfm:
+        specifier: ^3.0.0
+        version: 3.0.0
+      micromark-util-decode-string:
+        specifier: ^2.0.1
+        version: 2.0.1
+    devDependencies:
+      '@types/mdast':
+        specifier: ^4.0.4
+        version: 4.0.4
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
+      prettier:
+        specifier: ^3.10.3
+        version: 3.10.3
+      tsx:
+        specifier: ^4.23.16
+        version: 4.23.16
+      typescript:
+        specifier: ^7.0.2
+        version: 7.1.2
 
 packages:
 
@@ -1485,6 +1565,9 @@ packages:
     peerDependenciesMeta:
       picomatch:
         optional: true
+
+  fflate@0.8.4:
+    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
 
   finalhandler@2.1.1:
     resolution: {integrity: sha512-S8KoZgRZN+a5rNwqTxlZZePjT/4cnm0ROV70LedRHZ0p8u9fRID0hJUZQpkKLzro8LfmC8sx23bY6tVNxv8pQA==}
@@ -3344,6 +3427,8 @@ snapshots:
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
       picomatch: 4.0.7
+
+  fflate@0.8.4: {}
 
   finalhandler@2.1.1(supports-color@11.0.0):
     dependencies:

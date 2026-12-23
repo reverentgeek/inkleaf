@@ -1,6 +1,6 @@
 [package]
 name = "inkleaf"
-version = "1.8.0"
+version = "1.9.0"
 edition = "2021"
 
 [lib]
@@ -9,6 +9,10 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+[features]
+# Compiled only by the desktop test runner. Never enable for a release build.
+desktop-test = []
 
 [dependencies]
 tauri = { version = "2", features = [] }
