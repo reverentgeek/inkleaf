@@ -90,7 +90,8 @@ Inside `src/`:
 | `db/search-indexes.ts` | Shared Atlas Search and Vector Search index definitions |
 | `services/sync.service.ts` | The background push/pull engine and conflict resolution |
 | `services/notes.service.ts` | Notes CRUD against SQLite |
-| `services/links.service.ts` | Background link indexing in a parser worker, backlinks and unresolved references |
+| `services/links.service.ts` | Background link indexing, backlinks and unresolved references |
+| `services/parser-process.ts` | Child process that parses note bodies for indexing and import, with a fixed heap |
 | `services/library-export.service.ts` | Snapshot jobs for library export, held in TEMP tables |
 | `services/library-import.service.ts` | Import preview, staged uploads in TEMP tables, ID mapping and the atomic commit with its receipt |
 | `services/local-search.service.ts` | Offline SQLite FTS5 search |

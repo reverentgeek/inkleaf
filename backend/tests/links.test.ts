@@ -772,7 +772,7 @@ test("parsing runs off the main thread and a stuck parse times out", async () =>
     const error = await quick.parse(stuckBody).catch((e: unknown) => e);
     assert.ok(error instanceof links.LinkIndexError);
     assert.equal(error.code, "timeout");
-    // A fresh worker replaces the stuck one.
+    // A fresh process replaces the stuck one.
     assert.deepEqual(
       (
         await quick.parse(`[x](inkleaf:note/${ORCHARD_APPLES})`)
@@ -1044,9 +1044,14 @@ test("save and sync results match with indexing working, delayed or failing", as
 });
 
 test("parse timeouts exclude worker startup, which has its own limit", async () => {
-  // Cold workers spawn and load micromark concurrently. Each parse budget
-  // starts only once its worker reports that the parser is ready.
-  const workers = Array.from({ length: 8 }, () => new links.ParseWorker(150));
+  // Loading takes longer than the parse budget, which starts only once the
+  // parser reports that it is ready.
+  const parser = join(dir, "slow-parser.mjs");
+  writeFileSync(
+    parser,
+    `await new Promise((r) => setTimeout(r, 1500));\nexport * from ${JSON.stringify(import.meta.resolve("@inkleaf/note-links"))};`,
+  );
+  const workers = Array.from({ length: 4 }, () => new links.ParseWorker(1000, 15_000, pathToFileURL(parser).href));
   try {
     const results = await Promise.all(
       workers.map((w) => w.parse(`[x](inkleaf:note/${ORCHARD_APPLES}) [[y]]`)),
@@ -1189,7 +1194,7 @@ test("excerpt truncation never splits a surrogate pair", () => {
   assert.ok(!LONE_SURROGATE.test(context.text));
 });
 
-test("a parser that fails to load is retried in a worker, not inline", async () => {
+test("a parser that fails to load is retried, not run inline", async () => {
   const broken = new links.ParseWorker(
     1000,
     15_000,
@@ -1905,4 +1910,24 @@ test("startup repairs a missing FTS trigger and rebuilds the index", async () =>
   assert.deepEqual(getSqlite().prepare("SELECT sql FROM sqlite_master ORDER BY name").all(), before);
   assert.equal(state(note._id).pending, 0);
   links.setLinkParser(null);
+});
+
+test("running out of memory never stops the server", async () => {
+  // V8 sometimes aborted the whole process when the parser was a worker
+  // thread. An abort is forced here, because it is otherwise occasional.
+  const parser = join(dir, "aborting-parser.mjs");
+  writeFileSync(
+    parser,
+    `export const exceedsParseMemory = () => false;
+     export const scanNoteLinks = (markdown) => (markdown === "abort" ? process.kill(process.pid, "SIGABRT") : { occurrences: [], malformed: [] });
+     export default 0;`,
+  );
+  const worker = new links.ParseWorker(60_000, 15_000, pathToFileURL(parser).href);
+  try {
+    const [aborted, next] = await Promise.allSettled([worker.parse("abort"), worker.parse("fine")]);
+    assert.equal(aborted.status === "rejected" && (aborted.reason as { code: string }).code, "out-of-memory");
+    assert.equal(next.status, "fulfilled");
+  } finally {
+    worker.terminate();
+  }
 });

@@ -12,7 +12,7 @@
 //
 // Never log note bodies, titles, archive paths or archive contents here.
 import { createHash } from "node:crypto";
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import type { DatabaseSync } from "node:sqlite";
 import { ObjectId } from "mongodb";
 import {
@@ -47,6 +47,7 @@ import {
 import { currentSqlite, getSqlite, parseTags } from "../db/sqlite.js";
 import { requestSync } from "./sync.service.js";
 import { requestLinkIndex } from "./links.service.js";
+import { spawnParser } from "./parser-process.js";
 
 export const importSettings = {
   /** Release a job this long after its last request. */
@@ -918,38 +919,23 @@ export function stageChunk(id: string, noteId: string, index: number, data: Buff
 
 // --- Link rewriting in a child process ----------------------------------------------
 
-// ES module evaluated in the child. It returns the ID ranges of bound links
-// only. micromark is superlinear on giant paragraphs and needs several KB of
-// heap per block, so the parse runs outside this process with a time limit
-// and a fixed heap. A worker thread here isn't enough: V8 can abort the whole
-// process when a worker runs out of memory, despite its resourceLimits.
-//
-// The child parses in a worker thread of its own, so its main thread can
-// still exit when the server goes away mid-parse. --max-old-space-size also
-// sets that worker's heap, and overrides resourceLimits.
-const TARGET_CHILD = `
-import { Worker } from "node:worker_threads";
-process.on("disconnect", () => process.exit());
-const worker = new Worker(\`
-  const { parentPort, workerData } = require("node:worker_threads");
-  import(workerData).then(({ scanNoteLinks }) => {
-    parentPort.on("message", ({ id, markdown }) => {
-      try {
-        const targets = [];
-        for (const o of scanNoteLinks(markdown).occurrences)
-          if (o.kind === "bound" && o.targetId) targets.push([o.targetId, o.targetStart, o.targetEnd]);
-        parentPort.postMessage({ id, targets });
-      } catch {
-        parentPort.postMessage({ id, failed: true });
-      }
-    });
-    parentPort.postMessage({ ready: true });
+// Runs in a parser process (see parser-process.ts). It returns the ID ranges
+// of bound links only.
+const TARGET_WORKER = `
+const { parentPort, workerData } = require("node:worker_threads");
+import(workerData).then(({ scanNoteLinks }) => {
+  parentPort.on("message", ({ id, markdown }) => {
+    try {
+      const targets = [];
+      for (const o of scanNoteLinks(markdown).occurrences)
+        if (o.kind === "bound" && o.targetId) targets.push([o.targetId, o.targetStart, o.targetEnd]);
+      parentPort.postMessage({ id, targets });
+    } catch {
+      parentPort.postMessage({ id, failed: true });
+    }
   });
-\`, { eval: true, execArgv: [], workerData: process.argv[1] });
-worker.on("message", (message) => process.send(message));
-worker.on("error", () => process.exit(1));
-worker.on("exit", () => process.exit(1));
-process.on("message", (message) => worker.postMessage(message));
+  parentPort.postMessage({ ready: true });
+});
 `;
 
 type TargetRange = [string, number, number];
@@ -976,22 +962,7 @@ class TargetParser {
 
   private start(): Promise<boolean> {
     if (this.ready) return this.ready;
-    const child = spawn(
-      process.execPath,
-      [
-        `--max-old-space-size=${this.heapMb}`,
-        "--input-type=module",
-        "--eval",
-        TARGET_CHILD,
-        import.meta.resolve("@inkleaf/note-links"),
-      ],
-      {
-        // No credentials or NODE_OPTIONS. Windows can't start without SystemRoot.
-        env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        serialization: "advanced",
-      },
-    );
+    const child = spawnParser(TARGET_WORKER, import.meta.resolve("@inkleaf/note-links"), this.heapMb);
     this.child = child;
     this.ready = new Promise<boolean>((resolve) => {
       const timer = setTimeout(resolve, this.startTimeoutMs, false);

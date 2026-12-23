@@ -44,6 +44,10 @@ let server: Server;
 let root: string;
 before(async () => {
   server = app.listen(0, "127.0.0.1");
+  // Some tests parse large notes on this thread. On a slow machine that
+  // outlasts the idle limit, and the next request would reuse a connection
+  // the server is about to close.
+  server.keepAliveTimeout = 0;
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address === "object");
@@ -992,11 +996,11 @@ async function slowJob() {
   return job;
 }
 
-/** Parser children of a server process, by process ID. */
+/** Import parsers of a server process, by process ID. The link indexer runs its own. */
 function parsersOf(server: number): number[] {
   return execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 1 << 26 })
     .split("\n")
-    .filter((line) => line.includes("scanNoteLinks"))
+    .filter((line) => line.includes("o.targetStart"))
     .map((line) => line.trim().split(/\s+/).map(Number))
     .filter(([, parent]) => parent === server)
     .map(([pid]) => pid);

@@ -5,7 +5,7 @@
 // occurrences and clear its pending flag only if the source is unchanged.
 // Index maintenance never touches notes, revisions, sync or embedding state.
 import { createHash } from "node:crypto";
-import { Worker } from "node:worker_threads";
+import type { ChildProcess } from "node:child_process";
 import {
   NOTE_LINK_PARSER_VERSION,
   PARSE_HEAP_MB,
@@ -19,6 +19,7 @@ import {
   type MalformedNoteLinkReason,
 } from "@inkleaf/note-links";
 import { getSqlite, LINK_INDEX_TRIGGERS } from "../db/sqlite.js";
+import { ranOutOfMemory, spawnParser } from "./parser-process.js";
 
 export interface IndexedOccurrence {
   ordinal: number;
@@ -67,10 +68,10 @@ export function isTooLargeToParse(error: unknown): boolean {
 }
 
 // micromark is superlinear on giant paragraphs (about 13 s for a 1 MB
-// paragraph), so parsing runs in a worker thread. A body that exceeds the
-// timeout or the worker's heap is marked too large instead of being retried.
+// paragraph), so parsing runs in a child process. A body that exceeds the
+// timeout or the process's heap is marked too large instead of being retried.
 const PARSE_TIMEOUT_MS = 60_000;
-// Thread startup and loading the parser, timed separately from parsing.
+// Process startup and loading the parser, timed separately from parsing.
 const STARTUP_TIMEOUT_MS = 15_000;
 const BATCH_SIZE = 32;
 // Main-thread work between yields when many bodies skip the parser.
@@ -100,20 +101,21 @@ export function retryDelay(attempts: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// Parsing in a worker thread
+// Parsing in a child process
 
-// Plain CommonJS evaluated in the worker. It loads the compiled package, so
+// Runs in a parser process (see parser-process.ts). It loads the compiled package, so
 // it works the same under tsx, the test runner and the built backend. It
 // reports readiness once the parser has loaded, so per-parse timeouts never
-// include thread startup or module loading. The memory estimate can take most
+// include process startup or module loading. The memory estimate can take most
 // of a second for 8 MiB, so it runs here too.
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require("node:worker_threads");
-import(workerData.parserUrl).then(
+const { parserUrl, heapMb } = JSON.parse(workerData);
+import(parserUrl).then(
   ({ scanNoteLinks, exceedsParseMemory }) => {
     parentPort.on("message", ({ id, markdown }) => {
       try {
-        if (exceedsParseMemory(markdown, workerData.heapMb)) {
+        if (exceedsParseMemory(markdown, heapMb)) {
           parentPort.postMessage({ id, tooDense: true });
           return;
         }
@@ -148,7 +150,7 @@ interface Waiter {
   timer: NodeJS.Timeout;
 }
 interface WorkerHandle {
-  worker: Worker;
+  child: ChildProcess;
   /** Settles when the parser has loaded, or rejects if the worker fails. */
   ready: Promise<void>;
   markReady: () => void;
@@ -156,7 +158,7 @@ interface WorkerHandle {
   startupTimer: NodeJS.Timeout;
 }
 
-/** Parses in one long-lived worker thread, one body at a time. */
+/** Parses in one long-lived child process, one body at a time. */
 export class ParseWorker {
   constructor(
     private readonly timeoutMs = PARSE_TIMEOUT_MS,
@@ -169,7 +171,6 @@ export class ParseWorker {
   private nextId = 0;
   private waiters = new Map<number, Waiter>();
   private busy = 0;
-  private unavailable = false;
   private last: Promise<unknown> = Promise.resolve();
   private stops = 0;
 
@@ -186,29 +187,27 @@ export class ParseWorker {
 
   private async run(markdown: string): Promise<ParsedLinks> {
     const handle = this.ensure();
-    if (!handle) {
-      if (exceedsParseMemory(markdown, this.heapMb))
-        throw new LinkIndexError("out-of-memory");
-      return parseInline(markdown);
-    }
-    // Keep the process alive only while a parse is starting or in flight.
+    // Keep the server alive only while a parse is starting or in flight.
     this.busy++;
-    handle.worker.ref();
+    holdOpen(handle.child, true);
     try {
       await handle.ready;
       if (this.current !== handle) throw new LinkIndexError("worker-exit");
       return await new Promise<ParsedLinks>((resolve, reject) => {
         const id = ++this.nextId;
         const timer = setTimeout(() => {
-          // The worker is stuck in a synchronous parse. Replace it.
+          // The child is stuck in a synchronous parse. Replace it.
           this.fail(handle, new LinkIndexError("timeout"));
         }, this.timeoutMs);
         timer.unref();
         this.waiters.set(id, { resolve, reject, timer });
-        handle.worker.postMessage({ id, markdown });
+        handle.child.send({ id, markdown }, (error) => {
+          // "exit" usually follows and says why, such as too little memory.
+          if (error) setTimeout(() => this.fail(handle, new LinkIndexError("worker-exit")), 1000).unref();
+        });
       });
     } finally {
-      if (--this.busy === 0 && this.current === handle) handle.worker.unref();
+      if (--this.busy === 0 && this.current === handle) holdOpen(handle.child, false);
     }
   }
 
@@ -217,21 +216,14 @@ export class ParseWorker {
     if (this.current) this.fail(this.current, new LinkIndexError("stopped"));
   }
 
-  private ensure(): WorkerHandle | null {
-    if (this.current || this.unavailable) return this.current;
-    let worker: Worker;
-    try {
-      worker = new Worker(WORKER_SOURCE, {
-        eval: true,
-        execArgv: [],
-        resourceLimits: { maxOldGenerationSizeMb: this.heapMb },
-        workerData: { parserUrl: this.parserUrl, heapMb: this.heapMb },
-      });
-    } catch (error) {
-      this.fallBackInline((error as Error).name);
-      return null;
-    }
-    worker.unref();
+  private ensure(): WorkerHandle {
+    if (this.current) return this.current;
+    const child = spawnParser(
+      WORKER_SOURCE,
+      JSON.stringify({ parserUrl: this.parserUrl, heapMb: this.heapMb }),
+      this.heapMb,
+    );
+    holdOpen(child, false);
     let markReady!: () => void;
     let markFailed!: (error: LinkIndexError) => void;
     const ready = new Promise<void>((resolve, reject) => {
@@ -241,7 +233,7 @@ export class ParseWorker {
     // Rejections reach every awaiting parse; never report them unhandled.
     ready.catch(() => {});
     const handle: WorkerHandle = {
-      worker,
+      child,
       ready,
       markReady,
       markFailed,
@@ -251,11 +243,11 @@ export class ParseWorker {
       ),
     };
     handle.startupTimer.unref();
-    worker.on("message", (message: WorkerMessage) => {
+    child.on("message", (message: WorkerMessage) => {
       if (this.current !== handle) return;
       if ("ready" in message) {
         clearTimeout(handle.startupTimer);
-        // A load failure is retried with a fresh worker after the queue's
+        // A load failure is retried with a fresh process after the queue's
         // backoff, like any other worker exit.
         if (message.ready) handle.markReady();
         else this.fail(handle, new LinkIndexError("worker-exit"));
@@ -294,27 +286,16 @@ export class ParseWorker {
         ),
       });
     });
-    // Late events from a replaced worker are ignored inside fail().
-    worker.on("error", (error: NodeJS.ErrnoException) => {
+    // Late events from a replaced child are ignored inside fail().
+    child.on("error", () => this.fail(handle, new LinkIndexError("worker-exit")));
+    child.on("exit", (code, signal) => {
       // Without a body to parse, running out of memory isn't any note's fault.
       const parsing = this.current === handle && this.waiters.size > 0;
-      const outOfMemory = parsing && error.code === "ERR_WORKER_OUT_OF_MEMORY";
+      const outOfMemory = parsing && ranOutOfMemory(code, signal);
       this.fail(handle, new LinkIndexError(outOfMemory ? "out-of-memory" : "worker-exit"));
     });
-    worker.on("exit", () =>
-      this.fail(handle, new LinkIndexError("worker-exit")),
-    );
     this.current = handle;
     return handle;
-  }
-
-  // Only when threads cannot be created at all. Parsing still works on the
-  // main thread, just without isolation.
-  private fallBackInline(reason: string): void {
-    console.warn(
-      `Links: parser worker unavailable (${reason}); parsing inline`,
-    );
-    this.unavailable = true;
   }
 
   private fail(handle: WorkerHandle, error: LinkIndexError): void {
@@ -327,11 +308,22 @@ export class ParseWorker {
       waiter.reject(error);
     }
     this.waiters.clear();
-    void handle.worker.terminate();
+    handle.child.kill("SIGKILL");
   }
 }
 
-/** Same result as the worker, on the calling thread. */
+/** Whether the child and its channel keep this process running. */
+function holdOpen(child: ChildProcess, hold: boolean): void {
+  if (hold) {
+    child.ref();
+    child.channel?.ref();
+  } else {
+    child.unref();
+    child.channel?.unref();
+  }
+}
+
+/** Same result as the parser process, on the calling thread. For tests. */
 export function parseInline(markdown: string): ParsedLinks {
   try {
     const scan = scanNoteLinks(markdown);
@@ -974,7 +966,7 @@ export function startLinkIndexer(): RecoveryReport | null {
   return report;
 }
 
-/** Stops polling and the worker. Pending work resumes on the next start. */
+/** Stops polling and the parser process. Pending work resumes on the next start. */
 export async function stopLinkIndexer(): Promise<void> {
   started = false;
   stopping = true;
