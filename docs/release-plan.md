@@ -7,10 +7,10 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 | [1.6.3](#163-reliable-edits-and-sync) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.6.3) | Recover interrupted edits and trust local save status | 1.6.2 |
 | [1.7.0](#170-revision-history) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.7.0) | Compare and recover saved versions across devices | Reliable version checks in 1.6.3 |
 | [1.8.0](#180-explain-search-results) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0) | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
-| [1.9.0](#190-linked-notes-and-library-export) | Planned | Connect notes and move a library safely | History and stable note IDs |
+| [1.9.0](#190-linked-notes-and-library-export) | In rehearsal | Connect notes and move a library safely | History and stable note IDs |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
 
-Versions after 1.8.0 describe the proposed order of work. Dates depend on passing the checks below.
+Versions after 1.9.0 describe the proposed order of work. Dates depend on passing the checks below.
 
 ## 1.6.3 Reliable edits and sync
 
@@ -72,6 +72,39 @@ Follow the [detailed 1.9.0 implementation plan](implementation-plan-1.9.0.md) fo
 3. Extend the Markdown serializer with a versioned library manifest, collision-safe filenames and ID mapping. Preview imports and duplicates before any writes. Preserve links and tags on restore and make inclusion of trash explicit.
 
 **Release when** a library with duplicate titles, non-Latin filenames, renamed notes and nested tags round-trips into an empty profile, and backlinks work with Atlas disconnected.
+
+**Release checks**
+
+- [x] Upgrade synthetic 1.8.0 and 1.6.3 libraries twice, stop the upgrade with hard kills, reopen them in the older build and restore a backup. `backend/scripts/rehearse-upgrade.ts` repeats this against a built copy of the older version.
+- [x] Export the linked fixture library, restore it into an empty store and compare notes, links and backlinks without Atlas.
+- [x] Sync links, a restored library and a note at the size limit between separate stores and a fresh one through Atlas Local.
+- [x] Click the real macOS menus and file panels, including cancelled panels, refused folders and interrupted writes, in a test build.
+- [x] Compare typing and saving with 1.8.0. See [measurements](#190-measurements).
+- [ ] In a packaged build, export to Desktop, Documents and Downloads and answer the macOS folder prompts, replace an existing archive and import one by hand.
+- [ ] Bump the version and verify both workflows on the release commit.
+
+**Known limits**
+
+- A note that needs too much memory to parse isn't indexed. The Links panel says so, and **Create and link** isn't available there.
+- **Create and link** can take several seconds in a very large note.
+- Preview can take minutes on a note with hundreds of thousands of paragraphs while an accessibility app is reading the window. See [the save walkthrough](save-note.md).
+- The first connection of a restored library to a new or different Atlas database, and 1.8.0 running beside 1.9.0 on one store, weren't rehearsed.
+
+### 1.9.0 measurements
+
+Measured in December 2026 on one Apple silicon Mac with synthetic notes. Treat them as a comparison, not a promise.
+
+| Time from key press to paint, median (95th percentile) | 1.8.0 | 1.9.0 |
+| --- | --- | --- |
+| 10 KB note | 14.1 ms (22.1) | 14.4 ms (21.9) |
+| 100 KB note | 13.2 ms (20.4) | 13.8 ms (20.7) |
+| 4.5 MB note | 10.3 ms (20.8) | 11.3 ms (29.2) |
+| 100 KB note in Split | n/a | 15.1 ms (22.6) |
+
+A single edit reached **Saved locally** in about 420 ms at 10 KB and 100 KB in both versions, including the 400 ms autosave delay. At 4.5 MB it took 566 ms in 1.8.0 and 572 ms in 1.9.0. Run `node frontend/scripts/benchmark-editor.mjs <1.8.0 folder> .` to repeat this in headless Chromium.
+
+- **Links:** indexing 2,000 notes took 0.85 s and 6,000 notes about 9 s, including the upgrade. Reindexing one note took 0.5 ms and reading 200 of 500 backlink sources 1 ms (`backend/scripts/benchmark-links.ts`).
+- **Archives:** with about 248 MB of notes, the desktop app and Express together peaked at 4.3 GB of memory during export. During import the webview used up to 2.0 GB and Express 1.3 GB. The commit took about 12 s and blocked other requests for up to 6.6 s (`frontend/tests/desktop/memory.mjs`, which opens file panels). Use a Mac with more than 8 GB of memory for libraries near the limit.
 
 ## 2.0.0 Standalone desktop installation
 

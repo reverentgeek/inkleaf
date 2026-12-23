@@ -101,9 +101,13 @@ Inside `src/`:
 | `services/semantic.service.ts` | `$vectorSearch` pipeline for related notes |
 | `services/embeddings.ts` | Pluggable embedding provider (Voyage or OpenAI) |
 
-`backend/scripts/` holds the three CLI utilities: `seed.ts` (sample notes),
+`backend/scripts/` holds three CLI utilities: `seed.ts` (sample notes),
 `create-indexes.ts` (Atlas Search and Vector Search indexes), and `reembed.ts`
 (re-embed everything after switching providers).
+The `benchmark-*.ts` scripts and `rehearse-upgrade.ts`, which runs an older
+built copy against the current one, use temporary stores.
+`frontend/scripts/benchmark-editor.mjs` compares typing and saving between two
+builds.
 
 ## Frontend (`frontend/`)
 

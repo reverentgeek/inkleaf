@@ -1,6 +1,6 @@
 # Inkleaf 1.9.0 implementation plan
 
-**Status** — Proposed for the next minor release, based on [1.8.0](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0). The review decisions below set the baseline for A and D. The remaining API and archive details are proposals to validate during implementation.
+**Status** — Implemented and in rehearsal. See the [release checks](release-plan.md#190-linked-notes-and-library-export) for what remains. Based on [1.8.0](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0). The review decisions below set the baseline for A and D. The remaining API and archive details are proposals to validate during implementation.
 
 A user should be able to link two notes offline, rename the destination on a second device, follow the original link after sync, then export both notes and follow the same link in a fresh library. Use that journey as the release test.
 
@@ -187,10 +187,10 @@ Use a fixed synthetic library with duplicate titles, accented and non-Latin name
 
 ### Release sequence
 
-- [ ] Record syntax and archive decisions with fixtures. Review each milestone for data loss, accessibility, cross-device consistency and rollback.
+- [x] Record syntax and archive decisions with fixtures. Review each milestone for data loss, accessibility, cross-device consistency and rollback.
 - [ ] From the repository root, run `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm test` and `(cd frontend/src-tauri && cargo check --locked)`. Run `pnpm test:release` on macOS with Docker or verify its Atlas Local, browser, backend and native suites on the exact release commit in CI. Keep hosted databases and provider credentials out of tests.
-- [ ] Upgrade a disposable 1.8.0 library twice, sync to a clean profile, export, restore and compare. Rehearse reopening with 1.8.0. Check that a later 1.9.0 restart detects edits made by the older build and repairs the index.
-- [ ] Update README, the save walkthrough, project structure, AGENTS.md, changelog, release plan and archive format guide. Document fresh IDs, omitted history, local preferences and how to recover an interrupted import.
+- [x] Upgrade a disposable 1.8.0 library twice, sync to a clean profile, export, restore and compare. Rehearse reopening with 1.8.0. Check that a later 1.9.0 restart detects edits made by the older build and repairs the index.
+- [x] Update README, the save walkthrough, project structure, AGENTS.md, changelog, release plan and archive format guide. Document fresh IDs, omitted history, local preferences and how to recover an interrupted import.
 - [ ] Bump all [six version locations](../AGENTS.md#versioning) together and regenerate Cargo.lock with `cargo update -p inkleaf`. Verify both workflows on the release commit before tagging `v1.9.0` and publishing a source release.
 
 **Rollback.** Stop both processes and back up SQLite with its WAL files before upgrading. Keep the migration additive. An older build must retain Markdown text and ignore derived tables. Verify that opening an internal link in 1.8.0 cannot launch an unintended external handler. If it can, change the stored syntax before shipping. Downgrading the app leaves imported and synced notes in place. Never restore an old local database against a live remote without reconciling changes first.
