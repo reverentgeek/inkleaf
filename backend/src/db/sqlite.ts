@@ -244,29 +244,6 @@ function upgradeIf(database: DatabaseSync, needed: () => boolean, upgrade: () =>
 // CREATE TABLE IF NOT EXISTS won't add columns to an existing table, so we
 // add them here, guarded by a table_info check (idempotent).
 function migrate(database: DatabaseSync): void {
-  const cols = new Set(
-    (
-      database.prepare("PRAGMA table_info(notes)").all() as unknown as {
-        name: string;
-      }[]
-    ).map((c) => c.name),
-  );
-  if (!cols.has("deleted_at")) {
-    database.exec("ALTER TABLE notes ADD COLUMN deleted_at INTEGER");
-  }
-  if (!cols.has("purge_pending")) {
-    database.exec(
-      "ALTER TABLE notes ADD COLUMN purge_pending INTEGER NOT NULL DEFAULT 0",
-    );
-  }
-  if (!cols.has("edit_window_start"))
-    database.exec("ALTER TABLE notes ADD COLUMN edit_window_start INTEGER");
-  if (!cols.has("bumped_from"))
-    database.exec("ALTER TABLE notes ADD COLUMN bumped_from INTEGER");
-  if (!cols.has("synced_version"))
-    database.exec("ALTER TABLE notes ADD COLUMN synced_version INTEGER");
-  if (!cols.has("history_version"))
-    database.exec("ALTER TABLE notes ADD COLUMN history_version TEXT");
   const columnsOf = (table: string) =>
     new Set(
       (
@@ -283,6 +260,20 @@ function migrate(database: DatabaseSync): void {
     for (const [column, type] of lacking(table, columns))
       database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   };
+  // Trash columns, then the revision history columns from 1.7.0.
+  const noteCols: [string, string][] = [
+    ["deleted_at", "INTEGER"],
+    ["purge_pending", "INTEGER NOT NULL DEFAULT 0"],
+    ["edit_window_start", "INTEGER"],
+    ["bumped_from", "INTEGER"],
+    ["synced_version", "INTEGER"],
+    ["history_version", "TEXT"],
+  ];
+  upgradeIf(
+    database,
+    () => lacking("notes", noteCols).length > 0,
+    () => add("notes", noteCols),
+  );
   const searchCols: [string, string][] = [
     ["search_markdown", "TEXT"],
     ["search_source", "TEXT"],

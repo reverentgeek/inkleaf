@@ -306,6 +306,8 @@ export interface LibraryImportJobEntry {
     status: ImportMatchStatus;
     localId: string | null;
     localUpdatedAt: string | null;
+    /** The placeholder the preview said this note would take. Null unless `status` is `new`. */
+    placeholder: string | null;
   };
 }
 

@@ -541,6 +541,9 @@ function Review({
       sameTitle: fresh.filter((c) => preview.results.get(c.id)!.sameTitle > 0),
     };
   }, [candidates, preview, includeTrash]);
+  // What the archive holds, including notes that can't be imported.
+  const held = [...candidates, ...rejected];
+  const heldTrash = held.filter((n) => n.deletedAt !== null).length;
   // A note in Trash takes the ID too, but links to it don't work.
   const fills = plan.entries.filter(
     (e) => e.action === "import" && e.result.placeholder !== null && e.candidate.deletedAt === null,
@@ -557,8 +560,8 @@ function Review({
   return (
     <>
       <p data-import-summary className="mt-2 text-sm text-ink-text-muted">
-        {analysis.fileName} holds {plural(candidates.length + rejected.length, "note")}:{" "}
-        {plural(candidates.length - trashCount, "active note")} and {trashCount.toLocaleString()} in Trash.
+        {analysis.fileName} holds {plural(held.length, "note")}:{" "}
+        {plural(held.length - heldTrash, "active note")} and {heldTrash.toLocaleString()} in Trash.
       </p>
       <ul className="mt-2 text-sm text-ink-text-secondary space-y-0.5" data-import-counts>
         <li>New: {fresh.length.toLocaleString()}</li>

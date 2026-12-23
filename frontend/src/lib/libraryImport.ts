@@ -77,6 +77,7 @@ export interface ImportCandidate extends Omit<LibraryImportNote, "markdown"> {
 export interface RejectedNote {
   id: string;
   title: string;
+  deletedAt: string | null;
   reason: string;
 }
 
@@ -126,7 +127,7 @@ export function rejectUnreadable(analysis: ArchiveAnalysis, ids: string[]): Arch
       ...analysis.rejected,
       ...analysis.candidates
         .filter((c) => unreadable.has(c.id))
-        .map((c) => ({ id: c.id, title: c.title, reason: TOO_COMPLEX })),
+        .map((c) => ({ id: c.id, title: c.title, deletedAt: c.deletedAt, reason: TOO_COMPLEX })),
     ],
   };
 }
@@ -183,7 +184,8 @@ export async function analyzeArchive(
     if (signal.aborted) throw cancelled();
     const body = contents.bodies.get(note.id)!;
     const { path: _path, ...fields } = note;
-    const reject = (reason: string) => rejected.push({ id: note.id, title: note.title, reason });
+    const reject = (reason: string) =>
+      rejected.push({ id: note.id, title: note.title, deletedAt: note.deletedAt, reason });
     const refusal = importRefusal(note, () => bodyText(body));
     if (refusal) {
       reject(refusal);
@@ -548,6 +550,7 @@ export async function runImport(
         status: result.status,
         localId: result.local?.id ?? null,
         localUpdatedAt: result.local?.updatedAt ?? null,
+        placeholder: result.placeholder,
       },
     });
   }

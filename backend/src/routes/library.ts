@@ -144,12 +144,14 @@ const jobEntry = z
       status: z.enum(["new", "exact", "divergent"]),
       localId: noteId.nullable(),
       localUpdatedAt: isoTime.nullable(),
+      placeholder: noteId.nullable(),
     }),
   })
   .refine(
     (e) =>
       (e.observed.localId === null) === (e.observed.localUpdatedAt === null) &&
       (e.observed.status === "new") === (e.observed.localId === null) &&
+      (e.observed.placeholder === null || e.observed.status === "new") &&
       (e.action === "import"
         ? e.upload === "batch" || (e.upload === "chunks" && e.bytes > 0)
         : e.upload === null && e.observed.status === "exact"),

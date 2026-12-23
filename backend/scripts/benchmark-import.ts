@@ -122,7 +122,7 @@ try {
     fingerprint: results[i].fingerprint,
     bytes: n.bytes,
     upload: archive.fitsImportRequest(n) ? ("batch" as const) : ("chunks" as const),
-    observed: { status: results[i].status, localId: null, localUpdatedAt: null },
+    observed: { status: results[i].status, localId: null, localUpdatedAt: null, placeholder: null },
   }));
   service.createImportJob({ id: jobId, exportedAt: at, receiptSeq, entries });
 

@@ -1415,6 +1415,56 @@ test("a new note that fills a placeholder clears the broken link warning", async
   assert.equal(await dialog.locator("[data-import-fills]").count(), 0);
 });
 
+test("a repair promised in the preview is withdrawn if the ID is taken before confirming", async (t) => {
+  const page = await openApp(t);
+  const both = [[1, "Source", `To ${link("T", hex(2))}\n`], [2, "Target"]];
+  const archive = await archiveOf(page, both);
+  const source = await archiveOf(page, both.slice(0, 1));
+  await finishImport(await chooseArchive(page, source), "Imported 1 note.");
+  const [, placeholder] = rows()[0].markdown.match(/inkleaf:note\/([0-9a-f]{24})/);
+  const dialog = await chooseArchive(page, archive);
+  const fills = dialog.locator("[data-import-fills]");
+  await fills.waitFor();
+  // Another process takes the ID and deletes that note.
+  getSqlite()
+    .prepare("INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, 'T', '', '[]', 'default', 1, 1)")
+    .run(placeholder);
+  getSqlite().prepare("DELETE FROM notes WHERE id = ?").run(placeholder);
+  await dialog.getByRole("button", { name: "Import 1 note" }).click();
+  await dialog.getByText("1 note changed since the preview. Nothing was imported.").waitFor();
+  await fills.waitFor({ state: "detached" });
+  assert.equal(rows().length, 1);
+  await dialog.locator("[data-import-reuse-broken]").getByText("Source").waitFor();
+  await dialog.getByRole("button", { name: "Import 1 note" }).click();
+  await dialog.locator("[data-import-done]").getByText("Imported 1 note · reused 1 existing note.").waitFor();
+  assert.equal(row(placeholder), undefined);
+});
+
+test("the archive summary counts notes that can't be imported where they belong", async (t) => {
+  const page = await openApp(t);
+  reset();
+  await api("/notes", "POST", { title: "Fine", markdown: "fine" });
+  const add = getSqlite().prepare(
+    "INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at, deleted, deleted_at) VALUES (?, ?, '', '[]', 'default', 1, 1, ?, ?)",
+  );
+  const long = "x".repeat(1024 * 1024 + 1);
+  add.run(hex(1), long, 1, 1);
+  await page.reload();
+  let archive = await exportArchive(page, true);
+  let dialog = await chooseArchive(page, archive);
+  const summary = dialog.locator("[data-import-summary]");
+  assert.match(await summary.innerText(), /holds 2 notes: 1 active note and 1 in Trash\.$/);
+  // The only note in Trash can't be imported, so there's nothing to include.
+  assert.equal(await dialog.getByRole("checkbox").count(), 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  getSqlite().prepare("UPDATE notes SET deleted = 0, deleted_at = NULL WHERE id = ?").run(hex(1));
+  await page.reload();
+  archive = await exportArchive(page);
+  dialog = await chooseArchive(page, archive);
+  assert.match(await summary.innerText(), /holds 2 notes: 2 active notes and 0 in Trash\.$/);
+});
+
 test("notes with the same title have distinct rows and names", async (t) => {
   const page = await openApp(t);
   reset();

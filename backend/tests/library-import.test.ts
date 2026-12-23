@@ -141,6 +141,7 @@ async function openJob(
         status: result.status,
         localId: result.local?.id ?? null,
         localUpdatedAt: result.local?.updatedAt ?? null,
+        placeholder: action === "import" ? result.placeholder : null,
       },
     });
   }
@@ -1210,6 +1211,33 @@ test("a placeholder retired just before the transaction makes the commit stale",
   const response = await commit(job.id);
   assert.equal(response.status, 409);
   assert.equal(row(placeholder), undefined);
+});
+
+test("a placeholder retired after the preview makes the commit stale, so no repair is promised", async () => {
+  const { receipt } = await importAll([rec(260, "A", `${link("M", 261)}\n`)]);
+  const placeholder = receipt.idMap[hex(261)].localId;
+  const records = [rec(261, "M", "Target\n"), rec(262, "Other", "o\n")];
+  const view = await preview(records);
+  assert.equal(view.notes[0].placeholder, placeholder);
+  const before = noteCount();
+  const attempt = async () => {
+    const job = await openJob(records, view);
+    await upload(job.id, records, job.entries);
+    return job;
+  };
+  const job = await attempt();
+  // Another process takes the ID, then deletes the note, before confirmation.
+  insertNote({ ...records[0], id: placeholder });
+  hardDelete(placeholder);
+  const response = await commit(job.id);
+  assert.equal(response.status, 409);
+  const body = (await response.json()) as { code: string; notes: string[] };
+  assert.deepEqual([body.code, body.notes], ["IMPORT_STALE", [hex(261)]]);
+  assert.equal(noteCount(), before);
+  // A new preview no longer offers it, and that import goes through.
+  assert.equal((await preview(records)).notes[0].placeholder, null);
+  const again = await importAll(records);
+  assert.notEqual(again.receipt.idMap[hex(261)].localId, placeholder);
 });
 
 test("receipts written before placeholders were retired are upgraded once", async () => {

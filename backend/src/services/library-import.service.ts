@@ -528,6 +528,7 @@ function jobHash(request: LibraryImportJobRequest): string {
         e.observed.status,
         e.observed.localId,
         e.observed.localUpdatedAt,
+        e.observed.placeholder,
       ]),
     ]),
   );
@@ -1177,6 +1178,11 @@ async function runCommit(job: ImportJob): Promise<LibraryImportReceipt> {
     db,
     imports.filter((e) => e.observed.status === "new").map((e) => e.id),
   );
+  // The preview said which links this import repairs.
+  const promised = imports
+    .filter((e) => (filled.get(e.id) ?? null) !== e.observed.placeholder)
+    .map((e) => e.id);
+  if (promised.length) throw stale(promised, "changed");
   const map = new Map<string, { localId: string; kind: ImportMapKind }>();
   for (const e of entries)
     map.set(e.id, {

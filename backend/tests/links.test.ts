@@ -22,6 +22,7 @@ import {
   orchardLibrary,
 } from "@inkleaf/note-links/fixtures";
 import { collection } from "./helpers/collection.js";
+import { SCHEMA_1_6_3 } from "./helpers/schema-1.6.3.js";
 import { SCHEMA_1_8_0 } from "./helpers/schema-1.8.0.js";
 
 Object.assign(process.env, {
@@ -1656,6 +1657,83 @@ test("many processes can open one new store at once", async () => {
     assert.deepEqual(results, results.map(() => "ok"));
   }
 });
+
+for (const [version, schema] of [
+  ["1.6.3", SCHEMA_1_6_3],
+  ["1.8.0", SCHEMA_1_8_0],
+] as const) {
+  const oldStore = (path: string) => {
+    const old = new DatabaseSync(path);
+    old.exec(schema);
+    old
+      .prepare("INSERT INTO notes (id, title, markdown, created_at, updated_at) VALUES (?, 'Kept', 'body', 1, 2)")
+      .run(ORCHARD_APPLES);
+    old.close();
+  };
+  const contents = (path: string) => {
+    const db = new DatabaseSync(path);
+    try {
+      return {
+        columns: (db.prepare("PRAGMA table_info(notes)").all() as { name: string }[]).map((c) => c.name).sort(),
+        notes: db.prepare("SELECT title, markdown, created_at, updated_at FROM notes").all(),
+        found: db.prepare("SELECT COUNT(*) AS n FROM notes_fts WHERE notes_fts MATCH 'body'").get(),
+        queued: db.prepare("SELECT source_id, pending FROM link_index_state").all(),
+      };
+    } finally {
+      db.close();
+    }
+  };
+
+  test(`another process can upgrade a ${version} store between the check and any change`, () => {
+    const alone = join(dir, `alone-${version}.db`);
+    oldStore(alone);
+    Object.assign(config, { sqlitePath: alone });
+    closeSqlite();
+    getSqlite();
+    closeSqlite();
+    const expected = contents(alone);
+
+    const path = join(dir, `raced-${version}.db`);
+    oldStore(path);
+    Object.assign(config, { sqlitePath: path });
+    const exec = DatabaseSync.prototype.exec;
+    let raced = false;
+    DatabaseSync.prototype.exec = function (sql: string) {
+      if (!raced && (sql === "BEGIN IMMEDIATE" || sql.startsWith("ALTER TABLE"))) {
+        raced = true;
+        const [args, options] = openElsewhere(path);
+        const other = spawnSync(process.execPath, args, { ...options, encoding: "utf8" });
+        assert.equal(other.status, 0, other.stderr);
+      }
+      return exec.call(this, sql);
+    };
+    try {
+      getSqlite();
+    } finally {
+      DatabaseSync.prototype.exec = exec;
+      closeSqlite();
+    }
+    assert.equal(raced, true);
+    assert.deepEqual(contents(path), expected);
+  });
+
+  test(`many processes can upgrade one ${version} store at once`, async () => {
+    const path = join(dir, `crowd-${version}.db`);
+    oldStore(path);
+    const [args, options] = openElsewhere(path);
+    const results = await Promise.all(
+      Array.from({ length: 6 }, async () => {
+        const child = spawn(process.execPath, args, options);
+        let errors = "";
+        child.stdout.resume();
+        child.stderr.on("data", (d) => (errors += d));
+        return (await once(child, "exit"))[0] === 0 ? "ok" : errors;
+      }),
+    );
+    assert.deepEqual(results, results.map(() => "ok"));
+    assert.equal(contents(path).notes.length, 1);
+  });
+}
 
 test("a search index another process just rebuilt isn't rebuilt and requeued", async () => {
   open("rebuilt");
