@@ -49,7 +49,7 @@ async function api(path, method = "GET", data) {
   return response.status === 204 ? null : response.json();
 }
 
-async function openApp(t) {
+async function openApp(t, timeoutMs = 5000) {
   const page = await browser.newPage({ acceptDownloads: true });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -58,7 +58,7 @@ async function openApp(t) {
     await page.close();
     assert.deepEqual(errors, []);
   });
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(timeoutMs);
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.startsWith("/api/")) {
@@ -454,8 +454,8 @@ test("metadata too large for an importable manifest stops the export", async (t)
   // Each note is within the 1 MB metadata limit; together they pass 32 MB.
   for (let i = 0; i < 35; i++)
     insert.run((i + 1).toString(16).padStart(24, "0"), `Note ${i}`, JSON.stringify(["t".repeat(1_000_000 + i)]), 1_000 + i, 1_000 + i);
-  const page = await openApp(t);
-  page.setDefaultTimeout(60000);
+  // Opening the app loads all 35 MB, which can take a slow machine a while.
+  const page = await openApp(t, 60000);
   let downloads = 0;
   page.on("download", () => downloads++);
   await page.getByRole("button", { name: "Export library" }).click();

@@ -21,7 +21,7 @@
   "scripts": {
     "prepare": "tsc -b",
     "build": "tsc -b",
-    "test": "tsc -b && tsc --noEmit -p tsconfig.test.json && tsx --test tests/*.test.ts"
+    "test": "tsc -b && tsc --noEmit -p tsconfig.test.json && tsx --import ../../scripts/test-watchdog.mjs --test tests/*.test.ts"
   },
   "dependencies": {
     "mdast-util-from-markdown": "^2.0.2",

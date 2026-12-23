@@ -48,7 +48,7 @@ pnpm test
 (cd frontend/src-tauri && cargo check --locked)
 ```
 
-The **Inkleaf checks** workflow runs on pushes and pull requests. It runs `pnpm test` and `pnpm test:desktop` on macOS. These commands require no Atlas credentials or embedding keys.
+The **Inkleaf checks** workflow runs on pull requests and on `main`. To check a branch without a pull request, start it by hand from the Actions tab. It runs everything in `pnpm test` and `pnpm test:desktop` on macOS, split into parallel jobs. A test file that runs for more than five minutes is stopped and named in the log. These commands require no Atlas credentials or embedding keys.
 
 | Command | Coverage |
 | --- | --- |
@@ -63,7 +63,7 @@ Two more desktop scripts use the real macOS file panels, which open in front of 
 
 ### Atlas integration tests
 
-Start a local Docker engine and run `pnpm test:atlas` from the repository root. No Atlas credentials, IP access list changes or embedding keys are needed. The **Atlas Local integration** workflow runs the same command on pushes, pull requests, manual runs and Mondays at 10:18 UTC.
+Start a local Docker engine and run `pnpm test:atlas` from the repository root. No Atlas credentials, IP access list changes or embedding keys are needed. The **Atlas Local integration** workflow runs the same command on `main`, pull requests, manual runs and Mondays at 10:18 UTC.
 
 The runner starts a pinned [MongoDB Atlas Local image](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-docker/) with a dynamically assigned port on `127.0.0.1`. It waits for the database and search service to become healthy and removes the container on exit. Each test owns a random database and uses synthetic vectors. The integration tests and the re-embedding subprocess skip the root `.env`. The runner discards inherited database and provider credentials.
 
