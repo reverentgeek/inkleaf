@@ -297,7 +297,7 @@ test("binding from the preview rechecks the token and survives a failed save", a
   await dialog.waitFor();
   await editInEditor(page, 0, -1, "Rewritten without the reference.");
   await page.keyboard.press("Enter");
-  await page.getByText("The link changed before it could be updated. Nothing was changed.").waitFor();
+  await page.getByText("That link changed, so nothing was updated. Select it again.").waitFor();
   assert.equal(await editorText(page), "Rewritten without the reference.");
 });
 

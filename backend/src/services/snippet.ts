@@ -151,7 +151,9 @@ function projectedHighlight(markdown: string, query: string): SearchHighlight[] 
       : 0;
     let from = Math.max(0, hit - WINDOW);
     let to = Math.min(markdown.length, hit + WINDOW);
-    if (from > 0) from = markdown.indexOf("\n", from) + 1 || from;
+    // Only up to the hit: in a long paragraph the next line starts after it.
+    const lineStart = from > 0 ? markdown.indexOf("\n", from) + 1 : 0;
+    if (lineStart > 0 && lineStart <= hit) from = lineStart;
     const lineEnd = markdown.lastIndexOf("\n", to);
     if (to < markdown.length && lineEnd > hit) to = lineEnd;
     source = markdown.slice(from, to);

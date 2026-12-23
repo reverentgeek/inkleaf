@@ -21,10 +21,12 @@ const MAX_POLLS = 30;
 // Long notes can hold thousands of links. Render a page at a time.
 const LIST_PAGE = 100;
 
-type ScanState =
-  | { status: "scanning"; tokens: ScannedToken[] }
-  | { status: "ready"; tokens: ScannedToken[] }
-  | { status: "too-large" | "error"; tokens: ScannedToken[] };
+interface ScanState {
+  status: "scanning" | "ready" | "too-large" | "error";
+  tokens: ScannedToken[];
+  /** The text the tokens' ranges refer to. */
+  source: string;
+}
 
 // Outgoing links come from the draft the author sees, parsed off the main
 // thread. Results for an older text or another note are never shown.
@@ -43,7 +45,7 @@ function useDraftLinks(noteId: string, text: string): ScanState {
         scanInWorker(text).then(
           (scan) => {
             if (!cancelled)
-              setResult({ noteId, state: { status: "ready", tokens: scan.tokens } });
+              setResult({ noteId, state: { status: "ready", tokens: scan.tokens, source: text } });
           },
           (error) => {
             // A newer scan replaced this one; its result will follow.
@@ -53,6 +55,7 @@ function useDraftLinks(noteId: string, text: string): ScanState {
                 state: {
                   status: error instanceof WorkerTimeout ? "too-large" : "error",
                   tokens: [],
+                  source: text,
                 },
               });
           },
@@ -65,7 +68,7 @@ function useDraftLinks(noteId: string, text: string): ScanState {
       clearTimeout(timer);
     };
   }, [noteId, text]);
-  if (!result || result.noteId !== noteId) return { status: "scanning", tokens: [] };
+  if (!result || result.noteId !== noteId) return { status: "scanning", tokens: [], source: "" };
   return result.state;
 }
 
@@ -235,6 +238,7 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
   }, [scan.tokens, notes, trash, drafts, loaded]);
 
   const asToken = (t: ScannedToken): LinkToken => ({
+    source: scan.source,
     noteId,
     start: t.start,
     end: t.end,

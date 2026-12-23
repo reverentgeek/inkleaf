@@ -9,8 +9,8 @@ Type `[[` in the editor to link to another note. Links keep working when you ren
 - **Export your library.** **Export library** saves your notes as Markdown files in one ZIP archive. Trash is left out unless you include it.
 - **Import a library.** **Import library** shows what will change before it writes anything, and never overwrites a note. Imported notes get new IDs, and links between them are updated to match. Links to notes missing from the archive stay unresolved until you repair them.
 - **Save larger notes.** A note can now hold up to 8 MiB of Markdown.
-- **Safer Markdown export.** A failed desktop export no longer damages the file it was replacing. This applies to visible folders inside your home folder. In other places, and for symbolic links, the app writes to the file directly and tells you if it may be incomplete.
-- **Related notes after a restore.** A note restored from Trash is queued for a new embedding, so it shows up in semantic search again. This can add a small charge from your embedding provider.
+- **Safer Markdown export.** A failed desktop export no longer damages the file it was replacing. This applies to visible folders inside your home folder. In other places the app writes only new files, and tells you if one may be incomplete. It won't replace a file it can't replace safely, such as a symbolic link or a read-only file. Export with a new name instead.
+- **Related notes after a restore.** A note restored from Trash is queued for a new embedding, so semantic search uses its current text. This can add a small charge from your embedding provider.
 
 An archive holds the current saved version of each note. It leaves out revision history, unsaved drafts, favorites and saved searches, so keep a separate backup. See [library export](docs/library-export.md) and [library import](docs/library-import.md).
 

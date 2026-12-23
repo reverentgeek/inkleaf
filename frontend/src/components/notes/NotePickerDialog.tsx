@@ -8,7 +8,9 @@ import {
   createAndLink,
   linkCandidates,
   targetInfo,
+  trackLink,
 } from "../../lib/noteLinks";
+import type { TrackedLink } from "../../lib/trackedLink";
 import type { LinkRequest } from "../../lib/linkTypes";
 import type { Note } from "../../api/client";
 
@@ -92,9 +94,22 @@ export default function NotePickerDialog({ request, onClose }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const choose = (note: Note) => {
+  // Follow this occurrence while the picker is open, so confirming can never
+  // change another link that reads the same.
+  const link = useRef<TrackedLink | null>(null);
+  useEffect(() => {
+    const tracked = trackLink(token);
+    link.current = tracked;
+    return () => tracked.stop();
+  }, [token]);
+
+  const choose = async (note: Note) => {
+    if (busyRef.current || !link.current) return;
+    busyRef.current = true;
     const label = useTitleLabel || !token.label ? note.title : token.label;
-    if (bindToken(token, note, label)) onClose();
+    await bindToken(token, link.current, note, label);
+    // Bound, or a toast says to select the link again.
+    onClose();
   };
 
   const create = async (allowDuplicate: boolean) => {
@@ -104,6 +119,7 @@ export default function NotePickerDialog({ request, onClose }: Props) {
     const outcome = await createAndLink(token, title, {
       label: useTitleLabel || !token.label ? title : token.label,
       allowDuplicate,
+      chosen: link.current ?? undefined,
     });
     setBusy(false);
     if (outcome.status === "duplicates") {
@@ -163,7 +179,7 @@ export default function NotePickerDialog({ request, onClose }: Props) {
       setActive((i) => Math.max(-1, i - 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (active >= 0 && candidates[active]) choose(candidates[active].note);
+      if (active >= 0 && candidates[active]) void choose(candidates[active].note);
     }
   };
 
@@ -225,7 +241,7 @@ export default function NotePickerDialog({ request, onClose }: Props) {
               {duplicates.map((note) => (
                 <button
                   key={note._id}
-                  onClick={() => choose(note)}
+                  onClick={() => void choose(note)}
                   className="rounded border border-ink-border px-2 py-1 text-xs hover:bg-ink-bg-secondary"
                 >
                   Link “{note.title || "Untitled"}” ({dateFormat.format(new Date(note.updatedAt))})
@@ -301,7 +317,7 @@ export default function NotePickerDialog({ request, onClose }: Props) {
                     aria-selected={i === active}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseMove={() => setActive(i)}
-                    onClick={() => choose(c.note)}
+                    onClick={() => void choose(c.note)}
                     className={`cursor-pointer rounded-lg px-2 py-1.5 ${
                       i === active ? "bg-ink-bg-secondary" : ""
                     }`}
@@ -359,7 +375,7 @@ export default function NotePickerDialog({ request, onClose }: Props) {
               ) : (
                 <>
                   <button
-                    onClick={() => active >= 0 && candidates[active] && choose(candidates[active].note)}
+                    onClick={() => active >= 0 && candidates[active] && void choose(candidates[active].note)}
                     disabled={active < 0}
                     className="rounded bg-ink-accent px-3 py-1.5 text-xs text-white hover:bg-ink-accent-hover disabled:opacity-50"
                   >

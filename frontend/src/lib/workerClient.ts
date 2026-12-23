@@ -308,6 +308,14 @@ const importScanChannel = new WorkerChannel<LinkScanResult>({
   inline: inlineScan,
 });
 
+// Scans an action waits for, such as a click on a link. Separate, so a newer
+// scan for the Links panel can't replace one.
+const actionScanChannel = new WorkerChannel<LinkScanResult>({
+  name: "link action scan",
+  create: createScanWorker,
+  inline: inlineScan,
+});
+
 /** Formatting longer than this after it starts is abandoned. */
 export const FORMAT_TIMEOUT_MS = 10_000;
 
@@ -335,6 +343,24 @@ export function scanInWorker(
   timeoutMs = 5000,
 ): Promise<LinkScanResult> {
   return scanChannel.run(text, { timeoutMs });
+}
+
+let lastActionScan: { text: string; result: Promise<LinkScanResult> } | null = null;
+
+/**
+ * Every link in `text` for an action the author just chose. Repeating it for
+ * the same text reuses the result. Rejects like scanInWorker, but is never
+ * superseded.
+ */
+export function scanForAction(text: string, timeoutMs = 5000): Promise<LinkScanResult> {
+  if (lastActionScan?.text === text) return lastActionScan.result;
+  const result = actionScanChannel.run(text, { timeoutMs });
+  const scan = { text, result };
+  lastActionScan = scan;
+  result.catch(() => {
+    if (lastActionScan === scan) lastActionScan = null;
+  });
+  return result;
 }
 
 /** Call once when an import starts, so it tries a worker that failed before. */

@@ -107,6 +107,7 @@ function NoteLink({
     const to = base + bom + end;
     return {
       noteId: current.noteId,
+      source: current.content,
       start: from,
       end: to,
       literal: current.content.slice(from, to),

@@ -308,3 +308,16 @@ test("renaming a destination or rebuilding the index makes no provider calls", a
   assert.equal(source._id.length, 24);
   links.setLinkParser(null);
 });
+
+test("a hit deep inside a long paragraph keeps its highlight", async () => {
+  const { linkSafeHighlights } = await import("../src/services/snippet.js");
+  const link = `[Pears](inkleaf:note/${"a".repeat(24)}) `;
+  const filler = "Soil and rain. ".repeat(700);
+  const broken = [{ path: "markdown", texts: [{ value: "a](inkleaf:note/", type: "text" as const }] }];
+  // The next line break is just after the hit, far after it, or absent.
+  for (const rest of ["\n\nEnd", filler + "\n\nEnd", filler]) {
+    const texts = linkSafeHighlights(link + filler + "quince " + rest, "quince", broken).flatMap((h) => h.texts);
+    assert.deepEqual(texts.filter((t) => t.type === "hit").map((t) => t.value), ["quince"]);
+    assert.ok(!texts.some((t) => t.value.includes("inkleaf:")));
+  }
+});

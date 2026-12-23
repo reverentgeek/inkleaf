@@ -603,11 +603,12 @@ test("a Markdown export never damages the file it replaces, or says so", async (
       "plugin:dialog|save": () => disk.path,
       "plugin:fs|lstat": ({ path }) => {
         const file = disk.files[path];
+        if (disk.failLstat) throw `failed to get metadata of path: ${path} with error: Input/output error (os error 5)`;
         if (!file) throw `failed to get metadata of path: ${path} with error: No such file or directory (os error 2)`;
-        return { mtime: null, atime: null, birthtime: null, isSymlink: false, readonly: false, ...file, mode: 0o100000 | file.mode };
+        return { mtime: null, atime: null, birthtime: null, isFile: true, isSymlink: false, readonly: false, ...file, mode: 0o100000 | file.mode };
       },
       "plugin:fs|open": ({ path, options }) => {
-        if (disk.refuseTemp) throw `forbidden path: ${path}, maybe it is not allowed on the scope`;
+        if (disk.refuseTemp) throw disk.refuseTemp;
         if (path.split("/").pop().length > 255) throw "File name too long (os error 63)";
         put(path, new Uint8Array(), options.mode ?? 0o644);
         handles.set(1, path);
@@ -628,6 +629,7 @@ test("a Markdown export never damages the file it replaces, or says so", async (
       "plugin:fs|write_text_file": (bytes, { headers }) => {
         const path = decodeURIComponent(headers.path);
         if (disk.files[path]?.readonly) throw denied("open file", path);
+        if (JSON.parse(headers.options).createNew && disk.files[path]) throw "failed to open file: File exists (os error 17)";
         put(path, disk.failWrites ? new Uint8Array() : bytes);
         if (disk.failWrites) throw `failed to write bytes to file at path: ${path} ${full}`;
       },
@@ -641,10 +643,10 @@ test("a Markdown export never damages the file it replaces, or says so", async (
       },
     };
   });
-  const toast = page.getByText(/^Couldn’t (finish )?export/);
+  const toast = page.getByText(/^Couldn’t (finish |safely )?(export|replace)/);
   const run = async (files, settings, expected) => {
     await page.evaluate(
-      ([files, settings]) => Object.assign(window.__disk, { files, refuseTemp: false, failWrites: false, path: "/h/a.md" }, settings),
+      ([files, settings]) => Object.assign(window.__disk, { files, refuseTemp: false, failWrites: false, failLstat: false, path: "/h/a.md" }, settings),
       [files, settings],
     );
     await page.locator('button[title^="Export note"]').click();
@@ -663,15 +665,26 @@ test("a Markdown export never damages the file it replaces, or says so", async (
   let files = await run({ "/h/a.md": old }, {});
   assert.deepEqual([Object.keys(files), files["/h/a.md"].mode], [["/h/a.md"], 0o600]);
   assert.deepEqual(await run({ "/h/a.md": old }, { failWrites: true }, safe), { "/h/a.md": old });
-  // A link is followed and a read-only file refused, never replaced.
-  files = await run({ "/h/a.md": { ...old, isSymlink: true } }, {});
-  assert.equal(files["/h/a.md"].isSymlink, true);
-  const locked = { ...old, readonly: true };
-  assert.deepEqual(await run({ "/h/a.md": locked }, {}, safe), { "/h/a.md": locked });
-  // Without a temporary file, a failure part-way is reported as one, even if
-  // a folder's name reads like a permission error.
+  // An existing file is never opened for writing: not a link, a read-only
+  // file, or one where the app can't write a temporary file beside it.
+  const unsafe = "Couldn’t safely replace that file, so it wasn’t changed.";
+  for (const [file, settings] of [
+    [{ ...old, isSymlink: true, isFile: false }, {}],
+    [{ ...old, readonly: true }, {}],
+    [old, { refuseTemp: "forbidden path: x, maybe it is not allowed on the scope" }],
+  ])
+    assert.deepEqual(await run({ "/h/a.md": file }, { failWrites: true, ...settings }, unsafe), { "/h/a.md": file });
+  // The folder refuses new files, or the file can't be examined.
+  const denied = "failed to open file at path: x with error: Permission denied (os error 13)";
+  assert.deepEqual(await run({ "/h/a.md": old }, { refuseTemp: denied, failWrites: true }, safe), { "/h/a.md": old });
+  assert.deepEqual(await run({ "/h/a.md": old }, { failLstat: true }, safe), { "/h/a.md": old });
+  // A new file outside the app's scope is written directly. A failure
+  // part-way is reported as one, even if a folder's name reads like a
+  // permission error.
   const odd = "/v/read-only drafts/a.md";
-  files = await run({ [odd]: old }, { path: odd, refuseTemp: true, failWrites: true }, incomplete);
+  const outside = { path: odd, refuseTemp: "forbidden path: x, maybe it is not allowed on the scope" };
+  assert.match((await run({}, outside))[odd].text, /new text/);
+  files = await run({}, { ...outside, failWrites: true }, incomplete);
   assert.equal(files[odd].text, "");
   const long = `/h/${"n".repeat(245)}.md`;
   assert.deepEqual(Object.keys(await run({}, { path: long })), [long]);

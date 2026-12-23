@@ -104,7 +104,7 @@ Measured in December 2026 on one Apple silicon Mac with synthetic notes. Treat t
 A single edit reached **Saved locally** in about 420 ms at 10 KB and 100 KB in both versions, including the 400 ms autosave delay. At 4.5 MB it took 566 ms in 1.8.0 and 572 ms in 1.9.0. Run `node frontend/scripts/benchmark-editor.mjs <1.8.0 folder> .` to repeat this in headless Chromium.
 
 - **Links:** indexing 2,000 notes took 0.85 s and 6,000 notes about 9 s, including the upgrade. Reindexing one note took 0.5 ms and reading 200 of 500 backlink sources 1 ms (`backend/scripts/benchmark-links.ts`).
-- **Archives:** with about 248 MB of notes, the desktop app and Express together peaked at 4.3 GB of memory during export. During import the webview used up to 2.0 GB and Express 1.3 GB. The commit took about 12 s and blocked other requests for up to 6.6 s (`frontend/tests/desktop/memory.mjs`, which opens file panels). Use a Mac with more than 8 GB of memory for libraries near the limit.
+- **Archives:** with about 248 MB of notes, the desktop app and Express together peaked at 4.3 GB of memory during export. During import the webview used up to 2.0 GB and Express 1.3 GB. These figures leave out the parser processes Express starts, which the script didn't count until later. The commit took about 12 s and blocked other requests for up to 6.6 s (`frontend/tests/desktop/memory.mjs`, which opens file panels). Use a Mac with more than 8 GB of memory for libraries near the limit.
 
 ## 2.0.0 Standalone desktop installation
 
