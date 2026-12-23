@@ -56,8 +56,23 @@ A second trial bundled the executable into a debug build of the Tauri app with `
 - Two compiled backends synced edits, revisions and trash through a local MongoDB 9.0.9 replica set.
 - Over TLS, the backend connected with a trusted certificate and stayed offline with an untrusted one, as on Node.
 
+**Repeated for 1.9.0 on December 23, 2026** with the same Bun version and Mac, using a clean clone of `main` at `783da1a`. The backend still compiles without errors, but **note links don't work in the executable**. The 1.8.0 trial predates note links and library import, which parse Markdown in a child process.
+
+| 1.9.0 backend | Result |
+| --- | --- |
+| Tests on Node 26.15.1 | 175 of 175 passed |
+| Tests with `bun test --aot`, one process per file | 131 passed, 44 failed |
+| `bun compile` executable | Starts and saves notes, but link indexing fails and keeps retrying |
+| `bun compile --no-aot` executable | Crashes at startup |
+
+All the failures were in the `links`, `library-import`, `link-create` and `devices` tests. The benchmark and the Tauri trial were not repeated.
+
 To fix before shipping a sidecar:
 
+- [ ] Start the link parser without `--eval`. `parser-process.ts` runs `process.execPath --eval …`, but in a compiled executable `process.execPath` always runs the backend's entry point. The child starts as a second backend and exits only because its empty environment leaves it with the read-only default database path. One option is a parser mode: the backend starts itself with a `parser` argument, checked before anything else runs, and imports the parser normally. A small test program started itself and exchanged messages this way in both Bun modes. Library import uses the same code, but importing with the executable wasn't tested.
+- [ ] Stop resolving the parser with `import.meta.resolve("@inkleaf/note-links")` at run time. This is what crashes the `--no-aot` executable. A parser mode would remove the need for it.
+- [ ] Guard `child.channel.ref()` and `unref()` in `links.service.ts`. Bun doesn't provide `unref()` on the channel, and this is the first error the indexer hits.
+- [ ] Replace the parser's memory limit. It relies on `--max-old-space-size`. A compiled child given a 128 MB limit as an argument still allocated 800 MB, and Bun's compiler docs don't mention an equivalent. The backend could watch the child's memory and stop it, but that is less exact than V8's limit.
 - [ ] Report a port that's already in use. The backend logs "Backend running" and stays alive without serving requests. This also happens on Node in 1.8.0. The likely cause is that the `app.listen` callback in `backend/src/index.ts` ignores the error Express 5 passes to it.
 - [ ] Stop the backend if the app crashes. After a forced kill, the old backend kept the port. The relaunched app started a second backend but talked to the old one.
 - [ ] Choose a free port at launch and tell the webview which one. `VITE_API_URL` and the CSP fix the API address at build time.
@@ -67,4 +82,5 @@ Still to check:
 - [ ] Atlas Search, vector search and embeddings. `pnpm test:atlas` needs Docker, which wasn't available for the trial.
 - [ ] Builds on Windows, Linux and Intel Macs, with a CI runner for each target
 - [ ] Developer ID signing and notarization inside the app bundle
-- [ ] Whether to ship the experimental compiler or fall back to `bun compile --no-aot`, which bundles the JavaScript and keeps the JIT
+- [ ] Whether to ship the experimental compiler or fall back to `bun compile --no-aot`, which bundles the JavaScript and keeps the JIT. As of 1.9.0, neither runs the whole backend.
+- [ ] Whether to bundle Node instead, which would keep the current parser process and its memory limit
