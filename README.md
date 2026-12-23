@@ -26,6 +26,9 @@ Here's the editor, the tag sidebar, and the semantic "Related Notes" panel, in b
 
 - **Markdown Editor**: CodeMirror-powered editor with live preview, syntax highlighting, and auto-save
 - **Revision history** keeps earlier versions available offline and syncs them through Atlas for recovery on another device.
+- **Linked notes**: type `[[` to link notes, see what links back, and repair broken links. It all works offline, and links survive a rename
+- **Portable library**: export every note as Markdown in one ZIP archive, and preview an import before anything is written
+- **Favorites and Split view**: star the notes you use most, and edit next to a live preview
 - **Hybrid search**: one search box, both retrievers. `$rankFusion` runs `$search` and `$vectorSearch` in a single aggregation and merges them with reciprocal rank fusion, so a query finds notes by keyword *and* by meaning
 - **Atlas Search**: full-text with fuzzy matching, autocomplete, and highlighted results via the `$search` aggregation stage
 - **Atlas Vector Search**: embeddings and `$vectorSearch` power the semantic half of hybrid search, plus a related notes panel. Pick your embedding provider: MongoDB's **Voyage AI** `voyage-4-lite` (the default) or OpenAI `text-embedding-3-small`
@@ -92,7 +95,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 brew install rust
 ```
 
-> **Pro tip:** On macOS you'll also want the Xcode Command Line Tools (`xcode-select --install`).
+> **Pro tip:** On macOS you'll also want the Xcode Command Line Tools (`xcode-select --install`). The desktop app needs macOS 13.3 or later.
 
 The first `pnpm dev:tauri` compiles every Tauri crate and takes a few minutes. Coffee break. Later builds take seconds.
 
