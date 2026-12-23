@@ -33,7 +33,13 @@ import {
   type NoteLinkScan,
 } from "@inkleaf/note-links";
 import { useAppStore, type Toast } from "../../stores/appStore";
-import { formatInWorker, WorkerTimeout, WorkerUnavailable } from "../../lib/workerClient";
+import {
+  formatInWorker,
+  INLINE_SCAN_MAX_UNITS,
+  scanForAction,
+  WorkerTimeout,
+  WorkerUnavailable,
+} from "../../lib/workerClient";
 import {
   activeNotes,
   createAndLink,
@@ -43,52 +49,96 @@ import {
   type LinkCandidate,
 } from "../../lib/noteLinks";
 import type { LinkToken } from "../../lib/linkTypes";
+import { editorForm, followChange, type Edit, type Range } from "../../lib/trackedLink";
 
 const urlPattern = /https?:\/\/[^\s)>\]]+/g;
 const isMac =
   typeof navigator !== "undefined" && navigator.platform.includes("Mac");
 
-// Note-link ranges per document, so repeated clicks don't reparse.
-const scans = new WeakMap<Text, NoteLinkScan>();
-function scanDoc(doc: Text): NoteLinkScan | null {
-  let scan = scans.get(doc);
-  if (scan) return scan;
-  const text = doc.toString();
-  if (!mayContainNoteLinkSyntax(text)) return null;
-  scan = scanNoteLinks(text);
-  scans.set(doc, scan);
-  return scan;
+type FoundToken = Omit<LinkToken, "noteId" | "source" | "literal">;
+
+// Edits remembered per editor, to follow a link found in a slightly older text.
+const MAX_EDITS = 200;
+
+const listTokens = (scan: NoteLinkScan, offset = 0): FoundToken[] => [
+  ...scan.occurrences.map((o) => ({
+    start: o.start + offset,
+    end: o.end + offset,
+    kind: o.kind,
+    label: o.label,
+    targetId: o.targetId,
+  })),
+  ...scan.malformed.map((m) => ({
+    start: m.start + offset,
+    end: m.end + offset,
+    kind: "malformed" as const,
+    label: m.label,
+    targetId: null,
+  })),
+];
+
+// Text on each side of the pointer parsed at once in a long note.
+const NEARBY_UNITS = 2_000;
+// A click acts on the nearby text if a full scan takes longer than this.
+const CLICK_SCAN_MS = 1_500;
+
+// Links per document, so repeated clicks don't parse again. Only short notes
+// are parsed whole here: some text takes the parser seconds, which would
+// freeze the page. `exact` is false for links read from the text around
+// `pos` alone, which can't tell, for example, that a code block began earlier.
+const scans = new WeakMap<Text, FoundToken[]>();
+function tokensNear(doc: Text, pos: number): { tokens: FoundToken[]; exact: boolean } {
+  const known = scans.get(doc);
+  if (known) return { tokens: known, exact: true };
+  if (doc.length <= INLINE_SCAN_MAX_UNITS) {
+    const text = doc.toString();
+    const tokens = mayContainNoteLinkSyntax(text) ? listTokens(scanNoteLinks(text)) : [];
+    scans.set(doc, tokens);
+    return { tokens, exact: true };
+  }
+  const from = Math.max(0, pos - NEARBY_UNITS);
+  const text = doc.sliceString(from, pos + NEARBY_UNITS);
+  return {
+    tokens: mayContainNoteLinkSyntax(text) ? listTokens(scanNoteLinks(text), from) : [],
+    exact: false,
+  };
 }
 
-/** The link token containing the character at `pos`, if any. */
-function tokenAt(view: EditorView, noteId: string, pos: number): LinkToken | null {
-  const scan = scanDoc(view.state.doc);
-  if (!scan) return null;
-  const doc = view.state.doc;
-  for (const o of scan.occurrences)
-    if (pos >= o.start && pos < o.end)
-      return {
-        noteId,
-        start: o.start,
-        end: o.end,
-        literal: doc.sliceString(o.start, o.end),
-        kind: o.kind,
-        label: o.label,
-        targetId: o.targetId,
-      };
-  for (const m of scan.malformed)
-    if (pos >= m.start && pos < m.end)
-      return {
-        noteId,
-        start: m.start,
-        end: m.end,
-        literal: doc.sliceString(m.start, m.end),
-        kind: "malformed",
-        label: m.label,
-        targetId: null,
-      };
-  return null;
+/** Every link in the document. A long one is parsed off the main thread. */
+async function scanDoc(doc: Text): Promise<FoundToken[]> {
+  const near = tokensNear(doc, 0);
+  if (near.exact) return near.tokens;
+  const { tokens } = await scanForAction(doc.toString());
+  scans.set(doc, tokens);
+  return tokens;
 }
+
+// A link on the pointer's own line, whatever the text before it is. Only a
+// full scan can tell whether that line is inside a code block.
+function tokensOnLine(doc: Text, pos: number): FoundToken[] {
+  const line = doc.lineAt(pos);
+  const from = Math.max(line.from, pos - NEARBY_UNITS);
+  const text = doc.sliceString(from, Math.min(line.to, pos + NEARBY_UNITS));
+  const start = text.length - text.trimStart().length;
+  return mayContainNoteLinkSyntax(text)
+    ? listTokens(scanNoteLinks(text.slice(start)), from + start)
+    : [];
+}
+
+const covering = (tokens: FoundToken[], pos: number) =>
+  tokens.find((t) => pos >= t.start && pos < t.end);
+
+const asLinkToken = (doc: Text, noteId: string, t: FoundToken): LinkToken => ({
+  noteId,
+  source: doc.toString(),
+  start: t.start,
+  end: t.end,
+  literal: doc.sliceString(t.start, t.end),
+  kind: t.kind,
+  label: t.label,
+  targetId: t.targetId,
+  unverified: t.unverified,
+});
 
 export type EditorLinkAction = (token: LinkToken) => void;
 
@@ -96,18 +146,14 @@ export type EditorLinkAction = (token: LinkToken) => void;
 // unbound or malformed one, and opens other URLs externally. Brackets win:
 // a URL inside `[[…]]` or any internal link range never opens externally.
 type ClickTarget =
-  | { kind: "token"; token: LinkToken }
+  | { kind: "token"; token: FoundToken; exact: boolean; pos: number; url: string | null }
   | { kind: "url"; url: string }
   | null;
 
 // What a modifier-click at the pointer would act on: the character under
 // the pointer, not the nearest caret position, so a click just past a
 // link's last character is not on the link.
-function clickTarget(
-  view: EditorView,
-  noteId: string,
-  event: MouseEvent,
-): ClickTarget {
+function clickTarget(view: EditorView, event: MouseEvent): ClickTarget {
   const hit = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY });
   if (hit === null) return null;
   const pos = hit.assoc < 0 ? hit.pos - 1 : hit.pos;
@@ -118,29 +164,28 @@ function clickTarget(
     const end = view.coordsAtPos(hit.pos, -1);
     if (end && event.clientX > end.right + 1) return null;
   }
-  const token = tokenAt(view, noteId, pos);
-  if (token) return { kind: "token", token };
+  const { tokens, exact } = tokensNear(view.state.doc, pos);
   const colOffset = pos - line.from;
-  let match: RegExpExecArray | null;
-  urlPattern.lastIndex = 0;
-  while ((match = urlPattern.exec(line.text)) !== null) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (colOffset < start || colOffset >= end) continue;
-    // A URL that reaches into a link token belongs to that token.
-    const scan = scanDoc(view.state.doc);
-    const from = line.from + start;
-    const to = line.from + end;
-    const internal =
-      scan &&
-      [...scan.occurrences, ...scan.malformed].find((r) => r.start < to && r.end > from);
-    if (internal) {
-      const inside = tokenAt(view, noteId, internal.start);
-      return inside ? { kind: "token", token: inside } : null;
-    }
-    return { kind: "url", url: match[0] };
+  let url: { text: string; from: number; to: number } | null = null;
+  for (const match of line.text.matchAll(urlPattern)) {
+    const end = match.index + match[0].length;
+    if (colOffset >= match.index && colOffset < end)
+      url = { text: match[0], from: line.from + match.index, to: line.from + end };
   }
-  return null;
+  const under = (list: FoundToken[]) =>
+    covering(list, pos) ??
+    // A URL that reaches into a link token belongs to that token.
+    (url && list.find((t) => t.start < url.to && t.end > url.from));
+  const token = under(tokens) ?? (exact ? null : under(tokensOnLine(view.state.doc, pos)));
+  if (token)
+    return { kind: "token", token, exact, pos: Math.max(pos, token.start), url: url?.text ?? null };
+  return url && { kind: "url", url: url.text };
+}
+
+function openUrl(url: string) {
+  invoke("open_external", { url }).catch(() => {
+    window.open(url, "_blank", "noopener,noreferrer");
+  });
 }
 
 function linkClickHandler(
@@ -154,22 +199,36 @@ function linkClickHandler(
     // document under the pointer stays put and the click arrives.
     mousedown(event, view) {
       if (event.button !== 0 || !modifier(event)) return false;
-      if (!clickTarget(view, noteId, event)) return false;
+      if (!clickTarget(view, event)) return false;
       event.preventDefault();
       return true;
     },
     click(event, view) {
       if (!modifier(event)) return false;
-      const target = clickTarget(view, noteId, event);
+      const target = clickTarget(view, event);
       if (!target) return false;
       event.preventDefault();
-      if (target.kind === "token") onLink.current?.(target.token);
-      else {
-        const url = target.url;
-        invoke("open_external", { url }).catch(() => {
-          window.open(url, "_blank", "noopener,noreferrer");
-        });
+      if (target.kind === "url") {
+        openUrl(target.url);
+        return true;
       }
+      const { doc } = view.state;
+      const act = (token: FoundToken) => onLink.current?.(asLinkToken(doc, noteId, token));
+      if (target.exact) act(target.token);
+      else
+        void Promise.race([
+          scanDoc(doc).then((tokens) => covering(tokens, target.pos)),
+          new Promise<never>((_, reject) => setTimeout(reject, CLICK_SCAN_MS)),
+        ])
+          // Too slow to be sure. Following a link changes nothing, and an
+          // edit waits until the scan confirms it.
+          .catch((): FoundToken => ({ ...target.token, unverified: true }))
+          .then((token) => {
+            // Typing, or leaving the note, withdraws the click.
+            if (view.state.doc !== doc || !view.dom.isConnected) return;
+            if (token) act(token);
+            else if (target.url) openUrl(target.url);
+          });
       return true;
     },
   });
@@ -278,6 +337,7 @@ function linkCompletionSource(noteId: string) {
           // after saving what was typed.
           const token: LinkToken = {
             noteId,
+            source: view.state.doc.toString(),
             start: from,
             end: from + insert.length,
             literal: insert,
@@ -421,9 +481,23 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
     const storeTheme = useAppStore((s) => s.theme);
     const linkAction = useRef<EditorLinkAction | undefined>(onLinkAction);
     linkAction.current = onLinkAction;
+    const edits = useRef<Edit[]>([]);
     // Stable for this mounted note. The parent keys the editor by note ID.
     const extensions = useMemo(
       () => {
+        const follow = EditorView.updateListener.of((update) => {
+          for (const tr of update.transactions) {
+            if (!tr.docChanged) continue;
+            if (tr.annotation(ExternalChange)) {
+              edits.current = [];
+              followChange(noteId, tr.newDoc, null);
+            } else {
+              edits.current.push({ before: tr.startState.doc, changes: tr.changes.desc });
+              if (edits.current.length > MAX_EDITS) edits.current.shift();
+              followChange(noteId, tr.newDoc, tr.changes.desc);
+            }
+          }
+        });
         // CodeMirror matches results to sources by identity, so the
         // language data must return the same function every time.
         const linkData = [{ autocomplete: linkCompletionSource(noteId) }];
@@ -432,6 +506,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
           linkAutocomplete,
           EditorState.languageData.of(() => linkData),
           linkClickHandler(noteId, linkAction),
+          follow,
         ];
       },
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -458,8 +533,10 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       const draft = useAppStore.getState().drafts[noteId];
       if (draft && initialized.current === view) return;
       initialized.current = view;
-      const body = draft?.note.markdown ?? savedBody;
-      if (body === undefined) return;
+      const stored = draft?.note.markdown ?? savedBody;
+      if (stored === undefined) return;
+      // The editor holds only \n line breaks. Comparing others would add lines.
+      const body = editorForm(stored);
       const current = view.state.doc.toString();
       if (current === body) return;
       view.dispatch({
@@ -477,6 +554,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       if (!view) return;
       return registerEditor(noteId, {
         getText: () => view.state.doc.toString(),
+        current: () => ({ doc: view.state.doc, edits: edits.current }),
         replaceRange(from, to, expected, insert, options) {
           if (!view.dom.isConnected) return false;
           if (to > view.state.doc.length || view.state.sliceDoc(from, to) !== expected)
@@ -510,38 +588,46 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
     useEffect(() => {
       if (!view || !reveal) return;
       useAppStore.getState().requestReveal(null);
-      // Prefer the token still at the recorded range, then the nearest one
-      // with the same label, then the nearest to the same target.
-      const scan = scanDoc(view.state.doc);
-      const tokens = [
-        ...(scan?.occurrences ?? []),
-        ...(reveal.kind === "malformed"
-          ? (scan?.malformed ?? []).map((m) => ({ ...m, kind: "malformed" as const, targetId: null }))
-          : []),
-      ].filter(
-        (t) =>
-          (reveal.targetId === null || t.targetId === reveal.targetId) &&
-          (reveal.kind === null || t.kind === reveal.kind),
-      );
-      const byDistance = (list: typeof tokens) =>
-        [...list].sort(
-          (a, b) => Math.abs(a.start - reveal.start) - Math.abs(b.start - reveal.start),
-        )[0];
-      const target =
-        tokens.find((t) => t.start === reveal.start && t.label === reveal.label) ??
-        byDistance(tokens.filter((t) => t.label === reveal.label)) ??
-        byDistance(tokens);
-      if (!target) {
-        useAppStore.getState().showToast({
-          message: "That link is no longer in this note.",
+      const show = ({ start, end }: Range) => {
+        view.dispatch({
+          selection: { anchor: start, head: end },
+          effects: EditorView.scrollIntoView(start, { y: "center" }),
         });
+        if (!view.dom.closest("[inert]")) view.focus();
+      };
+      const matches = (t: FoundToken) =>
+        (reveal.targetId === null || t.targetId === reveal.targetId) &&
+        (reveal.kind === null ? t.kind !== "malformed" : t.kind === reveal.kind);
+      const { doc } = view.state;
+      // Usually the link is still at the recorded range. Parse only that.
+      const literal = doc.sliceString(reveal.start, reveal.end);
+      const [only] =
+        literal.length <= INLINE_SCAN_MAX_UNITS ? listTokens(scanNoteLinks(literal)) : [];
+      if (only?.start === 0 && only.end === literal.length && only.label === reveal.label && matches(only)) {
+        show(reveal);
         return;
       }
-      view.dispatch({
-        selection: { anchor: target.start, head: target.end },
-        effects: EditorView.scrollIntoView(target.start, { y: "center" }),
-      });
-      if (!view.dom.closest("[inert]")) view.focus();
+      // Otherwise the nearest one with the same label, then the nearest to
+      // the same target.
+      const { showToast } = useAppStore.getState();
+      scanDoc(doc).then(
+        (found) => {
+          if (!view.dom.isConnected || view.state.doc !== doc) return;
+          const tokens = found.filter(matches);
+          const byDistance = (list: FoundToken[]) =>
+            [...list].sort(
+              (a, b) => Math.abs(a.start - reveal.start) - Math.abs(b.start - reveal.start),
+            )[0];
+          const target =
+            byDistance(tokens.filter((t) => t.label === reveal.label)) ?? byDistance(tokens);
+          if (target) show(target);
+          else showToast({ message: "That link is no longer in this note." });
+        },
+        () => {
+          if (view.dom.isConnected && view.state.doc === doc)
+            showToast({ message: "Couldn’t find that link. This note is too complex to search." });
+        },
+      );
     }, [view, reveal]);
 
     const formatContent = useCallback(async () => {

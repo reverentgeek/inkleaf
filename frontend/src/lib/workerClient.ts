@@ -308,6 +308,14 @@ const importScanChannel = new WorkerChannel<LinkScanResult>({
   inline: inlineScan,
 });
 
+// Scans an action waits for, such as a click on a link. Separate, so a newer
+// scan for the Links panel can't replace one.
+const actionScanChannel = new WorkerChannel<LinkScanResult>({
+  name: "link action scan",
+  create: createScanWorker,
+  inline: inlineScan,
+});
+
 /** Formatting longer than this after it starts is abandoned. */
 export const FORMAT_TIMEOUT_MS = 10_000;
 
@@ -335,6 +343,34 @@ export function scanInWorker(
   timeoutMs = 5000,
 ): Promise<LinkScanResult> {
   return scanChannel.run(text, { timeoutMs });
+}
+
+/** Nothing else waits for these scans, so slow notes get more time. */
+const ACTION_SCAN_TIMEOUT_MS = 30_000;
+let lastActionScan: {
+  text: string;
+  result: Promise<LinkScanResult>;
+  abort: AbortController;
+} | null = null;
+
+/**
+ * Every link in `text` for an action the author just chose. Repeating it for
+ * the same text reuses the result. Scanning another text ends this scan.
+ */
+export function scanForAction(text: string): Promise<LinkScanResult> {
+  if (lastActionScan?.text === text) return lastActionScan.result;
+  lastActionScan?.abort.abort();
+  const abort = new AbortController();
+  const result = actionScanChannel.run(text, {
+    timeoutMs: ACTION_SCAN_TIMEOUT_MS,
+    signal: abort.signal,
+  });
+  const scan = { text, result, abort };
+  lastActionScan = scan;
+  result.catch(() => {
+    if (lastActionScan === scan) lastActionScan = null;
+  });
+  return result;
 }
 
 /** Call once when an import starts, so it tries a worker that failed before. */

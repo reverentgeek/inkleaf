@@ -6,7 +6,6 @@ import {
   matchTitle,
   normalizeTitle,
   projectNoteLinks,
-  scanNoteLinks,
   serializeNoteLink,
   mayContainNoteLinkSyntax,
 } from "@inkleaf/note-links";
@@ -14,12 +13,17 @@ import { api, type Note } from "../api/client";
 import { useAppStore } from "../stores/appStore";
 import { flushNote, runExclusive, setBeforeSave } from "./saveNote";
 import type { LinkToken, TargetState } from "./linkTypes";
+import type { Text } from "@codemirror/state";
+import { editorForm, TrackedLink, type Edit, type Range } from "./trackedLink";
+import { scanForAction } from "./workerClient";
 
 // ---------------------------------------------------------------------------
 // Mounted editors
 
 export interface EditorLinkApi {
   getText(): string;
+  /** The current text and the latest edits that led to it, oldest first. */
+  current(): { doc: Text; edits: readonly Edit[] };
   /**
    * Replaces `from`..`to` if it still reads `expected`, as one transaction.
    * `external` keeps the change out of autosave (the server already has
@@ -153,58 +157,31 @@ export function exactMatches(title: string, notes: Note[]) {
 }
 
 // ---------------------------------------------------------------------------
-// Locating tokens again
+// Following a chosen link
 
-/**
- * Finds the token in `text`: at its recorded range when that still reads
- * the same source and parses as a link token there, otherwise the nearest
- * token with the same source (offsets moved), or with the same kind, label
- * and target. Null when the token is gone.
- */
-export function locateToken(
-  text: string,
-  token: Pick<LinkToken, "start" | "end" | "literal" | "kind" | "label" | "targetId">,
-): { start: number; end: number; literal: string } | null {
-  if (!mayContainNoteLinkSyntax(text)) return null;
-  const scan = scanNoteLinks(text);
-  const all = [
-    ...scan.occurrences.map((o) => ({
-      start: o.start,
-      end: o.end,
-      kind: o.kind as LinkToken["kind"],
-      label: o.label,
-      targetId: o.targetId,
-    })),
-    ...scan.malformed.map((m) => ({
-      start: m.start,
-      end: m.end,
-      kind: "malformed" as const,
-      label: m.label,
-      targetId: null,
-    })),
-  ];
-  const nearest = <T extends { start: number }>(list: T[]) =>
-    list.sort(
-      (a, b) => Math.abs(a.start - token.start) - Math.abs(b.start - token.start),
-    )[0];
-  const sameSource = all.filter(
-    (t) => text.slice(t.start, t.end) === token.literal,
-  );
-  const exact = sameSource.find((t) => t.start === token.start);
-  const found =
-    exact ??
-    nearest(sameSource) ??
-    nearest(
-      all.filter(
-        (t) =>
-          t.kind === token.kind &&
-          t.label === token.label &&
-          t.targetId === token.targetId,
-      ),
-    );
-  return found
-    ? { start: found.start, end: found.end, literal: text.slice(found.start, found.end) }
-    : null;
+/** Follows `token` from now on. Call `stop` when the action ends. */
+export function trackLink(token: LinkToken): TrackedLink {
+  const editor = editorFor(token.noteId)?.current() ?? null;
+  return TrackedLink.start(token.noteId, token.source, token, editor);
+}
+
+const LINK_CHANGED =
+  "That link changed, so nothing was updated. Select it again.";
+
+const LINK_UNCHECKED =
+  "This note is too complex to check that link, so nothing was updated.";
+
+// Edits around a link can turn it into code. Unless it was found by parsing
+// this same text, check that the range is a link. Null when that failed.
+async function stillLink(token: LinkToken, text: string, range: Range): Promise<boolean | null> {
+  if (!token.unverified && text === editorForm(token.source)) return true;
+  if (!mayContainNoteLinkSyntax(text)) return false;
+  try {
+    const { tokens } = await scanForAction(text);
+    return tokens.some((t) => t.start === range.start && t.end === range.end);
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -224,51 +201,81 @@ export function followLink(targetId: string): boolean {
   return true;
 }
 
+// Replaces exactly the chosen link in its source editor, or nothing.
+async function replaceLink(
+  token: LinkToken,
+  link: TrackedLink,
+  insert: string,
+): Promise<boolean> {
+  // The text may change again during a check. Give up if it keeps changing.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const editor = editorFor(token.noteId);
+    if (!editor) {
+      toast("Open the note to change this link.");
+      return false;
+    }
+    const text = editor.getText();
+    const at = link.in(text);
+    if (!at) break;
+    const checked = await stillLink(token, text, at);
+    // The author closed the picker meanwhile.
+    if (link.stopped) return false;
+    if (editorFor(token.noteId) !== editor || editor.getText() !== text) continue;
+    if (checked === null) {
+      toast(LINK_UNCHECKED);
+      return false;
+    }
+    if (!checked) break;
+    if (editor.replaceRange(at.start, at.end, text.slice(at.start, at.end), insert)) return true;
+    break;
+  }
+  toast(LINK_CHANGED);
+  return false;
+}
+
 /**
- * Binds `token` to `note` in its source editor, after checking the token
- * is still there. One CodeMirror transaction: a single undo restores the
- * previous text. Autosave and conflicts work as for typing.
+ * Binds the chosen link to `note` in its source editor. If that occurrence
+ * was edited or removed, nothing changes, even if another reads the same. One
+ * CodeMirror transaction: a single undo restores the previous text. Autosave
+ * and conflicts work as for typing.
  */
 export function bindToken(
   token: LinkToken,
+  link: TrackedLink,
   note: Pick<Note, "_id" | "title">,
   label: string,
-): boolean {
-  const editor = editorFor(token.noteId);
-  if (!editor) {
-    toast("Open the note to change this link.");
-    return false;
-  }
-  const located = locateToken(editor.getText(), token);
-  if (!located) {
-    toast("The link changed before it could be updated. Nothing was changed.");
-    return false;
-  }
-  const text = serializeNoteLink(label.trim() || note.title.trim() || "Untitled", note._id);
-  const done = editor.replaceRange(located.start, located.end, located.literal, text);
-  if (!done)
-    toast("The link changed before it could be updated. Nothing was changed.");
-  return done;
+): Promise<boolean> {
+  return replaceLink(
+    token,
+    link,
+    serializeNoteLink(label.trim() || note.title.trim() || "Untitled", note._id),
+  );
 }
 
-/** Replaces a token with its plain label, dropping the link. */
-export function unlinkToken(token: LinkToken, plain: string): boolean {
-  const editor = editorFor(token.noteId);
-  if (!editor) return false;
-  const located = locateToken(editor.getText(), token);
-  if (!located) {
-    toast("The link changed before it could be updated. Nothing was changed.");
-    return false;
-  }
-  return editor.replaceRange(located.start, located.end, located.literal, plain);
-}
-
+/**
+ * Selects the link in its editor. This only moves the view, so when the link
+ * itself is gone, the nearest one that reads the same will do.
+ */
 export function revealToken(token: LinkToken): boolean {
   const editor = editorFor(token.noteId);
   if (!editor) return false;
-  const located = locateToken(editor.getText(), token);
-  if (!located) return false;
-  editor.reveal(located.start, located.end);
+  const text = editor.getText();
+  const link = trackLink(token);
+  let at = link.in(text);
+  link.stop();
+  if (!at) {
+    const literal = editorForm(token.literal);
+    const before = text.lastIndexOf(literal, token.start);
+    const after = text.indexOf(literal, token.start);
+    const start =
+      before < 0 || (after >= 0 && after - token.start < token.start - before) ? after : before;
+    if (start < 0) {
+      toast("That link is no longer in this note.");
+      return false;
+    }
+    at = { start, end: start + literal.length };
+  }
+  editor.reveal(at.start, at.end);
   return true;
 }
 
@@ -329,8 +336,9 @@ type CreateBody = Parameters<typeof api.links.create>[1];
 interface PendingCreate {
   body: CreateBody;
   baseUpdatedAt: string;
-  located: { start: number; end: number; literal: string };
-  token: LinkToken;
+  /** The link in the saved source, followed through edits typed since. */
+  link: TrackedLink;
+  sourceId: string;
 }
 
 /**
@@ -338,11 +346,26 @@ interface PendingCreate {
  * rechecks for notes with the same title unless confirmed, then asks the
  * server to create the note and bind the token in one transaction. Edits
  * typed during the request are kept and rebased onto the saved source.
+ * `chosen` follows the link since the author picked it.
  */
 export async function createAndLink(
   token: LinkToken,
   title: string,
-  options: { label?: string; allowDuplicate?: boolean } = {},
+  options: { label?: string; allowDuplicate?: boolean; chosen?: TrackedLink } = {},
+): Promise<CreateOutcome> {
+  // Its own follower: closing the picker must not end a create in progress.
+  const link = options.chosen?.copy() ?? trackLink(token);
+  const outcome = await create(token, title, link, options);
+  // Only a create whose reply was lost still needs it.
+  if (outcome.status !== "uncertain") link.stop();
+  return outcome;
+}
+
+async function create(
+  token: LinkToken,
+  title: string,
+  link: TrackedLink,
+  options: { label?: string; allowDuplicate?: boolean },
 ): Promise<CreateOutcome> {
   const sourceId = token.noteId;
   const cleanTitle = title.trim();
@@ -360,32 +383,33 @@ export async function createAndLink(
   const state = useAppStore.getState();
   const saved = state.notes.find((n) => n._id === sourceId);
   if (!saved || state.drafts[sourceId]) return { status: "draft-saving" };
-  const located = locateToken(saved.markdown, token);
-  if (!located) {
-    toast("The link changed before the note was created. Nothing was changed.");
+  // The server checks that this range is a link before it creates anything.
+  const at = link.in(saved.markdown);
+  if (!at) {
+    toast("That link changed, so no note was created. Select it again.");
     return { status: "failed" };
   }
   const label = options.label?.trim() || cleanTitle;
   const body = {
     operationId: crypto.randomUUID(),
     expectedUpdatedAt: saved.updatedAt,
-    start: located.start,
-    end: located.end,
-    expected: located.literal,
+    start: at.start,
+    end: at.end,
+    expected: saved.markdown.slice(at.start, at.end),
     title: cleanTitle,
     ...(label !== cleanTitle ? { label } : {}),
   };
-  return sendCreate({ body, baseUpdatedAt: saved.updatedAt, located, token });
+  return sendCreate({ body, baseUpdatedAt: saved.updatedAt, link, sourceId });
 }
 
 async function sendCreate(pending: PendingCreate): Promise<CreateOutcome> {
-  const sourceId = pending.token.noteId;
+  const { sourceId } = pending;
   try {
     // Saves requested meanwhile wait for this write, then use its version.
     const result = await runExclusive(sourceId, async () => {
       const response = await postCreate(sourceId, pending.body);
       setBeforeSave(sourceId, null);
-      applyCreated(sourceId, response, pending.baseUpdatedAt, pending.located);
+      applyCreated(pending, response);
       return response;
     });
     return { status: "created", destinationId: result.destinationId };
@@ -409,6 +433,7 @@ async function sendCreate(pending: PendingCreate): Promise<CreateOutcome> {
       return { status: "uncertain" };
     }
     setBeforeSave(sourceId, null);
+    pending.link.stop();
     toast(
       status === 409
         ? "The note changed before the link was created. Nothing was changed."
@@ -421,21 +446,22 @@ async function sendCreate(pending: PendingCreate): Promise<CreateOutcome> {
 // One replay of a create whose reply was lost. `explicit` is the author's
 // Retry, which may create the note; automatic replays only look it up.
 async function replayCreate(pending: PendingCreate, explicit: boolean) {
-  const sourceId = pending.token.noteId;
+  const { sourceId } = pending;
   try {
     const response = await api.links.create(
       sourceId,
       explicit ? pending.body : { ...pending.body, replayOnly: true },
     );
     setBeforeSave(sourceId, null);
-    applyCreated(sourceId, response, pending.baseUpdatedAt, pending.located);
     if (explicit) useAppStore.getState().dismissToast();
+    applyCreated(pending, response);
   } catch (error) {
     const status = (error as { status?: number }).status;
     if (status !== undefined && status < 500) {
       // Not committed (NOT_COMMITTED for a lookup), or no longer possible
       // as sent. Nothing was created.
       setBeforeSave(sourceId, null);
+      pending.link.stop();
       toast("The note wasn’t created. Choose Create and link again.");
     } else if (explicit) {
       useAppStore.getState().showToast({
@@ -448,59 +474,57 @@ async function replayCreate(pending: PendingCreate, explicit: boolean) {
 }
 
 function applyCreated(
-  sourceId: string,
+  { sourceId, baseUpdatedAt, link }: PendingCreate,
   response: Awaited<ReturnType<typeof api.links.create>>,
-  baseUpdatedAt: string,
-  located: { start: number; end: number; literal: string },
 ) {
   const state = useAppStore.getState();
   const draft = state.drafts[sourceId];
   const editor = editorFor(sourceId);
   const rebasing = draft && draft.note.updatedAt === baseUpdatedAt;
-  // The source as the server saved it, or null when it was trashed since.
-  const source =
-    response.source ?? null;
-  if (!rebasing && editor && source && response.sourceUpdatedAt === source.updatedAt) {
+  // The source as the server has it now, or null when it was trashed since.
+  const source = response.source ?? null;
+  if (!draft && editor && source && response.sourceUpdatedAt === source.updatedAt) {
     // The editor shows the saved body. Apply the same edit without saving
     // it again, keeping it on the undo history.
-    editor.replaceRange(
-      located.start,
-      located.end,
-      located.literal,
-      response.replacement,
-      { external: true },
-    );
+    const text = editor.getText();
+    const at = link.in(text);
+    if (at)
+      editor.replaceRange(at.start, at.end, text.slice(at.start, at.end), response.replacement, {
+        external: true,
+      });
   }
   let draftMarkdown: string | null = null;
   if (rebasing && !editor) {
     // Nobody is showing the draft. Apply the edit to it directly.
-    const at = locateToken(draft.note.markdown, {
-      ...located,
-      kind: "unbound",
-      label: "",
-      targetId: null,
-    });
+    const { markdown } = draft.note;
+    const at = link.in(markdown);
     if (at)
       draftMarkdown =
-        draft.note.markdown.slice(0, at.start) +
-        response.replacement +
-        draft.note.markdown.slice(at.end);
+        markdown.slice(0, at.start) + response.replacement + markdown.slice(at.end);
   }
   state.acknowledgeLinkCreate(
     source,
     response.destination,
     baseUpdatedAt,
+    response.sourceUpdatedAt,
     draftMarkdown,
   );
+  let placed = !rebasing || draftMarkdown !== null;
   if (rebasing && editor) {
-    // The draft is now based on the saved source. Edit it like typing, so
-    // the next save carries both the typed text and the link.
-    const at = locateToken(editor.getText(), {
-      ...located,
-      kind: "unbound",
-      label: "",
-      targetId: null,
-    });
-    if (at) editor.replaceRange(at.start, at.end, at.literal, response.replacement);
+    // The draft is now based on the version the create wrote. Edit it like
+    // typing, so the next save carries both the typed text and the link. If
+    // the author removed the link meanwhile, it stays removed.
+    const text = editor.getText();
+    const at = link.in(text);
+    if (at)
+      placed = editor.replaceRange(
+        at.start,
+        at.end,
+        text.slice(at.start, at.end),
+        response.replacement,
+      );
   }
+  if (!placed)
+    toast("The new note was created but isn’t linked, because the link changed meanwhile.");
+  link.stop();
 }

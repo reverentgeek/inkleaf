@@ -59,6 +59,7 @@ class FakeCollection {
     }
     if (!doc) return { matchedCount: 0 };
     Object.assign(doc, update.$set);
+    for (const key of Object.keys(update.$unset ?? {})) delete (doc as any)[key];
     return { matchedCount: 1 };
   }
   async deleteOne(filter: any): Promise<any> {

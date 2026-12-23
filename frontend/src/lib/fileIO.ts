@@ -43,22 +43,23 @@ export async function pickMarkdownFile(): Promise<PickedFile | null> {
 
 const errorText = (error: unknown) => String(error instanceof Error ? error.message : error);
 
-/** A temporary-file sink for this destination, or null to write it directly. */
-async function markdownSink(path: string): Promise<ArchiveSink | null> {
+/** A Markdown export failed partway through writing a new file. */
+export class IncompleteMarkdownExport extends Error {}
+/** The chosen file exists and can't be replaced without risking its content. */
+export class UnsafeReplacement extends Error {}
+
+type ExistingFile = { isFile: boolean; isSymlink: boolean; readonly: boolean; mode: number | null };
+
+/** The file already at `path`, or null only if the system says there is none. */
+async function existingFile(path: string): Promise<ExistingFile | null> {
   const { lstat } = await import("@tauri-apps/plugin-fs");
-  // Rejects for a new file.
-  const existing = await lstat(path).catch(() => null);
-  if (existing?.isSymlink || existing?.readonly) return null;
   try {
-    return await createNativeFileSink(path, existing?.mode ? existing.mode & 0o777 : undefined);
+    return await lstat(path);
   } catch (error) {
-    if (error instanceof LibraryExportError && error.kind === "permission") return null;
+    if (/\(os error 2\)$/.test(errorText(error))) return null;
     throw error;
   }
 }
-
-/** A Markdown export failed after it may have changed the chosen file. */
-export class IncompleteMarkdownExport extends Error {}
 
 /**
  * Save text to a Markdown file the user chooses. Uses Tauri's native save
@@ -66,11 +67,12 @@ export class IncompleteMarkdownExport extends Error {}
  * Resolves to `true` if a file was written, `false` if the user cancelled.
  *
  * The desktop app writes a temporary file and renames it into place, so a
- * failed write leaves an existing file intact. It writes the chosen file
- * directly if that is a symbolic link or read-only, which a rename would
- * replace, or if the capability or folder refuses a temporary file, such as
- * on another volume. A direct write that may have changed the file rejects
- * with IncompleteMarkdownExport.
+ * failed write leaves an existing file intact. The capability refuses the
+ * temporary file in some places, such as on another volume. There it writes
+ * new files directly and rejects with IncompleteMarkdownExport on failure. It
+ * never opens an existing file for writing: one it can't replace by renaming,
+ * including a symbolic link or a read-only file, rejects with
+ * UnsafeReplacement.
  */
 export async function saveMarkdownFile(defaultName: string, content: string): Promise<boolean> {
   if (isTauri()) {
@@ -78,13 +80,26 @@ export async function saveMarkdownFile(defaultName: string, content: string): Pr
     const { writeTextFile } = await import("@tauri-apps/plugin-fs");
     const path = await save({ defaultPath: defaultName, filters: [MARKDOWN_FILTER] });
     if (!path) return false;
-    const sink = await markdownSink(path);
-    if (!sink) {
+    const existing = await existingFile(path);
+    if (existing && (!existing.isFile || existing.isSymlink || existing.readonly))
+      throw new UnsafeReplacement("not a plain writable file");
+    let sink: ArchiveSink;
+    try {
+      sink = await createNativeFileSink(
+        path,
+        existing?.mode ? existing.mode & 0o777 : undefined,
+      );
+    } catch (error) {
+      // Only the app's own file scope leads here. Any refusal by the file
+      // system would affect a direct write too.
+      if (!(error instanceof RestrictedLocation)) throw error;
+      if (existing) throw new UnsafeReplacement("no temporary file here");
       try {
-        await writeTextFile(path, content);
-      } catch (error) {
-        // Refused before the file was opened, so nothing changed.
-        if (/^(forbidden path|failed to open)/i.test(errorText(error))) throw error;
+        // createNew: never truncate a file that appeared since the check.
+        await writeTextFile(path, content, { createNew: true });
+      } catch (failure) {
+        // Refused before the file was created, so nothing changed.
+        if (/^(forbidden path|failed to open)/i.test(errorText(failure))) throw failure;
         throw new IncompleteMarkdownExport("incomplete");
       }
       return true;
@@ -254,6 +269,9 @@ const incomplete = () =>
     "The archive wasn’t written completely. Your existing files weren’t changed.",
   );
 
+/** The app's file scope, not the file system, refused the temporary file. */
+class RestrictedLocation extends LibraryExportError {}
+
 /** Suffix of in-progress archives. The capability allows only these paths. */
 export const PARTIAL_SUFFIX = ".inkleaf-partial";
 
@@ -285,7 +303,7 @@ export async function createNativeFileSink(
     handle = await fs.open(temp, { write: true, createNew: true, mode });
   } catch (error) {
     if (FORBIDDEN.test(errorText(error)))
-      throw new LibraryExportError(
+      throw new RestrictedLocation(
         "permission",
         "Inkleaf can save a library archive only in a folder inside your home folder that isn’t hidden. Choose another folder. Your existing files weren’t changed.",
       );

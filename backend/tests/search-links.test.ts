@@ -308,3 +308,32 @@ test("renaming a destination or rebuilding the index makes no provider calls", a
   assert.equal(source._id.length, 24);
   links.setLinkParser(null);
 });
+
+test("a hit deep inside a long paragraph keeps its highlight", async () => {
+  const { linkSafeHighlights } = await import("../src/services/snippet.js");
+  const link = `[Pears](inkleaf:note/${"a".repeat(24)}) `;
+  const filler = "Soil and rain. ".repeat(700);
+  const broken = [{ path: "markdown", texts: [{ value: "a](inkleaf:note/", type: "text" as const }] }];
+  // The next line break is just after the hit, far after it, or absent.
+  for (const rest of ["\n\nEnd", filler + "\n\nEnd", filler]) {
+    const texts = linkSafeHighlights(link + filler + "quince " + rest, "quince", broken).flatMap((h) => h.texts);
+    assert.deepEqual(texts.filter((t) => t.type === "hit").map((t) => t.value), ["quince"]);
+    assert.ok(!texts.some((t) => t.value.includes("inkleaf:")));
+  }
+});
+
+test("a snippet never starts or ends inside a link", async () => {
+  const { linkSafeSnippet } = await import("../src/services/snippet.js");
+  const id = "0123456789abcdef01234567";
+  const link = `[Fig](inkleaf:note/${id}) `;
+  for (let shift = 0; shift < link.length; shift++) {
+    const pad = "y".repeat(shift) + " ";
+    for (const [body, query] of [
+      [pad + link.repeat(400) + "kumquat " + link.repeat(400), "kumquat"],
+      ["lorem ipsum ".repeat(500) + pad + link.repeat(200) + `[Fig](inkleaf:note/ffff${id.slice(4)})` + " dolor".repeat(2000), "ffff"],
+    ]) {
+      const shown = linkSafeSnippet(body, query).flatMap((h) => h.texts.map((t) => t.value)).join("");
+      assert.ok(!/inkleaf:|[0-9a-f]{8}/.test(shown), shown.slice(0, 200));
+    }
+  }
+});

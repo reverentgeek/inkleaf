@@ -41,6 +41,8 @@ interface AppState {
     source: Note | null,
     destination: Note | null,
     baseUpdatedAt: string,
+    /** The version the create wrote, from its receipt. */
+    createdUpdatedAt: string,
     draftMarkdown: string | null,
   ) => void;
   trashNotes: Note[];
@@ -201,7 +203,7 @@ export const useAppStore = create<AppState>((set) => ({
       } : {}),
     };
   }),
-  acknowledgeLinkCreate: (source, destination, baseUpdatedAt, draftMarkdown) =>
+  acknowledgeLinkCreate: (source, destination, baseUpdatedAt, createdUpdatedAt, draftMarkdown) =>
     set((s) => {
       let notes = s.notes;
       if (destination && !notes.some((n) => n._id === destination._id))
@@ -213,12 +215,14 @@ export const useAppStore = create<AppState>((set) => ({
           notes = [source, ...notes.filter((n) => n._id !== source._id)];
       }
       const draft = source && s.drafts[source._id];
-      // Edits typed during the request were based on the version the
-      // server just replaced. Rebase them onto the saved source.
+      // Edits typed during the request were based on the version the create
+      // replaced. Rebase them onto the version it wrote, which isn't always
+      // the current one: after a lost reply, another writer may have saved
+      // since. The next save must then end in a conflict, not replace that.
       if (draft && draft.note.updatedAt === baseUpdatedAt) {
         const note = {
           ...draft.note,
-          updatedAt: source.updatedAt,
+          updatedAt: createdUpdatedAt,
           ...(draftMarkdown !== null ? { markdown: draftMarkdown } : {}),
         };
         return { ...changeDraft(s.drafts, source._id, { ...draft, note }), notes };

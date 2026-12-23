@@ -6,7 +6,9 @@ export type LinkTokenKind = "bound" | "unbound" | "malformed";
 export interface LinkToken {
   /** The source note containing the token. */
   noteId: string;
-  /** UTF-16 range in the text the token was observed in. */
+  /** The whole text the token was observed in, to follow it through edits. */
+  source: string;
+  /** UTF-16 range in `source`. */
   start: number;
   end: number;
   /** The token's exact source, used to recheck before any edit. */
@@ -16,6 +18,8 @@ export interface LinkToken {
   label: string;
   /** Bound target, if any. */
   targetId: string | null;
+  /** Found without parsing the whole note, so it may be inside code. */
+  unverified?: boolean;
 }
 
 export type LinkProblem = "unbound" | "missing" | "trashed" | "malformed";

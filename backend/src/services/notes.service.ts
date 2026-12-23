@@ -236,11 +236,12 @@ export async function listTrash(): Promise<NoteDTO[]> {
 }
 
 export async function restoreNote(id: string): Promise<NoteDTO | null> {
-  // Queue an embedding too: a note moved to Trash before its first one has no
-  // vector on Atlas, and a pull clears that pending flag on every device.
+  // Always queue embedding work. The vector on Atlas may be missing, or left
+  // from text changed just before Trash, and a pull clears the pending flag on
+  // every device. The sync pass removes it if nothing is left to embed.
   const result = getSqlite()
     .prepare(
-      "UPDATE notes SET deleted = 0, deleted_at = NULL, dirty = 1, embedding_pending = (embedding_pending OR markdown != ''), updated_at = max(updated_at + 1, ?) WHERE id = ? AND deleted = 1 AND purge_pending = 0",
+      "UPDATE notes SET deleted = 0, deleted_at = NULL, dirty = 1, embedding_pending = 1, updated_at = max(updated_at + 1, ?) WHERE id = ? AND deleted = 1 AND purge_pending = 0",
     )
     .run(Date.now(), id);
 

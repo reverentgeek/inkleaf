@@ -2,7 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/client";
 import { useAppStore } from "../stores/appStore";
-import { IncompleteMarkdownExport, pickMarkdownFile, saveMarkdownFile } from "../lib/fileIO";
+import {
+  IncompleteMarkdownExport,
+  UnsafeReplacement,
+  pickMarkdownFile,
+  saveMarkdownFile,
+} from "../lib/fileIO";
 import {
   parseMarkdownFile,
   serializeNoteToMarkdown,
@@ -68,7 +73,9 @@ export function useImportExport() {
           message:
             err instanceof IncompleteMarkdownExport
               ? "Couldn’t finish exporting this note. The file you chose may be incomplete."
-              : "Couldn’t export this note. Check the destination. Any existing file wasn’t changed.",
+              : err instanceof UnsafeReplacement
+                ? "Couldn’t safely replace that file, so it wasn’t changed. Export with a new name, or choose another folder."
+                : "Couldn’t export this note. Check the destination. Any existing file wasn’t changed.",
         });
     }
   }, []);

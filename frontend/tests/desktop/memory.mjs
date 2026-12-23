@@ -1,6 +1,6 @@
 // Release rehearsal, outside the regular suite: import and export an archive
 // near the 256 MB limit in the real desktop app, and report the memory of
-// the app, its web process and Express, and how long the commit takes.
+// the app, its web process, Express and its parsers, and how long the commit takes.
 //
 //   pnpm --filter backend build
 //   node tests/desktop/memory.mjs --show-dialogs [--mb=250] [--notes=5000] [--linked=20] [--noise]
@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import { Zip, ZipDeflate } from "fflate";
 import { MANIFEST_PATH, bodyDigest, manifestEntry, serializeManifest } from "@inkleaf/library-archive";
 import { readLibraryArchive } from "@inkleaf/library-archive/reader";
+import { memoryByName } from "./process-memory.mjs";
 import { requireDialogsAllowed, sleep, startHarness, until } from "./harness.mjs";
 
 requireDialogsAllowed();
@@ -99,22 +100,22 @@ const { page, requests } = h;
 const mb = (bytes) => (bytes / MB).toFixed(0) + " MB";
 const seconds = (ms) => (ms / 1000).toFixed(1) + " s";
 
-/** Samples resident memory, and the longest wait for a trivial API request. */
+/**
+ * Samples resident memory, including processes such as Express's parsers, and
+ * the longest wait for a trivial API request. Call the result to report.
+ */
+let stopSampling = async () => {};
 function sample(pids) {
-  const peak = Object.fromEntries(Object.keys(pids).map((name) => [name, 0]));
+  const peak = {};
   let together = 0;
   let slowest = 0;
   let running = true;
   const memory = (async () => {
     while (running) {
-      const { stdout } = await run("ps", ["-o", "pid=,rss=", "-p", Object.values(pids).join()]).catch(
-        () => ({ stdout: "" }),
-      );
-      const rss = new Map(stdout.trim().split("\n").map((l) => l.trim().split(/\s+/).map(Number)));
+      const now = await memoryByName(pids).catch(() => ({}));
       let total = 0;
-      for (const [name, pid] of Object.entries(pids)) {
-        const bytes = (rss.get(pid) ?? 0) * 1024;
-        peak[name] = Math.max(peak[name], bytes);
+      for (const [name, bytes] of Object.entries(now)) {
+        peak[name] = Math.max(peak[name] ?? 0, bytes);
         total += bytes;
       }
       together = Math.max(together, total);
@@ -129,11 +130,16 @@ function sample(pids) {
       await sleep(200);
     }
   })();
-  return async (label) => {
+  const stop = async () => {
     running = false;
     await Promise.all([memory, health]);
+  };
+  stopSampling = stop;
+  return async (label) => {
+    await stop();
+    const parts = Object.entries(peak).filter(([, bytes]) => bytes > 0);
     console.log(
-      `  ${label}: peak resident ${Object.entries(peak).map(([n, b]) => `${n} ${mb(b)}`).join(", ")}; ` +
+      `  ${label}: peak resident ${parts.map(([n, b]) => `${n} ${mb(b)}`).join(", ")}; ` +
         `together ${mb(together)}; slowest health check ${seconds(slowest)}`,
     );
   };
@@ -216,5 +222,7 @@ try {
   console.error(error);
   process.exitCode = 1;
 } finally {
+  // A failure can leave a sampler running, which would keep this process alive.
+  await stopSampling();
   await h.stop();
 }
