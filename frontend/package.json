@@ -6,7 +6,7 @@
 	"scripts": {
 		"dev": "pnpm --filter \"@inkleaf/*\" build && vite",
 		"build": "pnpm --filter \"@inkleaf/*\" build && tsc && vite build",
-		"test": "pnpm --filter backend build && pnpm build && node --test tests/*.test.mjs",
+		"test": "pnpm --filter backend build && pnpm build && node --import ../scripts/test-watchdog.mjs --test tests/*.test.mjs",
 		"test:desktop": "node tests/desktop/run.mjs",
 		"build:desktop": "tauri build",
 		"preview": "vite preview",

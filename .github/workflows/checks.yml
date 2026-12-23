@@ -1,13 +1,40 @@
 name: Inkleaf checks
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run in progress. Runs on main finish.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  reliability:
+  backend:
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@inkleaf/*" test
+      - run: pnpm --filter backend build
+      - run: pnpm --filter backend test
+
+  browser:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -16,6 +43,45 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter frontend exec playwright install chromium --only-shell
-      - run: pnpm test
-      - name: Verify draft recovery in the macOS Tauri webview
+      - run: pnpm build
+      - name: Test in Chromium, part ${{ matrix.shard }} of 2
+        working-directory: frontend
+        run: node --import ../scripts/test-watchdog.mjs --test --test-shard=${{ matrix.shard }}/2 tests/*.test.mjs
+
+  desktop:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      # Keep the cached build small.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter frontend exec playwright install chromium --only-shell
+      - run: echo "RUST_VERSION=$(rustc --version | tr ' ()' '-')" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            frontend/src-tauri/target/desktop-test
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('frontend/src-tauri/Cargo.lock') }}
+      - name: Verify drafts, export and import in the macOS Tauri webview
         run: pnpm test:desktop
+
+  # The one check that branch protection on main requires from this workflow.
+  reliability:
+    if: always()
+    needs: [backend, browser, desktop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every job to pass
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: test "$FAILED" = false

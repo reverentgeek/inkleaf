@@ -17,7 +17,7 @@ pnpm test:desktop # real Tauri recovery test on macOS
 (cd frontend/src-tauri && cargo check --locked)
 ```
 
-Push and PR checks run both suites without hosted Atlas or provider keys. A separate Linux job runs the integration suite against a disposable Atlas Local service on loopback. Keep hosted credentials out of CI. The desktop runner compiles a separate locked Rust build, launches it several times and uses temporary files. The browser suite uses isolated Express and in-memory SQLite.
+Checks on pull requests and on `main` run both suites without hosted Atlas or provider keys, split into parallel jobs. The `reliability` job combines them and is the check that branch protection requires, so keep its name. `scripts/test-watchdog.mjs` ends a test file that runs over five minutes, so split a file before it gets close. A separate Linux job runs the integration suite against a disposable Atlas Local service on loopback. Keep hosted credentials out of CI. The desktop runner compiles a separate locked Rust build, launches it several times and uses temporary files. The browser suite uses isolated Express and in-memory SQLite.
 
 **Keep integration tests isolated.** `pnpm test:atlas` starts a new Atlas Local container via `backend/scripts/test-atlas.sh`. CI uses this same command. Accept only Docker's assigned loopback port, never a MongoDB URI from the environment or a hosted cluster. Keep the test subprocesses independent of the root `.env`. Preserve the random database names and cleanup of owned resources. On macOS, `pnpm test:release` runs this check first, then the offline and native suites. See [test setup](CONTRIBUTING.md#atlas-integration-tests) and [release checks](docs/release-plan.md).
 
