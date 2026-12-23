@@ -21,7 +21,7 @@ interface RemoteRevision {
 
 const revisions = (db: Db) => db.collection<RemoteRevision>("note_revisions");
 const order = { updatedAt: -1, _id: -1 } as const;
-// With the 5 MB note limit, even a parent and two full snapshots stay
+// With the 8 MiB note limit, even a parent and two full snapshots stay
 // bounded. A long offline queue drains across successive sync cycles.
 const BATCH_SIZE = 2;
 const initialized = new WeakSet<Db>();
