@@ -15,6 +15,18 @@ Object.assign(process.env, {
 const { app } = await import("../../backend/dist/app.js");
 const links = await import("../../backend/dist/services/links.service.js");
 
+/**
+ * Waits until every saved note's links are indexed. Create and link shares the
+ * indexer's parser, so it waits behind a slow note that an earlier test saved.
+ */
+export async function indexed(timeoutMs = 90_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (links.getLinkIndexStatus().pending > 0) {
+    if (Date.now() > deadline) throw new Error("the link index never caught up");
+    await delay(100);
+  }
+}
+
 export const settle = (ms = 1200) => delay(ms);
 
 export async function startHarness() {
