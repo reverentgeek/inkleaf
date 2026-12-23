@@ -1,10 +1,11 @@
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   api,
   clickEditorText,
   editInEditor,
   editorText,
+  indexed,
   linkTo,
   openApp,
   selectNote,
@@ -21,6 +22,8 @@ before(async () => {
   notes = api(harness.base);
 });
 after(() => harness?.close());
+// Slow notes from one test must not hold up the next.
+beforeEach(() => indexed());
 
 const attention = (page) =>
   page.getByTestId("links-panel").getByTestId("attention-item");
