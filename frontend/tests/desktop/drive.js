@@ -60,19 +60,19 @@ const button = (name) =>
   );
 const status = (name) =>
   until(name, () => document.body.innerText.includes(name));
-// Export the library through the listener the native File menu triggers.
+// Export the library by clicking the native File menu item.
 // The runner answers each save dialog: cancel, a folder outside $HOME, an
 // oversized library, a failing page, a cancelled export, a missing folder,
 // then the real export over an existing archive.
 async function exportLibrary() {
   await until("note list", () => query("[data-note-row]"));
   // The menu listener subscribes after mount and can lag behind the note
-  // list, so repeat the event until the dialog opens.
+  // list, so click again until the dialog opens.
   const dialog = await until("export dialog", async () => {
     if (query("[data-library-export]")) return query("[data-library-export]");
-    await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
-      event: "menu-export-library",
-      payload: null,
+    await window.__TAURI_INTERNALS__.invoke("desktop_test_click_menu", {
+      menu: "File",
+      item: "Export Library…",
     });
     await new Promise((resolve) => setTimeout(resolve, 250));
     return query("[data-library-export]");
@@ -122,8 +122,8 @@ async function exportLibrary() {
   await send("library");
 }
 
-// Restore the native export into an emptied library through the listener
-// the native File menu triggers, then edit and save the largest note.
+// Restore the native export into an emptied library by clicking the native
+// File menu item, then edit and save the largest note.
 const marks = [];
 const mark = (label) => {
   marks.push(label + "@" + Math.round(performance.now()));
@@ -133,12 +133,12 @@ async function importLibrary() {
   mark("start");
   await until("import button", () => query('button[aria-label="Import library"]'));
   // The listener subscribes after mount, and an empty library renders no
-  // rows to wait for, so repeat the menu event until the dialog opens.
+  // rows to wait for, so click again until the dialog opens.
   const dialog = await until("import dialog", async () => {
     if (query("[data-library-import]")) return query("[data-library-import]");
-    await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
-      event: "menu-import-library",
-      payload: null,
+    await window.__TAURI_INTERNALS__.invoke("desktop_test_click_menu", {
+      menu: "File",
+      item: "Import Library…",
     });
     await new Promise((resolve) => setTimeout(resolve, 250));
     return query("[data-library-import]");

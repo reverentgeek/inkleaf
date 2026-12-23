@@ -46,6 +46,7 @@ Inkleaf 1.8.0 accepts only JSON saves under 5 MB. A note between that and 8 MiB 
 
 The 8 MiB limit is conservative. It leaves room under the 16 MiB BSON document limit for a note plus its fields in Atlas, and for a parent note with two revision snapshots in one revision-sync transaction. Sync pushes and pulls each note on its own, so notes up to this size sync without change. Embedding requests truncate their input, as before.
 
+**Preview of extreme notes on macOS.** A note with hundreds of thousands of short paragraphs opens in Preview in about 3 seconds. If another app asks for the window's accessibility information at that moment, it can take minutes. VoiceOver and window managers such as Magnet do this. WebKit then walks one flat list of every paragraph many times over (`AXObjectCache::performDeferredCacheUpdate`). Text isn't affected, and Edit stays fast.
 
 ## Create and link
 

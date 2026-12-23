@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/client";
 import { useAppStore } from "../stores/appStore";
-import { pickMarkdownFile, saveMarkdownFile } from "../lib/fileIO";
+import { IncompleteMarkdownExport, pickMarkdownFile, saveMarkdownFile } from "../lib/fileIO";
 import {
   parseMarkdownFile,
   serializeNoteToMarkdown,
@@ -65,7 +65,10 @@ export function useImportExport() {
       useAppStore
         .getState()
         .showToast({
-          message: "Couldn’t export this note. Check the destination.",
+          message:
+            err instanceof IncompleteMarkdownExport
+              ? "Couldn’t finish exporting this note. The file you chose may be incomplete."
+              : "Couldn’t export this note. Check the destination. Any existing file wasn’t changed.",
         });
     }
   }, []);

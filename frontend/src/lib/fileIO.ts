@@ -41,10 +41,36 @@ export async function pickMarkdownFile(): Promise<PickedFile | null> {
   });
 }
 
+const errorText = (error: unknown) => String(error instanceof Error ? error.message : error);
+
+/** A temporary-file sink for this destination, or null to write it directly. */
+async function markdownSink(path: string): Promise<ArchiveSink | null> {
+  const { lstat } = await import("@tauri-apps/plugin-fs");
+  // Rejects for a new file.
+  const existing = await lstat(path).catch(() => null);
+  if (existing?.isSymlink || existing?.readonly) return null;
+  try {
+    return await createNativeFileSink(path, existing?.mode ? existing.mode & 0o777 : undefined);
+  } catch (error) {
+    if (error instanceof LibraryExportError && error.kind === "permission") return null;
+    throw error;
+  }
+}
+
+/** A Markdown export failed after it may have changed the chosen file. */
+export class IncompleteMarkdownExport extends Error {}
+
 /**
  * Save text to a Markdown file the user chooses. Uses Tauri's native save
  * dialog + fs in the desktop app, and a Blob download in the browser.
  * Resolves to `true` if a file was written, `false` if the user cancelled.
+ *
+ * The desktop app writes a temporary file and renames it into place, so a
+ * failed write leaves an existing file intact. It writes the chosen file
+ * directly if that is a symbolic link or read-only, which a rename would
+ * replace, or if the capability or folder refuses a temporary file, such as
+ * on another volume. A direct write that may have changed the file rejects
+ * with IncompleteMarkdownExport.
  */
 export async function saveMarkdownFile(defaultName: string, content: string): Promise<boolean> {
   if (isTauri()) {
@@ -52,7 +78,24 @@ export async function saveMarkdownFile(defaultName: string, content: string): Pr
     const { writeTextFile } = await import("@tauri-apps/plugin-fs");
     const path = await save({ defaultPath: defaultName, filters: [MARKDOWN_FILTER] });
     if (!path) return false;
-    await writeTextFile(path, content);
+    const sink = await markdownSink(path);
+    if (!sink) {
+      try {
+        await writeTextFile(path, content);
+      } catch (error) {
+        // Refused before the file was opened, so nothing changed.
+        if (/^(forbidden path|failed to open)/i.test(errorText(error))) throw error;
+        throw new IncompleteMarkdownExport("incomplete");
+      }
+      return true;
+    }
+    try {
+      await sink.write(new TextEncoder().encode(content));
+      await sink.close();
+    } catch (error) {
+      await sink.abort();
+      throw error;
+    }
     return true;
   }
 
@@ -175,23 +218,26 @@ export function createBrowserDownloadSink(fileName: string): ArchiveSink {
   };
 }
 
-const FORBIDDEN = /forbidden path|not allowed|denied by scope/i;
+// Anchored, because a refusal also quotes the path.
+const FORBIDDEN = /^(forbidden path|\S+ not allowed)/i;
 
 // Tauri fs errors arrive as strings. Report the cause, never the path.
 function nativeWriteError(error: unknown): LibraryExportError {
   if (error instanceof LibraryExportError) return error;
-  const text = String(error instanceof Error ? error.message : error);
+  const text = errorText(error);
+  // The plugin quotes the path before the cause. Folder names aren't causes.
+  const cause = text.split(" with error: ").pop()!;
   if (FORBIDDEN.test(text))
     return new LibraryExportError(
       "permission",
       "Inkleaf can’t write to that location. Your existing files weren’t changed.",
     );
-  if (/os error (1|13|30)\b|permission denied|operation not permitted|read-only/i.test(text))
+  if (/os error (1|13|30)\b|permission denied|operation not permitted|read-only/i.test(cause))
     return new LibraryExportError(
       "permission",
       "Inkleaf doesn’t have permission to write there. Choose another folder. Your existing files weren’t changed.",
     );
-  if (/os error 28\b|no space|disk full|quota/i.test(text))
+  if (/os error 28\b|no space|disk full|quota/i.test(cause))
     return new LibraryExportError(
       "space",
       "There isn’t enough disk space for the archive. Your existing files weren’t changed.",
@@ -224,18 +270,21 @@ export const PARTIAL_SUFFIX = ".inkleaf-partial";
  */
 export async function createNativeFileSink(
   destination: string,
+  mode?: number,
 ): Promise<ArchiveSink> {
   const fs = await import("@tauri-apps/plugin-fs");
   const cut =
     Math.max(destination.lastIndexOf("/"), destination.lastIndexOf("\\")) + 1;
   const random = crypto.getRandomValues(new Uint32Array(2)).join("");
-  const temp = `${destination}.${random}${PARTIAL_SUFFIX}`;
-  if (!destination.slice(cut)) throw nativeWriteError("missing file name");
+  // Long names leave no room for the suffix within the 255-byte limit.
+  const stem = [...destination.slice(cut)].slice(0, 50).join("");
+  const temp = `${destination.slice(0, cut)}${stem}.${random}${PARTIAL_SUFFIX}`;
+  if (!stem) throw nativeWriteError("missing file name");
   let handle: Awaited<ReturnType<typeof fs.open>> | null;
   try {
-    handle = await fs.open(temp, { write: true, createNew: true });
+    handle = await fs.open(temp, { write: true, createNew: true, mode });
   } catch (error) {
-    if (FORBIDDEN.test(String(error)))
+    if (FORBIDDEN.test(errorText(error)))
       throw new LibraryExportError(
         "permission",
         "Inkleaf can save a library archive only in a folder inside your home folder that isn’t hidden. Choose another folder. Your existing files weren’t changed.",

@@ -8,22 +8,12 @@ fn open_external(url: String) -> Result<(), String> {
     open::that(&url).map_err(|e| e.to_string())
 }
 
-// The desktop test replaces the native save dialog. This grants the chosen
-// path exactly as the dialog plugin does after a real selection, so the test
-// exercises the production capability.
+// Test-only commands that click real menu items, answer real file panels and
+// grant paths as the dialog plugin does.
 #[cfg(all(feature = "desktop-test", not(debug_assertions)))]
 compile_error!("the desktop-test feature must never be built in release mode");
-
 #[cfg(feature = "desktop-test")]
-#[tauri::command]
-fn desktop_test_allow_file(app: tauri::AppHandle, path: std::path::PathBuf) -> Result<(), String> {
-    use tauri::Manager;
-    use tauri_plugin_fs::FsExt;
-    app.fs_scope().allow_file(&path).map_err(|e| e.to_string())?;
-    app.state::<tauri::scope::Scopes>()
-        .allow_file(&path)
-        .map_err(|e| e.to_string())
-}
+mod desktop_test;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -35,10 +25,20 @@ pub fn run() {
     #[cfg(feature = "desktop-test")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         open_external,
-        desktop_test_allow_file
+        desktop_test::desktop_test_allow_file,
+        desktop_test::desktop_test_menu,
+        desktop_test::desktop_test_click_menu,
+        desktop_test::desktop_test_panel,
+        desktop_test::desktop_test_pids
     ]);
+    // Test windows stay behind the user's own and never take focus.
+    #[cfg(all(feature = "desktop-test", target_os = "macos"))]
+    let builder = builder.activate_ignoring_other_apps(false);
     builder
         .setup(|app| {
+            #[cfg(all(feature = "desktop-test", target_os = "macos"))]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             let keyboard_shortcuts = MenuItemBuilder::new("Keyboard Shortcuts")
                 .id("keyboard_shortcuts")
                 .accelerator("CmdOrCtrl+/")

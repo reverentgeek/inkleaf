@@ -194,8 +194,8 @@ try {
         },
         load(id) {
           if (id === "\0test-picker")
-            // Library answers come from the runner and are granted to the fs
-            // scope the way the real dialog grants a selection.
+            // Library answers come from the runner. Every path is granted to
+            // the fs scope the way the real dialog grants a selection.
             return `export const open = async (options) => {
   if (!options?.filters?.some((f) => f.extensions.includes("zip"))) return null;
   const { path, grant } = await (await fetch("/__test/archive", { method: "POST" })).json();
@@ -203,8 +203,9 @@ try {
   return path;
 };
 export const save = async (options) => {
-  if (!options?.defaultPath?.endsWith(".zip")) return ${JSON.stringify(output)};
-  const path = await (await fetch("/__test/destination", { method: "POST" })).text();
+  const path = options?.defaultPath?.endsWith(".zip")
+    ? await (await fetch("/__test/destination", { method: "POST" })).text()
+    : ${JSON.stringify(output)};
   if (!path) return null;
   await window.__TAURI_INTERNALS__.invoke("desktop_test_allow_file", { path });
   return path;
@@ -333,17 +334,15 @@ export const save = async (options) => {
     build: { devUrl },
     app: {
       windows: [
-        // Unfocused, but on top. macOS gives a covered window's web process
-        // background priority, which once stalled a large Preview for four
-        // minutes, and WebKit throttles its timers and stops its frames.
+        // Behind every other window and unfocused, so a run never interrupts
+        // whoever is using this Mac. A covered window may draw no frames.
         {
           title: "Inkleaf test",
           width: 1200,
           height: 800,
           focus: false,
           backgroundThrottling: "disabled",
-          alwaysOnTop: true,
-          visibleOnAllWorkspaces: true,
+          alwaysOnBottom: true,
         },
       ],
     },
@@ -436,6 +435,9 @@ export const save = async (options) => {
   console.log("Native import phase took", Date.now() - importStarted, "ms");
   // On an idle Apple silicon Mac, Preview opens these notes in about 3 s and
   // 1.5 s (34 s and 11 s with per-chunk renders) and Edit in about 0.1 s.
+  // If another app, such as a window manager, asks for the page's
+  // accessibility tree while "Short paragraphs" opens, WebKit walks its flat
+  // list of paragraphs again and again, and Preview can take minutes.
   // The numbers are logged above. The bounds allow a busy machine, so they
   // catch hangs and gross regressions rather than small slowdowns.
   assert.equal(openTimes.length, 4, JSON.stringify(openTimes));

@@ -586,3 +586,93 @@ test("a long list of notes import refuses says how many more there are", async (
   await refused.getByText("And 5 more notes.").waitFor();
   assert.equal(await refused.getByRole("listitem").count(), 20);
 });
+
+test("a Markdown export never damages the file it replaces, or says so", async (t) => {
+  reset();
+  await api("/notes", "POST", { title: "Plan", markdown: "new text" });
+  const page = await openApp(t);
+  await page.locator("[data-note-row]").first().click();
+  // Stand in for Tauri with files in memory. Errors use the plugin's wording.
+  await page.evaluate(() => {
+    const disk = (window.__disk = { files: {}, refuseTemp: false, failWrites: false, path: "" });
+    const handles = new Map();
+    const denied = (what, path) => `failed to ${what} at path: ${path} with error: Permission denied (os error 13)`;
+    const full = "with error: No space left on device (os error 28)";
+    const put = (path, bytes, mode) => (disk.files[path] = { ...disk.files[path], text: new TextDecoder().decode(bytes), ...(mode && { mode }) });
+    const commands = {
+      "plugin:dialog|save": () => disk.path,
+      "plugin:fs|lstat": ({ path }) => {
+        const file = disk.files[path];
+        if (!file) throw `failed to get metadata of path: ${path} with error: No such file or directory (os error 2)`;
+        return { mtime: null, atime: null, birthtime: null, isSymlink: false, readonly: false, ...file, mode: 0o100000 | file.mode };
+      },
+      "plugin:fs|open": ({ path, options }) => {
+        if (disk.refuseTemp) throw `forbidden path: ${path}, maybe it is not allowed on the scope`;
+        if (path.split("/").pop().length > 255) throw "File name too long (os error 63)";
+        put(path, new Uint8Array(), options.mode ?? 0o644);
+        handles.set(1, path);
+        return 1;
+      },
+      "plugin:fs|write": ({ data }) => {
+        if (disk.failWrites) throw `failed to write bytes to file ${full}`;
+        put(handles.get(1), data);
+        return [0, 0, 0, 0, 0, 0, 0, data.length];
+      },
+      "plugin:resources|close": () => null,
+      "plugin:fs|stat": ({ path }) => ({ mtime: null, atime: null, birthtime: null, size: disk.files[path].text.length }),
+      "plugin:fs|rename": ({ oldPath, newPath }) => {
+        disk.files[newPath] = disk.files[oldPath];
+        delete disk.files[oldPath];
+      },
+      "plugin:fs|remove": ({ path }) => void delete disk.files[path],
+      "plugin:fs|write_text_file": (bytes, { headers }) => {
+        const path = decodeURIComponent(headers.path);
+        if (disk.files[path]?.readonly) throw denied("open file", path);
+        put(path, disk.failWrites ? new Uint8Array() : bytes);
+        if (disk.failWrites) throw `failed to write bytes to file at path: ${path} ${full}`;
+      },
+    };
+    window.isTauri = true;
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 0,
+      invoke: async (command, args, options) => {
+        if (!commands[command]) throw `unexpected ${command}`;
+        return commands[command](args, options);
+      },
+    };
+  });
+  const toast = page.getByText(/^Couldn’t (finish )?export/);
+  const run = async (files, settings, expected) => {
+    await page.evaluate(
+      ([files, settings]) => Object.assign(window.__disk, { files, refuseTemp: false, failWrites: false, path: "/h/a.md" }, settings),
+      [files, settings],
+    );
+    await page.locator('button[title^="Export note"]').click();
+    if (expected) await page.getByText(expected).waitFor();
+    else await page.waitForFunction(() => Object.values(window.__disk.files).some((f) => f.text.includes("new text")) && !Object.keys(window.__disk.files).some((f) => f.includes("partial")));
+    if (expected) {
+      await page.getByTitle("Dismiss", { exact: true }).click();
+      await toast.waitFor({ state: "detached" });
+    }
+    return page.evaluate(() => window.__disk.files);
+  };
+  const old = { text: "old text", mode: 0o600 };
+  const safe = "Any existing file wasn’t changed.";
+  const incomplete = "The file you chose may be incomplete.";
+  // Replaced through a temporary file, keeping the file's permissions.
+  let files = await run({ "/h/a.md": old }, {});
+  assert.deepEqual([Object.keys(files), files["/h/a.md"].mode], [["/h/a.md"], 0o600]);
+  assert.deepEqual(await run({ "/h/a.md": old }, { failWrites: true }, safe), { "/h/a.md": old });
+  // A link is followed and a read-only file refused, never replaced.
+  files = await run({ "/h/a.md": { ...old, isSymlink: true } }, {});
+  assert.equal(files["/h/a.md"].isSymlink, true);
+  const locked = { ...old, readonly: true };
+  assert.deepEqual(await run({ "/h/a.md": locked }, {}, safe), { "/h/a.md": locked });
+  // Without a temporary file, a failure part-way is reported as one, even if
+  // a folder's name reads like a permission error.
+  const odd = "/v/read-only drafts/a.md";
+  files = await run({ [odd]: old }, { path: odd, refuseTemp: true, failWrites: true }, incomplete);
+  assert.equal(files[odd].text, "");
+  const long = `/h/${"n".repeat(245)}.md`;
+  assert.deepEqual(Object.keys(await run({}, { path: long })), [long]);
+});

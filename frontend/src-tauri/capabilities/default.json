@@ -10,6 +10,7 @@
       "allow": [{ "path": "$HOME/**" }]
     },
     "fs:allow-read-file",
+    "fs:allow-lstat",
     {
       "identifier": "fs:allow-write-text-file",
       "allow": [{ "path": "$HOME/**" }]

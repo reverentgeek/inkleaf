@@ -1,6 +1,6 @@
 # Library export
 
-**Export library** saves every saved note as Markdown in one ZIP archive. Open it from the archive button in the header or **File › Export Library…** in the desktop app. The single-note **Export as Markdown** command is unchanged.
+**Export library** saves every saved note as Markdown in one ZIP archive. Open it from the archive button in the header or **File › Export Library…** in the desktop app. The single-note **Export as Markdown** command also writes a temporary file first in the desktop app. Outside your home folder or in a hidden folder it writes the chosen file directly, because the capability refuses the temporary file there. It also writes symbolic links and read-only files directly, so a link is followed, not replaced.
 
 The archive holds current saved note content only. It isn't a full device backup. Revision history, unsaved drafts, embeddings, credentials, sync metadata, saved searches and preferences are left out.
 
@@ -146,7 +146,7 @@ Peak heap growth is sampled before garbage collection, so it mostly reflects sho
 
 ### Desktop checks
 
-`pnpm test:desktop` builds the app with the `desktop-test` Cargo feature. It adds one command that grants a path to the fs scope exactly as the save dialog does after a selection, so the test runs against the production capability. Release builds don't include it. Over an existing archive, the runner cancels the dialog, then tries a folder outside `$HOME`, a library over the limits, a failing page, a cancellation mid-stream and a missing folder. It checks that the temporary file held bytes during the interrupted exports, is gone afterwards and that the earlier archive is unchanged. Then it exports successfully, checks every entry's `bytes` and `sha256` against the archived body and compares the native archive with a Chromium export of the same library.
+`pnpm test:desktop` builds the app with the `desktop-test` Cargo feature. It adds test-only commands. One grants a path to the fs scope exactly as the save dialog does after a selection, so the test runs against the production capability. The others click menu items, answer file panels and report process IDs. The window opens behind the others. `native.mjs` and `memory.mjs` show real file panels, which macOS puts in front, so they need `--show-dialogs`. Release builds don't include it. Over an existing archive, the runner cancels the dialog, then tries a folder outside `$HOME`, a library over the limits, a failing page, a cancellation mid-stream and a missing folder. It checks that the temporary file held bytes during the interrupted exports, is gone afterwards and that the earlier archive is unchanged. Then it exports successfully, checks every entry's `bytes` and `sha256` against the archived body and compares the native archive with a Chromium export of the same library.
 
 ### Choosing fflate
 
