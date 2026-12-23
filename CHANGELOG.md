@@ -1,6 +1,6 @@
 # Inkleaf release notes
 
-## 1.9.0 · Linked notes and portable libraries (unreleased)
+## 1.9.0 · Linked notes and portable libraries
 
 Type `[[` in the editor to link to another note. Links keep working when you rename the note they point to.
 

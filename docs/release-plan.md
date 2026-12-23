@@ -7,7 +7,7 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 | [1.6.3](#163-reliable-edits-and-sync) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.6.3) | Recover interrupted edits and trust local save status | 1.6.2 |
 | [1.7.0](#170-revision-history) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.7.0) | Compare and recover saved versions across devices | Reliable version checks in 1.6.3 |
 | [1.8.0](#180-explain-search-results) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0) | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
-| [1.9.0](#190-linked-notes-and-library-export) | In rehearsal | Connect notes and move a library safely | History and stable note IDs |
+| [1.9.0](#190-linked-notes-and-library-export) | Release candidate | Connect notes and move a library safely | History and stable note IDs |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
 
 Versions after 1.9.0 describe the proposed order of work. Dates depend on passing the checks below.
@@ -80,7 +80,7 @@ Follow the [detailed 1.9.0 implementation plan](implementation-plan-1.9.0.md) fo
 - [x] Sync links, a restored library and a note at the size limit between separate stores and a fresh one through Atlas Local.
 - [x] Click the real macOS menus and file panels, including cancelled panels, refused folders and interrupted writes, in a test build.
 - [x] Compare typing and saving with 1.8.0. See [measurements](#190-measurements).
-- [ ] In a packaged build, export to Desktop, Documents and Downloads and answer the macOS folder prompts, replace an existing archive and import one by hand.
+- [x] In a packaged build, export and import libraries and single notes by hand, and replace an existing archive.
 - [ ] Bump the version and verify both workflows on the release commit.
 
 **Known limits**

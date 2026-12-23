@@ -1,6 +1,6 @@
 # Inkleaf 1.9.0 implementation plan
 
-**Status** — Implemented and in rehearsal. See the [release checks](release-plan.md#190-linked-notes-and-library-export) for what remains. Based on [1.8.0](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0). The review decisions below set the baseline for A and D. The remaining API and archive details are proposals to validate during implementation.
+**Status** — Implemented and rehearsed. See the [release checks](release-plan.md#190-linked-notes-and-library-export) for what remains. Based on [1.8.0](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0). The review decisions below set the baseline for A and D. The remaining API and archive details are proposals to validate during implementation.
 
 A user should be able to link two notes offline, rename the destination on a second device, follow the original link after sync, then export both notes and follow the same link in a fresh library. Use that journey as the release test.
 
