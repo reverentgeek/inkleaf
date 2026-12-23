@@ -130,7 +130,7 @@ async function exportFromChromium(url) {
 // Each phase must finish within `timeoutMs`, and phases that report steps
 // with marks also within `stallMs` of the last step.
 let progress = () => {};
-async function launch(name, timeoutMs = 45000, stallMs = timeoutMs) {
+async function launch(name, { timeoutMs = 45000, stallMs = timeoutMs, settleMs = 0 } = {}) {
   phase = name;
   result = Promise.withResolvers();
   const child = spawn("src-tauri/target/desktop-test/debug/inkleaf", [], {
@@ -157,6 +157,7 @@ async function launch(name, timeoutMs = 45000, stallMs = timeoutMs) {
     const message = await Promise.race([result.promise, exited]);
     assert.equal(message, phase, "Unexpected desktop result: " + message);
     console.log("Tauri passed:", phase);
+    if (settleMs) await new Promise((r) => setTimeout(r, settleMs));
   } finally {
     clearTimeout(timeout);
     clearTimeout(stall);
@@ -371,7 +372,9 @@ export const save = async (options) => {
   );
   await startApi();
   assert.equal((await getNoteById(note._id)).markdown, "Initial body");
-  await launch("recovery");
+  // WebKit writes localStorage to disk about 500 ms after a change. Killing
+  // the app sooner brings the saved draft back in the next launch.
+  await launch("recovery", { settleMs: 3000 });
   const saved = await getNoteById(note._id);
   assert.equal(saved.title, "Desktop draft");
   assert.equal(saved.markdown, "Edited offline");
@@ -430,7 +433,7 @@ export const save = async (options) => {
   const importStarted = Date.now();
   // Opening multi-megabyte notes in Preview is CPU-bound and slows sharply
   // when other work shares the machine, so allow each step four minutes.
-  await launch("imported", 900000, 240000);
+  await launch("imported", { timeoutMs: 900000, stallMs: 240000 });
   assert.equal(archives.length, 0);
   console.log("Native import phase took", Date.now() - importStarted, "ms");
   // On an idle Apple silicon Mac, Preview opens these notes in about 3 s and
