@@ -370,3 +370,42 @@ test("Escape cancels a repair that is still being checked", async (t) => {
   await settle(8000);
   assert.equal(await editorText(page), "Please " + body);
 });
+
+test("a click finds links that the text around it can't show", async (t) => {
+  const target = await notes("/notes", "POST", { title: "Yew", markdown: "x" });
+  const plain = "Plain words here.\n".repeat(700);
+  // Code spans before the link, cut at different places.
+  for (const shift of [0, 3, 6, 9, 12, 15, 18])
+    await notes("/notes", "POST", {
+      title: `Spans ${shift}`,
+      markdown: `${" run \`some code\` now".repeat(150)}${"z".repeat(shift)} \`a\` QQ [[Yew]] end \`b\` tail.\n\n${plain}`,
+    });
+  // A label on two lines, after a long code block.
+  await notes("/notes", "POST", {
+    title: "Wrapped",
+    markdown: `\`\`\`\n${"code line here\n".repeat(200)}\`\`\`\n\nSee ${linkTo("the yew\ntree page", target._id)} now.\n\nA (plain [word] here) too.\n\n${plain}`,
+  });
+  const { page, mod } = await openApp(t, harness);
+  const dialog = page.getByRole("dialog", { name: "Link “Yew”" });
+  for (const shift of [0, 3, 6, 9, 12, 15, 18]) {
+    await selectNote(page, `Spans ${shift}`);
+    await showText(page, "QQ [[Yew]]");
+    await settle(300);
+    await clickEditorText(page, "[[Yew]]", mod);
+    await dialog.waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+  }
+  await selectNote(page, "Wrapped");
+  await showText(page, "plain [word]");
+  await settle(300);
+  // Brackets that aren't a link still get a second cursor.
+  await clickEditorText(page, "[word]", mod);
+  await page.waitForFunction(
+    () => document.querySelector(".cm-content").cmTile.root.view.state.selection.ranges.length === 2,
+  );
+  await clickEditorText(page, "tree page", mod);
+  await page.waitForFunction(
+    () => document.querySelector('[placeholder="Note title"]').value === "Yew",
+  );
+});

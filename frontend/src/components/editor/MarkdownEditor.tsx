@@ -15,7 +15,7 @@ import {
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView } from "@codemirror/view";
-import { EditorState, type Text } from "@codemirror/state";
+import { EditorSelection, EditorState, type Text } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import {
   autocompletion,
@@ -146,7 +146,10 @@ export type EditorLinkAction = (token: LinkToken) => void;
 // unbound or malformed one, and opens other URLs externally. Brackets win:
 // a URL inside `[[…]]` or any internal link range never opens externally.
 type ClickTarget =
-  | { kind: "token"; token: FoundToken; exact: boolean; pos: number; url: string | null }
+  | { kind: "token"; token: FoundToken }
+  // A long note: only a full scan can tell. `guess` is what the text around
+  // the pointer suggests.
+  | { kind: "scan"; find: (tokens: FoundToken[]) => FoundToken | null; guess: FoundToken | null; url: string | null; pos: number }
   | { kind: "url"; url: string }
   | null;
 
@@ -175,10 +178,28 @@ function clickTarget(view: EditorView, event: MouseEvent): ClickTarget {
   const under = (list: FoundToken[]) =>
     covering(list, pos) ??
     // A URL that reaches into a link token belongs to that token.
-    (url && list.find((t) => t.start < url.to && t.end > url.from));
-  const token = under(tokens) ?? (exact ? null : under(tokensOnLine(view.state.doc, pos)));
-  if (token)
-    return { kind: "token", token, exact, pos: Math.max(pos, token.start), url: url?.text ?? null };
+    (url && list.find((t) => t.start < url.to && t.end > url.from)) ??
+    null;
+  const token = under(tokens);
+  if (!exact) {
+    const { doc } = view.state;
+    const before = doc.sliceString(Math.max(0, pos - NEARBY_UNITS), pos + 1);
+    const after = doc.sliceString(pos, pos + NEARBY_UNITS);
+    // Any brackets around the pointer may be a link. A plain URL opens at
+    // once unless link syntax is near.
+    const possible = url
+      ? mayContainNoteLinkSyntax(before + after)
+      : /[[<]/.test(before) && /[\])>]/.test(after);
+    if (possible)
+      return {
+        kind: "scan",
+        find: under,
+        guess: token ?? under(tokensOnLine(doc, pos)),
+        url: url?.text ?? null,
+        pos: hit.pos,
+      };
+  }
+  if (token) return { kind: "token", token };
   return url && { kind: "url", url: url.text };
 }
 
@@ -214,21 +235,28 @@ function linkClickHandler(
       }
       const { doc } = view.state;
       const act = (token: FoundToken) => onLink.current?.(asLinkToken(doc, noteId, token));
-      if (target.exact) act(target.token);
-      else
-        void Promise.race([
-          scanDoc(doc).then((tokens) => covering(tokens, target.pos)),
-          new Promise<never>((_, reject) => setTimeout(reject, CLICK_SCAN_MS)),
-        ])
-          // Too slow to be sure. Following a link changes nothing, and an
-          // edit waits until the scan confirms it.
-          .catch((): FoundToken => ({ ...target.token, unverified: true }))
-          .then((token) => {
-            // Typing, or leaving the note, withdraws the click.
-            if (view.state.doc !== doc || !view.dom.isConnected) return;
-            if (token) act(token);
-            else if (target.url) openUrl(target.url);
-          });
+      if (target.kind === "token") {
+        act(target.token);
+        return true;
+      }
+      void Promise.race([
+        scanDoc(doc).then(target.find),
+        new Promise<never>((_, reject) => setTimeout(reject, CLICK_SCAN_MS)),
+      ])
+        // Too slow to be sure. Following a link changes nothing, and an edit
+        // waits until the scan confirms it.
+        .catch(() => target.guess && { ...target.guess, unverified: true })
+        .then((token) => {
+          // Typing, or leaving the note, withdraws the click.
+          if (view.state.doc !== doc || !view.dom.isConnected) return;
+          if (token) act(token);
+          else if (target.url) openUrl(target.url);
+          // Not a link: add a cursor, as this click does elsewhere.
+          else
+            view.dispatch({
+              selection: view.state.selection.addRange(EditorSelection.cursor(target.pos)),
+            });
+        });
       return true;
     },
   });

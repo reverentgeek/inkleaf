@@ -137,9 +137,28 @@ export function linkSafeHighlights(
   return [...highlights.filter((h) => h.path !== "markdown"), ...rebuilt];
 }
 
-// A note link, or its end if the label holds brackets.
-const NOTE_LINK = /(?:\[(?:\\.|[^[\]\\\n])*)?\]\(<?inkleaf:[^)\n]*\)/g;
-const LINK_REACH = 400;
+// The end of a note link: everything after its label.
+const NOTE_LINK_END = /\]\(\s{0,9}<?inkleaf:[^)\n]{0,400}\)/gi;
+
+// `from`, or the end of the link it falls inside, if that is before `hit`.
+function startOutsideLink(markdown: string, from: number, hit: number): number {
+  NOTE_LINK_END.lastIndex = Math.max(0, from - 420);
+  for (let m; (m = NOTE_LINK_END.exec(markdown)) && m.index < hit; ) {
+    const end = NOTE_LINK_END.lastIndex;
+    if (end <= from) continue;
+    if (end > hit) return from;
+    if (m.index <= from) return end;
+    // Inside the label, unless the bracket that opens it comes after `from`.
+    let open = 1;
+    for (let i = m.index - 1; i >= from && open > 0; i--) {
+      const c = markdown[i];
+      if ((c !== "[" && c !== "]") || markdown[i - 1] === "\\") continue;
+      open += c === "]" ? 1 : -1;
+    }
+    return open > 0 && !markdown.slice(from, m.index).includes("\n\n") ? end : from;
+  }
+  return from;
+}
 
 function projectedHighlight(markdown: string, query: string): SearchHighlight[] {
   let source = markdown;
@@ -162,17 +181,10 @@ function projectedHighlight(markdown: string, query: string): SearchHighlight[] 
     const lineEnd = markdown.lastIndexOf("\n", to);
     if (to < markdown.length && lineEnd > hit) to = lineEnd;
     // Never start or end inside a link: the rest of it wouldn't be projected.
-    const near = Math.max(0, from - LINK_REACH);
-    for (const m of markdown.slice(near, from + LINK_REACH).matchAll(NOTE_LINK)) {
-      const start = near + m.index;
-      const end = start + m[0].length;
-      if (start < from && end > from && end <= hit) from = end;
-    }
-    const last = Math.max(0, to - LINK_REACH);
-    for (const m of markdown.slice(last, to + LINK_REACH).matchAll(NOTE_LINK)) {
-      const start = last + m.index;
-      if (start > hit && start < to && start + m[0].length > to) to = start;
-    }
+    if (from > 0) from = startOutsideLink(markdown, from, hit);
+    NOTE_LINK_END.lastIndex = hit;
+    for (let m; (m = NOTE_LINK_END.exec(markdown)) && m.index < to; )
+      if (m.index > hit && NOTE_LINK_END.lastIndex > to) to = m.index;
     source = markdown.slice(from, to);
   }
   const projected = projectNoteLinks(source);
