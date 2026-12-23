@@ -1,5 +1,20 @@
 # Inkleaf release notes
 
+## 1.9.1 · Accurate semantic search and clearer startup errors
+
+- **No matches on outdated text.** Editing a note on a device without an embedding key used to leave its old embedding in Atlas, so semantic search and related notes could match text you had already changed. Inkleaf now removes the old embedding when it syncs the change.
+- **A clear message when the port is taken.** The backend now tells you the port is already in use and exits. Before, it reported that it was running, served nothing and kept syncing in the background.
+
+A note edited on a device without a key stays out of semantic search until you change its text or restore it from Trash on a device with one. Keyword search still finds it. If your embedding provider is unavailable, an edited note leaves semantic search until Inkleaf can embed it again.
+
+### Upgrading from 1.9.0
+
+Stop the app and backend, back up the SQLite database with its `-wal` and `-shm` files, update the source and run `pnpm install --frozen-lockfile`. The database format and Atlas indexes haven't changed.
+
+The upgrade doesn't repair embeddings that were already outdated. If you have edited notes on a device without a key, stop the backend and run `pnpm reembed` once on a device that has one. It embeds every note again, so your provider may charge for it.
+
+Update every device that syncs, because 1.9.0 can still leave outdated embeddings behind. You can go back to 1.9.0 without changing the database.
+
 ## 1.9.0 · Linked notes and portable libraries
 
 Type `[[` in the editor to link to another note. Links keep working when you rename the note they point to.

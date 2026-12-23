@@ -8,9 +8,10 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 | [1.7.0](#170-revision-history) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.7.0) | Compare and recover saved versions across devices | Reliable version checks in 1.6.3 |
 | [1.8.0](#180-explain-search-results) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0) | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
 | [1.9.0](#190-linked-notes-and-library-export) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.9.0) | Connect notes and move a library safely | History and stable note IDs |
+| [1.9.1](#191-outdated-embeddings-and-startup-errors) | Release candidate | Search current text and see why the backend didn't start | 1.9.0 |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
 
-Versions after 1.9.0 describe the proposed order of work. Dates depend on passing the checks below.
+Versions after 1.9.1 describe the proposed order of work. Dates depend on passing the checks below.
 
 ## 1.6.3 Reliable edits and sync
 
@@ -105,6 +106,23 @@ A single edit reached **Saved locally** in about 420 ms at 10 KB and 100 KB in b
 
 - **Links:** indexing 2,000 notes took 0.85 s and 6,000 notes about 9 s, including the upgrade. Reindexing one note took 0.5 ms and reading 200 of 500 backlink sources 1 ms (`backend/scripts/benchmark-links.ts`).
 - **Archives:** with about 248 MB of notes, the desktop app and Express together peaked at 4.3 GB of memory during export. During import the webview used up to 2.0 GB and Express 1.3 GB. These figures leave out the parser processes Express starts, which the script didn't count until later. The commit took about 12 s and blocked other requests for up to 6.6 s (`frontend/tests/desktop/memory.mjs`, which opens file panels). Use a Mac with more than 8 GB of memory for libraries near the limit.
+
+## 1.9.1 Outdated embeddings and startup errors
+
+1. Remove a note's embedding in the same guarded write that pushes a changed title, body or tags. Keep it when that text is unchanged, so a device without a provider key can't erase valid embeddings.
+2. Report a port that's already in use and exit. Start link indexing and sync only once the backend is listening.
+
+**Release checks**
+
+- [x] Reproduce both bugs with tests that fail on 1.9.0.
+- [ ] Bump the version and verify both workflows on the release commit.
+
+**Known limits**
+
+- Devices with a provider key don't embed notes that arrive from Atlas without an embedding. A note edited on a device without a key stays out of semantic search until its text changes or it is restored from Trash on a device with one, or `pnpm reembed` runs.
+- Existing outdated embeddings aren't repaired automatically. `pnpm reembed` replaces them.
+
+**Upgrade and rollback.** Follow the [1.9.1 upgrade instructions](../CHANGELOG.md#upgrading-from-190). The SQLite schema and Atlas indexes are unchanged, so 1.9.0 can open the same store.
 
 ## 2.0.0 Standalone desktop installation
 
