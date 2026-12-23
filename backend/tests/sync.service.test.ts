@@ -15,7 +15,7 @@ const {
   pushDirtyNotes,
   pushPendingEmbeddings,
 } = await import("../src/services/sync.service.js");
-const { restoreNote, updateNote } = await import("../src/services/notes.service.js");
+const { deleteNote, restoreNote, updateNote } = await import("../src/services/notes.service.js");
 const { ensureRevisionIndex, pendingRevisions, pushPendingRevisions } =
   await import("../src/services/revision-sync.service.js");
 const sqlite = getSqlite();
@@ -547,4 +547,78 @@ test("a restored note never keeps the embedding of its earlier text", async () =
     assert.equal((getSqlite().prepare("SELECT embedding_pending p FROM notes WHERE id = ?").get(id) as { p: number }).p, 0);
     getSqlite().prepare("DELETE FROM notes WHERE id = ?").run(id);
   }
+});
+
+// No provider key is set here, so nothing replaces a vector that a push drops.
+test("without a provider key, pushing changed text removes the outdated embedding", async () => {
+  for (const change of [{ title: "New" }, { markdown: "New" }, { tags: ["new"] }]) {
+    const id = new ObjectId().toHexString();
+    const remote: any = collection();
+    note(id);
+    await pushDirtyNotes(remote);
+    remote.docs.get(id).embedding = [99];
+    await updateNote(id, change);
+    await pushDirtyNotes(remote);
+    assert.equal("embedding" in remote.docs.get(id), false, JSON.stringify(change));
+    await pushPendingEmbeddings(remote);
+    assert.equal("embedding" in remote.docs.get(id), false);
+  }
+});
+
+test("without a provider key, pushing unchanged text keeps its embedding", async () => {
+  const id = new ObjectId().toHexString();
+  const remote: any = collection();
+  note(id);
+  await pushDirtyNotes(remote);
+  remote.docs.get(id).embedding = [99];
+  const pushed = async (step: string) => {
+    await pushDirtyNotes(remote);
+    await pushPendingEmbeddings(remote);
+    assert.deepEqual(remote.docs.get(id).embedding, [99], step);
+  };
+
+  await deleteNote(id);
+  await pushed("trash");
+  assert.ok(remote.docs.get(id).deletedAt);
+  await restoreNote(id);
+  await pushed("restore");
+  assert.equal(remote.docs.get(id).deletedAt, null);
+
+  // A new remote identity queues every note for a full push and embedding.
+  sqlite.exec("UPDATE notes SET dirty = 1, embedding_pending = 1, synced_version = NULL");
+  await pushed("full push");
+});
+
+test("text changed just before Trash leaves no outdated embedding to restore elsewhere", async () => {
+  const id = new ObjectId().toHexString();
+  const remote: any = collection();
+  note(id);
+  await pushDirtyNotes(remote);
+  remote.docs.get(id).embedding = [99];
+  await updateNote(id, { markdown: "Changed" });
+  await deleteNote(id);
+  await pushDirtyNotes(remote);
+  assert.equal("embedding" in remote.docs.get(id), false);
+
+  // Another device without a key pulls it from Trash and restores it.
+  sqlite.exec("DELETE FROM notes");
+  await pullRemoteChanges(remote);
+  await restoreNote(id);
+  await pushDirtyNotes(remote);
+  await pushPendingEmbeddings(remote);
+  assert.equal(remote.docs.get(id).markdown, "Changed");
+  assert.equal("embedding" in remote.docs.get(id), false);
+});
+
+test("an offline edit that replaces a version never pulled removes that version's embedding", async () => {
+  const id = new ObjectId().toHexString();
+  const remote: any = collection();
+  note(id, { updated_at: 30 });
+  remote.docs.set(id, {
+    _id: new ObjectId(id), title: "Title", markdown: "Theirs", tags: ["tag"], notebookId: "default",
+    createdAt: new Date(10), updatedAt: new Date(20), deletedAt: null, embedding: [99],
+  });
+  await pushDirtyNotes(remote);
+  assert.equal(remote.docs.get(id).markdown, "Body");
+  assert.equal("embedding" in remote.docs.get(id), false);
 });

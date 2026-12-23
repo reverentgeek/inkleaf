@@ -177,6 +177,15 @@ function contentChanged(a: NoteRow, b: NoteRow) {
   );
 }
 
+/** Whether a remote note's vector describes other text than the row's. */
+function embeddedTextChanged(remote: Partial<Note>, row: NoteRow): boolean {
+  return (
+    remote.title !== row.title ||
+    remote.markdown !== row.markdown ||
+    JSON.stringify(remote.tags) !== JSON.stringify(parseTags(row.tags))
+  );
+}
+
 export async function pushDirtyNotes(
   collection: Collection<Note>,
   db?: Db,
@@ -208,18 +217,23 @@ export async function pushDirtyNotes(
       const version = remote
         ? { _id, updatedAt: remote.updatedAt }
         : { _id, updatedAt: { $exists: false } };
-      // A different device may have pushed an edit we never pulled. Save
-      // that version too, before replacing it with our newer offline work.
-      if (
-        remote &&
-        !row.purge_pending &&
-        remote.updatedAt.getTime() !== row.synced_version
-      ) {
+      const unseen =
+        !!remote && remote.updatedAt.getTime() !== row.synced_version;
+      // Only a queued embedding or an unseen version can mean that the text
+      // differs, so other pushes, such as moving to Trash, skip this read.
+      let dropEmbedding = false;
+      if (remote && !row.purge_pending && (unseen || row.embedding_pending)) {
         const prior = await collection.findOne(version, {
           projection: { embedding: 0 },
         });
         if (!prior) continue;
+        // This device may have no provider key, and Trash is never embedded,
+        // so don't count on a new vector to replace the outdated one.
+        dropEmbedding = embeddedTextChanged(prior, row);
+        // A different device may have pushed an edit we never pulled. Save
+        // that version too, before replacing it with our newer offline work.
         if (
+          unseen &&
           typeof prior.title === "string" &&
           typeof prior.markdown === "string" &&
           Array.isArray(prior.tags)
@@ -272,7 +286,8 @@ export async function pushDirtyNotes(
           );
         }
         // Trash can be the first push. Keep recoverable fields and preserve
-        // Atlas-only fields such as embeddings and prior history tokens.
+        // Atlas-only fields such as prior history tokens and an embedding
+        // that still matches the text.
         const result = await collection.updateOne(
           version,
           {
@@ -293,6 +308,7 @@ export async function pushDirtyNotes(
                 : {}),
               ...(historyVersion ? { historyVersion } : {}),
             },
+            ...(dropEmbedding ? { $unset: { embedding: "" } } : {}),
           },
           { upsert: !remote, session },
         );
@@ -389,7 +405,8 @@ export async function pushPendingEmbeddings(
         if (result.matchedCount === 0) continue;
       }
       // Clear the flag even when embedding is null (no provider key) so we
-      // don't retry forever; on thrown errors it stays set and retries.
+      // don't retry forever; on thrown errors it stays set and retries. The
+      // push already removed any vector of earlier text.
       sqlite
         .prepare(
           "UPDATE notes SET embedding_pending = 0 WHERE id = ? AND updated_at = ? AND dirty = 0 AND deleted = 0",

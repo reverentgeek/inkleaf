@@ -60,7 +60,7 @@ The source's later saves wait for the request in its save queue. Text typed mean
 
 [The sync loop](../backend/src/services/sync.service.ts) pushes dirty rows using version-checked updates. A newer remote version wins. Pull compares IDs and timestamps before fetching changed bodies. A local edit arriving during that read protects its row from replacement. Clean records missing remotely are permanently removed locally, including those in Trash.
 
-The queue checks that Atlas and SQLite still have the same active version before calling the embedding provider. Mismatched records remain pending without incurring repeated provider calls. Both the remote vector write and local pending-flag reset check the note version. No provider key is needed for editing, offline search or Atlas text search. See [hybrid search](hybrid-search.md) for query handling.
+The queue checks that Atlas and SQLite still have the same active version before calling the embedding provider. Mismatched records remain pending without incurring repeated provider calls. Both the remote vector write and local pending-flag reset check the note version. A push that changes the title, body or tags also removes the note's old vector, so semantic search never matches outdated text. If the device has no provider key, the note stays out of semantic search until a device with a key saves a change to its text or restores it from Trash, or `pnpm reembed` runs. No provider key is needed for editing, offline search or Atlas text search. See [hybrid search](hybrid-search.md) for query handling.
 
 ## Revision history
 
