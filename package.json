@@ -12,6 +12,7 @@
 		"test:release": "pnpm test:atlas && pnpm test && pnpm test:desktop",
 		"build:app": "pnpm dlx @tauri-apps/cli build --bundles app",
 		"build:dmg": "pnpm dlx @tauri-apps/cli build --bundles dmg",
+		"build:standalone": "pnpm --filter frontend exec tauri build --config src-tauri/tauri.standalone.conf.json --bundles app",
 		"seed": "pnpm --filter backend seed",
 		"create-indexes": "pnpm --filter backend create-indexes",
 		"reembed": "pnpm --filter backend reembed",

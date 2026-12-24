@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "pnpm --filter \"@inkleaf/*\" build && tsx watch src/index.ts",
     "build": "pnpm --filter \"@inkleaf/*\" build && tsc && tsc --noEmit -p tsconfig.scripts.json",
+    "build:sidecar": "pnpm --filter \"@inkleaf/*\" build && tsx scripts/build-sidecar.ts",
     "test": "pnpm --filter \"@inkleaf/*\" build && tsx --import ../scripts/test-watchdog.mjs --test tests/*.test.ts",
     "test:atlas": "pnpm --filter \"@inkleaf/*\" build && bash scripts/test-atlas.sh",
     "seed": "pnpm --filter \"@inkleaf/*\" build && tsx scripts/seed.ts",
@@ -30,6 +31,7 @@
     "@types/express": "^5.0.6",
     "@types/express-serve-static-core": "^5.1.5",
     "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2"
   }

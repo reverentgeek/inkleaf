@@ -168,6 +168,18 @@ handles:
 The `target/` directory inside `src-tauri` is just the Cargo build cache. It's
 gitignored, and `pnpm clean` deletes it when it gets large.
 
+`pnpm build:standalone` builds an app that carries its own backend, so it needs
+neither Node nor a separate server. It works on Apple silicon Macs with macOS
+13.5 or later. `backend/scripts/build-sidecar.ts` downloads a pinned Node,
+checks its SHA-256 and bundles the backend. `src/sidecar.rs` starts the backend,
+passes its port to the page, restarts it if it stops and ends it on quit.
+
+This app keeps its notes in `~/Library/Application Support/com.inkleaf.app/`,
+**not** in `backend/data/`, and doesn't move an existing library yet. To bring
+notes over, export the library from the current app and import it into the
+standalone one. For Atlas sync and embeddings, put a `.env` file in that folder.
+`PORT` and `SQLITE_PATH` in it are ignored.
+
 ## How it all connects
 
 ```text

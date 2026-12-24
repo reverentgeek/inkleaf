@@ -1,0 +1,15 @@
+{
+  "build": {
+    "beforeBuildCommand": "pnpm --filter backend build:sidecar && pnpm build"
+  },
+  "bundle": {
+    "externalBin": ["sidecar/node"],
+    "resources": { "sidecar/backend": "backend" },
+    "macOS": {
+      "minimumSystemVersion": "13.5",
+      "signingIdentity": "-",
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.plist"
+    }
+  }
+}

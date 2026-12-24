@@ -3,7 +3,10 @@ import { resolve } from "path";
 
 // Keep application credentials out of the Atlas Local tests and their CLI subprocesses.
 if (process.env.NODE_ENV !== "test") {
-  dotenv.config({ path: resolve(import.meta.dirname, "../../.env") });
+  // The standalone desktop app keeps its settings outside the app bundle.
+  dotenv.config({
+    path: process.env.INKLEAF_ENV_FILE || resolve(import.meta.dirname, "../../.env"),
+  });
 }
 
 // Embedding provider selection. "openai" or "voyage" (MongoDB's Voyage AI, default).

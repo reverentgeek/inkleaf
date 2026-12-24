@@ -1396,6 +1396,7 @@ dependencies = [
 name = "inkleaf"
 version = "1.9.1"
 dependencies = [
+ "dirs",
  "open",
  "serde",
  "serde_json",
