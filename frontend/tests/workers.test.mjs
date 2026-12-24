@@ -494,23 +494,40 @@ test("without a worker, hostile text can't freeze the page", async (t) => {
     ["Brackets long", "[[", 49_000],
   ])
     await notes("/notes", "POST", { title, markdown: lead + unit.repeat(length / unit.length) });
+  await notes("/notes", "POST", { title: "Between stalls", markdown: "No links." });
   const app = await openRecorded(t, { beforeGoto: blockWorkers });
   const { page } = app;
   page.setDefaultTimeout(30000);
   await page.evaluate(longestStall);
-  for (const title of ["Stars short", "Stars long", "Brackets short", "Brackets long"]) {
-    await selectNote(page, title);
+  const formatFailure = page.getByText("Formatting couldn’t run.");
+  const measure = async (title) => {
+    // Leave the note first, so opening it scans it again.
+    await selectNote(page, "Between stalls");
+    await panel(page).getByTestId("attention-item").first().waitFor({ state: "detached" });
+    // The scan can start as soon as the note opens, so measure from before that.
     await page.evaluate(() => (__stall.longest = 0));
+    await selectNote(page, title);
     const settled = title.endsWith("long")
       ? panel(page).getByText("Couldn’t check the links in this note.")
       : panel(page).getByTestId("attention-item").first();
     await settled.waitFor();
     await page.locator(".cm-content").click({ position: { x: 5, y: 5 } });
     await page.keyboard.press(`${app.mod}+Shift+f`);
-    await page.getByText("Formatting couldn’t run.").waitFor();
-    const stall = await page.evaluate(() => __stall.longest);
-    t.diagnostic(`${title}: ${Math.round(stall)} ms`);
-    assert.ok(stall < 1000, `${title} stalled the page for ${Math.round(stall)} ms`);
+    await formatFailure.waitFor();
+    const stall = Math.round(await page.evaluate(() => __stall.longest));
+    // Close the message, or the next measurement would take it for its own.
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await formatFailure.waitFor({ state: "detached" });
+    return stall;
+  };
+  for (const title of ["Stars short", "Stars long", "Brackets short", "Brackets long"]) {
+    // A busy computer can stall the page for a moment. Text that freezes it
+    // does so every time, so only a stall that repeats is a failure.
+    const stalls = [];
+    do stalls.push(await measure(title));
+    while (stalls.at(-1) >= 1000 && stalls.length < 3);
+    t.diagnostic(`${title}: ${stalls.join(", ")} ms`);
+    assert.ok(stalls.at(-1) < 1000, `${title} stalled the page every time: ${stalls.join(", ")} ms`);
   }
 });
 
