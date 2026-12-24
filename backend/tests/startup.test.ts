@@ -40,3 +40,32 @@ test("the backend reports a port already in use and exits", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("PORT=0 picks a free port and the backend reports it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "inkleaf-startup-"));
+  const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
+    cwd: join(import.meta.dirname, ".."),
+    env: { ...process.env, NODE_ENV: "test", PORT: "0", MONGODB_URI: "", SQLITE_PATH: join(dir, "notes.db") },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  try {
+    let output = "";
+    for await (const chunk of child.stdout) {
+      output += chunk;
+      if (/Backend running on .*\n/.test(output)) break;
+    }
+    const port = Number(/Backend running on http:\/\/localhost:(\d+)\n/.exec(output)?.[1]);
+    assert.ok(port > 0, output);
+    const health = await fetch(`http://127.0.0.1:${port}/api/health`);
+    assert.deepEqual(await health.json(), { status: "ok" });
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null && !child.signalCode) {
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -14,8 +14,12 @@ import {
   type LibraryImportStatus,
 } from "@inkleaf/library-archive";
 
+// The desktop app sets the origin at launch when the backend's port was chosen
+// then (see src-tauri/src/lib.rs). Otherwise it is fixed at build time.
 const API_BASE =
-  (import.meta.env.VITE_API_URL || "http://localhost:3001") + "/api";
+  (window.__INKLEAF_API_ORIGIN__ ||
+    import.meta.env.VITE_API_URL ||
+    "http://localhost:3001") + "/api";
 
 async function response(
   path: string,

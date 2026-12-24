@@ -7,7 +7,7 @@
 		"dev": "pnpm --filter \"@inkleaf/*\" build && vite",
 		"build": "pnpm --filter \"@inkleaf/*\" build && tsc && vite build",
 		"test": "pnpm --filter backend build && pnpm build && node --import ../scripts/test-watchdog.mjs --test tests/*.test.mjs",
-		"test:desktop": "node tests/desktop/run.mjs",
+		"test:desktop": "node tests/desktop/run.mjs && node tests/desktop/port.mjs && cd src-tauri && cargo test --quiet --locked --lib --features desktop-test --target-dir target/desktop-test",
 		"build:desktop": "tauri build",
 		"preview": "vite preview",
 		"tauri": "tauri dev"

@@ -1,3 +1,4 @@
+import type { AddressInfo } from "node:net";
 import { app } from "./app.js";
 import { config } from "./config.js";
 import { getSqlite } from "./db/sqlite.js";
@@ -13,7 +14,7 @@ function start() {
   // to Atlas, so the app works offline from a cold start.
   // Bind to loopback only — the API is unauthenticated and is meant to be
   // reached solely by the local webview, never by other machines on the LAN.
-  app.listen(config.port, "127.0.0.1", (error?: NodeJS.ErrnoException) => {
+  const server = app.listen(config.port, "127.0.0.1", (error?: NodeJS.ErrnoException) => {
     // Express 5 also calls this when listening fails. Exit, because a backend
     // that can't serve requests must not index or sync a store that another
     // one may be using.
@@ -25,7 +26,9 @@ function start() {
       );
       process.exit(1);
     }
-    console.log(`Backend running on http://localhost:${config.port}`);
+    // PORT=0 lets the system choose a free port, so report the actual one.
+    const { port } = server.address() as AddressInfo;
+    console.log(`Backend running on http://localhost:${port}`);
 
     // The link index is derived from local notes only, so it runs whether or
     // not Atlas is reachable.

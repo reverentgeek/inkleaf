@@ -7,7 +7,7 @@ description: Inkleaf lookup reference — the .env environment variables (MongoD
 
 ## Environment variables
 
-The backend reads `.env` at the repository root. Vite reads the frontend environment separately. Set `VITE_API_URL` in the shell or in `frontend/.env` before starting or building the frontend. If you change `PORT`, update the frontend URL and Tauri CSP `connect-src` to match. Keep provider and database credentials out of Vite variables.
+The backend reads `.env` at the repository root. Vite reads the frontend environment separately. Set `VITE_API_URL` in the shell or in `frontend/.env` before starting or building the frontend. If you change `PORT`, set `VITE_API_URL` to match for browser development. For the desktop app, start it with `INKLEAF_BACKEND_PORT` set to that port, which also updates the Tauri CSP. Keep provider and database credentials out of Vite variables.
 
 | Variable | Required | Description |
 |----------|----------|-------------|
@@ -17,7 +17,8 @@ The backend reads `.env` at the repository root. Vite reads the frontend environ
 | `OPENAI_API_KEY` | For Vector Search (openai provider) | OpenAI API key with access to the configured embedding model |
 | `EMBEDDING_MODEL` | No | Override the model. Defaults: `voyage-4-lite` (voyage), `text-embedding-3-small` (openai) |
 | `EMBEDDING_DIMENSIONS` | No | Override vector dimensions. Defaults: 1024 (voyage), 1536 (openai). Must match the model and the Atlas vector index |
-| `PORT` | No (default 3001) | Backend port |
+| `PORT` | No (default 3001) | Backend port. `0` lets the system choose a free one, which the backend prints at startup |
+| `INKLEAF_BACKEND_PORT` | No | Read by the desktop app when it launches, not from `.env`. Port of a backend on this computer, used instead of `VITE_API_URL` |
 | `VITE_API_URL` | No (default `http://localhost:3001`) | Frontend API origin without a trailing slash. The client appends `/api` |
 | `SEED_FORCE` | No | Setting this to `1` lets `pnpm seed` delete all existing notes and their associated revisions in the target database. Leave it unset for normal use |
 | `MONGODB_DB` | No (default `inkleaf`) | Database name |

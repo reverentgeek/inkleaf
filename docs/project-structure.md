@@ -153,8 +153,9 @@ handles:
 - **Window management**: a 1400x900 window (minimum 900x600) loading the React
   app from the Vite dev server on `localhost:5173`, or from the production build
   in `../dist`.
-- **Security**: a Content Security Policy that keeps network access to
-  `localhost:3001` and the Tauri IPC channel. Filesystem access is scoped to
+- **Security**: a Content Security Policy that keeps local network access to
+  `localhost:3001` and the Tauri IPC channel. When the app is launched with
+  `INKLEAF_BACKEND_PORT`, it allows only that port instead. Filesystem access is scoped to
   `$HOME/**` in `capabilities/default.json`. Library export adds `open`,
   `stat`, `rename` and `remove` only for `$HOME/**/*.inkleaf-partial`
   temporary files, plus `write` on an open file handle. The save dialog
