@@ -13,7 +13,7 @@ pnpm dev          # Express and Vite in browser development
 pnpm dev:tauri    # Express and the Tauri development app, including Vite
 pnpm build        # compile backend, check scripts and tests, build frontend
 pnpm test         # version, backend, multi-store sync and Chromium tests
-pnpm test:desktop # real Tauri recovery test on macOS
+pnpm test:desktop # real Tauri recovery and backend port tests on macOS
 (cd frontend/src-tauri && cargo check --locked)
 ```
 
@@ -28,6 +28,7 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 ## Runtime and storage
 
 - The root dev scripts use `concurrently`. Vite serves the UI at `http://localhost:5173` in development. The packaged webview loads `frontend/dist`. Both need a **separate Express process**. Keep the unauthenticated API bound to loopback (`127.0.0.1:3001` by default).
+- **Backend port.** `PORT=0` lets the system choose, and the `Backend running on http://localhost:<port>` line reports the port, so keep that line's format. The desktop app takes the port from `INKLEAF_BACKEND_PORT` when it launches. `lib.rs` then replaces the localhost sources in the CSP's `connect-src` with that one origin and sets `window.__INKLEAF_API_ORIGIN__` before the page's scripts run. Accept only a port, never a URL, and never allow a wildcard port. Without the variable, the app uses the build-time address. `tests/desktop/port.mjs` checks this with embedded assets, because Tauri applies the CSP only to those.
 - Initialize SQLite (`node:sqlite`, default `backend/data/inkleaf.db`) and start listening before Atlas connects. Preserve the 5-second MongoDB server selection timeout. Let sync retry connection failures. Local saves and keyword search work without Atlas but require Express.
 - In `backend/src/db/sqlite.ts`, migrate existing stores with additive, guarded changes. Inspect `PRAGMA table_info` before `ALTER TABLE ... ADD COLUMN`. Creating a table if absent leaves existing schemas unchanged.
 

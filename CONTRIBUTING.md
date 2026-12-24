@@ -53,7 +53,7 @@ The **Inkleaf checks** workflow runs on pull requests and on `main`. To check a 
 | Command | Coverage |
 | --- | --- |
 | `pnpm test` | Version consistency, API, maintenance scripts, three temporary SQLite stores syncing against a simulated remote, and Chromium using the built frontend |
-| `pnpm test:desktop` | Launches of the macOS Tauri app covering edits, preview and export during an Express outage, crash recovery, library export and import, and opening very large notes |
+| `pnpm test:desktop` | Launches of the macOS Tauri app covering a backend port chosen at launch, edits, preview and export during an Express outage, crash recovery, library export and import, and opening very large notes |
 | `pnpm test:atlas` | Multi-device sync and revision recovery, text and hybrid search, SQLite fallback, and interrupted re-embedding on a fresh Atlas Local instance. Requires Docker and Bash |
 | `pnpm test:release` | All three suites on macOS. Runs the isolated Atlas Local checks first |
 

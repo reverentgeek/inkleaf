@@ -100,7 +100,7 @@ To fix before shipping a sidecar. The first four apply only to Bun:
 - [x] Report a port that's already in use. The backend now says so and exits with code 1. Through 1.9.0 it logged "Backend running" and stayed alive without serving requests, because `backend/src/index.ts` ignored the error Express 5 passes to the `app.listen` callback.
 - [ ] Stop the backend if the app crashes. After a forced kill, the old backend kept the port. The relaunched app started a second backend but talked to the old one. Since 1.9.1 the second one exits instead. The Node trial's stdin wrapper solves this, but it isn't in the app yet.
 - [ ] Raise the minimum macOS version to 13.5 if the app ships Node 26.
-- [ ] Choose a free port at launch and tell the webview which one. `VITE_API_URL` and the CSP fix the API address at build time.
+- [ ] Choose a free port at launch and tell the webview which one. The backend accepts `PORT=0` and reports its port, and the app accepts a port at launch through `INKLEAF_BACKEND_PORT` and limits its CSP to it. The sidecar still has to start the backend and pass the port along.
 
 Still to check:
 

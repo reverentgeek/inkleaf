@@ -1,7 +1,32 @@
 use tauri::{
     menu::{AboutMetadata, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder},
+    utils::config::{Csp, CspDirectiveSources},
     Emitter,
 };
+use std::collections::HashMap;
+
+/// Port of a backend that didn't start on the default one. Only a port, so
+/// the app can't be pointed at another computer.
+const PORT_VARIABLE: &str = "INKLEAF_BACKEND_PORT";
+
+fn backend_origin(port: &str) -> Option<String> {
+    let port = port.parse::<u16>().ok().filter(|port| *port != 0)?;
+    // The backend listens on this address only. "localhost" may try ::1
+    // first, where another program could hold the same port.
+    Some(format!("http://127.0.0.1:{port}"))
+}
+
+/// The configured policy with the default backend addresses replaced by
+/// `origin`, so the webview can reach that port and no other local one.
+fn allow_backend(csp: Csp, origin: &str) -> Csp {
+    let mut directives: HashMap<String, CspDirectiveSources> = csp.into();
+    let sources: Vec<String> = directives.remove("connect-src").map(Into::into).unwrap_or_default();
+    let sources = std::iter::once(origin.to_string())
+        .chain(sources.into_iter().filter(|source| !source.contains("://localhost:")))
+        .collect();
+    directives.insert("connect-src".into(), CspDirectiveSources::List(sources));
+    Csp::DirectiveMap(directives)
+}
 
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
@@ -17,7 +42,21 @@ mod desktop_test;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let mut context = tauri::generate_context!();
+    let mut builder = tauri::Builder::default();
+    if let Ok(port) = std::env::var(PORT_VARIABLE) {
+        let origin = backend_origin(&port)
+            .unwrap_or_else(|| panic!("{PORT_VARIABLE} must be a port number from 1 to 65535"));
+        let security = &mut context.config_mut().app.security;
+        security.csp = security.csp.take().map(|csp| allow_backend(csp, &origin));
+        // Runs before the page's own scripts.
+        builder = builder.plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("backend-origin")
+                .js_init_script(format!("window.__INKLEAF_API_ORIGIN__ = \"{origin}\";"))
+                .build(),
+        );
+    }
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init());
     #[cfg(not(feature = "desktop-test"))]
@@ -130,6 +169,38 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_usable_port_becomes_an_origin() {
+        assert_eq!(backend_origin("49152").as_deref(), Some("http://127.0.0.1:49152"));
+        for port in ["", "0", "65536", "-1", "80@example.com", "example.com:80"] {
+            assert_eq!(backend_origin(port), None, "{port}");
+        }
+    }
+
+    #[test]
+    fn the_policy_allows_the_chosen_port_instead_of_the_default() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let configured = config["app"]["security"]["csp"].as_str().unwrap();
+        let before: HashMap<String, CspDirectiveSources> = Csp::Policy(configured.into()).into();
+        let after: HashMap<String, CspDirectiveSources> =
+            allow_backend(Csp::Policy(configured.into()), "http://127.0.0.1:49152").into();
+        let list = |sources: &CspDirectiveSources| -> Vec<String> { sources.clone().into() };
+        assert_eq!(
+            list(&after["connect-src"]),
+            ["http://127.0.0.1:49152", "https:", "ipc:", "http://ipc.localhost"]
+        );
+        assert_eq!(before.len(), after.len());
+        for (name, sources) in before.iter().filter(|(name, _)| *name != "connect-src") {
+            assert_eq!(list(sources), list(&after[name]), "{name}");
+        }
+    }
 }
