@@ -41,6 +41,14 @@ const alive = (pid) => {
   }
 };
 
+/** Windows on screen. Reading owners needs no permission, unlike titles. */
+function windows() {
+  const script = `ObjC.import("CoreGraphics"); ObjC.import("Foundation");
+    const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0)));
+    JSON.stringify(list.map((w) => ({ id: w.kCGWindowNumber, owner: w.kCGWindowOwnerName })))`;
+  return JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e", script], { encoding: "utf8" }));
+}
+
 const children = new Set();
 const backends = new Set();
 function open(env = {}) {
@@ -224,15 +232,17 @@ try {
   assert.equal(await exitCode(failed), 1);
   assert.match(failed.output, /stopped before it was ready/);
 
-  // The alert opens in front of other windows, so only CI shows it.
+  // The alert opens in front of other windows, so only CI shows it. macOS
+  // draws it in a process of its own, not in the app.
   if (process.env.CI) {
+    const before = new Set(windows().map((w) => w.id));
+    const added = () => windows().filter((w) => !before.has(w.id));
     const alerted = open({ INKLEAF_TEST_ALERTS: "1" });
-    const script = `ObjC.import("CoreGraphics"); ObjC.import("Foundation");
-      const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0)));
-      list.filter((w) => w.kCGWindowOwnerPID === ${alerted.child.pid} && w.kCGWindowBounds.Height > 80).length`;
     await until("the startup alert", () => {
       assert.equal(alerted.child.exitCode, null, alerted.output);
-      return Number(execFileSync("osascript", ["-l", "JavaScript", "-e", script], { encoding: "utf8" })) > 0;
+      return added().some((w) => w.owner === "UserNotificationCenter");
+    }).catch((error) => {
+      throw new Error(`${error.message}. New windows: ${JSON.stringify(added())}\n${alerted.output}`);
     });
     console.log("The startup alert is on screen");
   }
