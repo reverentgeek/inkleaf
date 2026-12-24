@@ -7,7 +7,7 @@ description: Inkleaf lookup reference — the .env environment variables (MongoD
 
 ## Environment variables
 
-The backend reads `.env` at the repository root. Vite reads the frontend environment separately. Set `VITE_API_URL` in the shell or in `frontend/.env` before starting or building the frontend. If you change `PORT`, set `VITE_API_URL` to match for browser development. For the desktop app, start it with `INKLEAF_BACKEND_PORT` set to that port, which also updates the Tauri CSP. Keep provider and database credentials out of Vite variables.
+The backend reads `.env` at the repository root. The standalone desktop app reads `~/Library/Application Support/com.inkleaf.app/.env` instead and ignores `PORT` and `SQLITE_PATH` there. Vite reads the frontend environment separately. Set `VITE_API_URL` in the shell or in `frontend/.env` before starting or building the frontend. If you change `PORT`, set `VITE_API_URL` to match for browser development. For the desktop app, start it with `INKLEAF_BACKEND_PORT` set to that port, which also updates the Tauri CSP. Keep provider and database credentials out of Vite variables.
 
 | Variable | Required | Description |
 |----------|----------|-------------|

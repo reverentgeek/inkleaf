@@ -126,7 +126,7 @@ A single edit reached **Saved locally** in about 420 ms at 10 KB and 100 KB in b
 
 ## 2.0.0 Standalone desktop installation
 
-1. Package the Express runtime as a managed Tauri sidecar. Keep browser development working. Define startup readiness, loopback access, shutdown, port collisions and restart behavior.
+1. Package the Express runtime as a managed Tauri sidecar. Keep browser development working. Define startup readiness, loopback access, shutdown, port collisions and restart behavior. *Done for Apple silicon Macs with `pnpm build:standalone`. `pnpm build:app` stays unchanged until step 2 can bring an existing library over.*
 2. Move installed data into the platform app-data directory. Offer a verified import of an existing SQLite library and preserve the original until verification succeeds. Keep secrets outside the bundle.
 3. Build and test installation, upgrade, offline startup and uninstall on macOS, Windows and Linux. Document signing requirements and recovery for each supported platform.
 

@@ -98,9 +98,11 @@ To fix before shipping a sidecar. The first four apply only to Bun:
 - [ ] Guard `child.channel.ref()` and `unref()` in `links.service.ts`. Bun doesn't provide `unref()` on the channel, and this is the first error the indexer hits.
 - [ ] Replace the parser's memory limit. It relies on `--max-old-space-size`. A compiled child given a 128 MB limit as an argument still allocated 800 MB, and Bun's compiler docs don't mention an equivalent. The backend could watch the child's memory and stop it, but that is less exact than V8's limit.
 - [x] Report a port that's already in use. The backend now says so and exits with code 1. Through 1.9.0 it logged "Backend running" and stayed alive without serving requests, because `backend/src/index.ts` ignored the error Express 5 passes to the `app.listen` callback.
-- [ ] Stop the backend if the app crashes. After a forced kill, the old backend kept the port. The relaunched app started a second backend but talked to the old one. Since 1.9.1 the second one exits instead. The Node trial's stdin wrapper solves this, but it isn't in the app yet.
-- [ ] Raise the minimum macOS version to 13.5 if the app ships Node 26.
-- [ ] Choose a free port at launch and tell the webview which one. The backend accepts `PORT=0` and reports its port, and the app accepts a port at launch through `INKLEAF_BACKEND_PORT` and limits its CSP to it. The sidecar still has to start the backend and pass the port along.
+- [x] Stop the backend if the app crashes. The app holds the backend's stdin open, and the backend stops when it closes.
+- [x] Raise the minimum macOS version to 13.5 for the app that ships Node 26. Only `pnpm build:standalone` does. Other builds still declare 13.3.
+- [x] Choose a free port at launch and tell the webview which one. The app starts the backend with `PORT=0`, reads the port it reports and limits its CSP to it. A lock file replaces the port collision that used to stop a second copy.
+- [ ] Offer to import an existing library. The standalone app starts with an empty one in the app-data folder.
+- [ ] Write backend errors to a log file. An app opened from the Dock discards them.
 
 Still to check:
 

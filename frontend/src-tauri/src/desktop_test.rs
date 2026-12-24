@@ -142,6 +142,24 @@ pub async fn desktop_test_click_menu(app: AppHandle, menu: String, item: String)
     })?
 }
 
+/// Send the action of the Quit menu item. It runs from the run loop, as a click
+/// does. Inside `on_main` it would deadlock: Tauri is still handling an event,
+/// and quitting sends it another.
+#[tauri::command]
+pub async fn desktop_test_quit(app: AppHandle) -> Result<(), String> {
+    on_main(&app, || unsafe {
+        let perform: unsafe extern "C" fn(Id, Id, Id, Id, f64) =
+            transmute(objc_msgSend as *const ());
+        perform(
+            shared_app(),
+            sel("performSelector:withObject:afterDelay:"),
+            sel("terminate:"),
+            std::ptr::null_mut(),
+            0.0,
+        );
+    })
+}
+
 static ANSWER: Mutex<Option<String>> = Mutex::new(None);
 
 /// Stands in for `-[NSSavePanel URL]` once a test has answered a panel.

@@ -5,6 +5,8 @@ use tauri::{
 };
 use std::collections::HashMap;
 
+mod sidecar;
+
 /// Port of a backend that didn't start on the default one. Only a port, so
 /// the app can't be pointed at another computer.
 const PORT_VARIABLE: &str = "INKLEAF_BACKEND_PORT";
@@ -40,11 +42,46 @@ compile_error!("the desktop-test feature must never be built in release mode");
 #[cfg(feature = "desktop-test")]
 mod desktop_test;
 
+/// Shows only a message, then quits. Without its own backend the app must not
+/// open: the page would fall back to the default port and another library.
+fn show_startup_error(mut context: tauri::Context, message: String) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    eprintln!("{message}");
+    // Tests read the message above. Alerts open in front of other windows.
+    #[cfg(feature = "desktop-test")]
+    if std::env::var_os("INKLEAF_TEST_ALERTS").is_none() {
+        std::process::exit(1);
+    }
+    context.config_mut().app.windows.clear();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            app.dialog()
+                .message(message)
+                .title("Inkleaf")
+                .kind(MessageDialogKind::Error)
+                .show(move |_| handle.exit(1));
+            Ok(())
+        })
+        .run(context)
+        .expect("error while showing the startup error");
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut context = tauri::generate_context!();
     let mut builder = tauri::Builder::default();
-    if let Ok(port) = std::env::var(PORT_VARIABLE) {
+    // A port given at launch means a backend is already running there.
+    let given = std::env::var(PORT_VARIABLE).ok();
+    let sidecar = match &given {
+        Some(_) => None,
+        None => match sidecar::start(&context) {
+            Ok(sidecar) => sidecar,
+            Err(message) => return show_startup_error(context, message),
+        },
+    };
+    if let Some(port) = given.or(sidecar.as_ref().map(|sidecar| sidecar.port.to_string())) {
         let origin = backend_origin(&port)
             .unwrap_or_else(|| panic!("{PORT_VARIABLE} must be a port number from 1 to 65535"));
         let security = &mut context.config_mut().app.security;
@@ -67,6 +104,7 @@ pub fn run() {
         desktop_test::desktop_test_allow_file,
         desktop_test::desktop_test_menu,
         desktop_test::desktop_test_click_menu,
+        desktop_test::desktop_test_quit,
         desktop_test::desktop_test_panel,
         desktop_test::desktop_test_pids
     ]);
@@ -169,8 +207,13 @@ pub fn run() {
 
             Ok(())
         })
-        .run(context)
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while running tauri application")
+        .run(move |_app, event| {
+            if let (tauri::RunEvent::Exit, Some(sidecar)) = (event, &sidecar) {
+                sidecar.stop();
+            }
+        });
 }
 
 #[cfg(test)]

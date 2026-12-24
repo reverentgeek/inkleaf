@@ -13,7 +13,8 @@ pnpm dev          # Express and Vite in browser development
 pnpm dev:tauri    # Express and the Tauri development app, including Vite
 pnpm build        # compile backend, check scripts and tests, build frontend
 pnpm test         # version, backend, multi-store sync and Chromium tests
-pnpm test:desktop # real Tauri recovery and backend port tests on macOS
+pnpm test:desktop # real Tauri recovery, backend port and standalone app tests on macOS
+pnpm build:standalone # macOS app that carries its own backend (Apple silicon only)
 (cd frontend/src-tauri && cargo check --locked)
 ```
 
@@ -29,6 +30,7 @@ Consult the [inkleaf-reference skill](.claude/skills/inkleaf-reference/SKILL.md)
 
 - The root dev scripts use `concurrently`. Vite serves the UI at `http://localhost:5173` in development. The packaged webview loads `frontend/dist`. Both need a **separate Express process**. Keep the unauthenticated API bound to loopback (`127.0.0.1:3001` by default).
 - **Backend port.** `PORT=0` lets the system choose, and the `Backend running on http://localhost:<port>` line reports the port, so keep that line's format. The desktop app takes the port from `INKLEAF_BACKEND_PORT` when it launches. `lib.rs` then replaces the localhost sources in the CSP's `connect-src` with that one origin and sets `window.__INKLEAF_API_ORIGIN__` before the page's scripts run. Accept only a port, never a URL, and never allow a wildcard port. Without the variable, the app uses the build-time address. `tests/desktop/port.mjs` checks this with embedded assets, because Tauri applies the CSP only to those.
+- **Standalone app.** `pnpm build:standalone` adds `tauri.standalone.conf.json`, which bundles the official Node binary and the backend that `backend/scripts/build-sidecar.ts` prepares. Other builds have no sidecar and still need a separate backend. `sidecar.rs` starts it with `PORT=0` and a cleared environment, waits for the ready line before building the app, restarts it on the same port if it stops by itself, and stops it on quit. The backend's entry point is `sidecar.ts`, which exits when stdin closes, so a crashed app leaves nothing running. Notes and an optional `.env` live in `~/Library/Application Support/com.inkleaf.app/`. Keep the `inkleaf.lock` guard: without a shared port, nothing else stops two apps from syncing one library. If the backend can't start, show the error and quit. Never open the page, which would use the default port and another library. Never put secrets in the bundle. `tests/desktop/sidecar.mjs` checks this with a signed app.
 - Initialize SQLite (`node:sqlite`, default `backend/data/inkleaf.db`) and start listening before Atlas connects. Preserve the 5-second MongoDB server selection timeout. Let sync retry connection failures. Local saves and keyword search work without Atlas but require Express.
 - In `backend/src/db/sqlite.ts`, migrate existing stores with additive, guarded changes. Inspect `PRAGMA table_info` before `ALTER TABLE ... ADD COLUMN`. Creating a table if absent leaves existing schemas unchanged.
 
