@@ -1,4 +1,4 @@
-//! First launch of a standalone build, when it has no library yet: copy an
+//! Launch of a standalone build while its library is missing or empty: copy an
 //! existing one or start empty. It runs before the backend and the window, in
 //! an app of its own, and then restarts Inkleaf.
 use crate::sidecar::NewLibrary;

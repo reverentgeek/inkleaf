@@ -175,12 +175,12 @@ checks its SHA-256 and bundles the backend. `src/sidecar.rs` starts the backend,
 passes its port to the page, restarts it if it stops and ends it on quit.
 
 This app keeps its notes in `~/Library/Application Support/com.inkleaf.app/`,
-**not** in `backend/data/`. On first launch it offers to copy an existing
-library. The copy keeps notes, Trash, version history and note IDs, and the
-original isn't changed. Favorites, saved searches and unsaved drafts belong to
-the browser or app profile, so they come along only if you used the packaged
-app before. To be asked again, quit the app and move `inkleaf.db` and any
-`inkleaf.db-*` files out of that folder.
+**not** in `backend/data/`.
+While that library has no notes, the app offers at each launch to copy an
+existing one. The copy keeps notes, Trash, version history and note IDs, and
+the original isn't changed. Favorites, saved searches and unsaved drafts
+belong to the browser or app profile, so they come along only if you used the
+packaged app before.
 
 For Atlas sync and embeddings, put a `.env` file in that folder. With the same
 cluster settings as before, sync carries on where it was.

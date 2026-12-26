@@ -30,6 +30,7 @@ struct Running {
     stopping: bool,
 }
 
+#[derive(Clone)]
 struct Launch {
     node: PathBuf,
     backend: PathBuf,
@@ -41,11 +42,11 @@ pub enum Start {
     /// This build has no sidecar.
     None,
     Running(Sidecar),
-    /// There is no library yet, so nothing was started.
+    /// There is no library yet, or an empty one. The backend isn't running.
     NewLibrary(NewLibrary),
 }
 
-/// The missing library, locked until this is dropped.
+/// The missing or empty library, locked until this is dropped.
 pub struct NewLibrary {
     launch: Launch,
     _lock: File,
@@ -74,9 +75,10 @@ impl std::fmt::Display for Copied {
 }
 
 impl NewLibrary {
-    /// An empty file is an empty SQLite database. It also records the choice.
+    /// The next launch opens the library without asking. Later ones ask again
+    /// for as long as it is empty.
     pub fn start_empty(&self) -> Result<(), String> {
-        File::create_new(self.launch.library())
+        File::create(self.launch.start_empty_marker())
             .map(drop)
             .map_err(|e| format!("Inkleaf couldn't create a library: {e}"))
     }
@@ -105,6 +107,10 @@ impl Launch {
         self.data.join("inkleaf.db")
     }
 
+    fn start_empty_marker(&self) -> PathBuf {
+        self.data.join("inkleaf.start-empty")
+    }
+
     fn command(&self, script: &str) -> Command {
         let mut command = Command::new(&self.node);
         command
@@ -120,9 +126,14 @@ impl Launch {
         command
     }
 
-    fn start(&self, port: u16) -> io::Result<(Child, ChildStdout)> {
-        let mut child = self
-            .command("sidecar.mjs")
+    /// With `report_empty`, the backend says that the library is empty and
+    /// exits, instead of opening it.
+    fn start(&self, port: u16, report_empty: bool) -> io::Result<(Child, ChildStdout)> {
+        let mut command = self.command("sidecar.mjs");
+        if report_empty {
+            command.env("INKLEAF_REPORT_EMPTY", "1");
+        }
+        let mut child = command
             .env("PORT", port.to_string())
             // The backend stops when this closes, even if the app crashes.
             .stdin(Stdio::piped())
@@ -133,8 +144,8 @@ impl Launch {
     }
 }
 
-/// Starts the backend and waits until it listens, if there is a library to
-/// open. The error is a message for the user.
+/// Starts the backend and waits until it listens, unless the user should first
+/// choose a library. The error is a message for the user.
 pub fn start(context: &tauri::Context) -> Result<Start, String> {
     let config = context.config();
     if config.bundle.external_bin.as_ref().is_none_or(|bins| bins.is_empty()) {
@@ -159,17 +170,19 @@ pub fn start(context: &tauri::Context) -> Result<Start, String> {
             .map_err(|e| failed(&e))?;
     let node = std::env::current_exe().map_err(|e| failed(&e))?.with_file_name("node");
     let launch = Launch { node, backend: resources.join("backend"), data };
-    // Only a missing file means a new library. Any other failure is an error.
-    if !launch.library().try_exists().map_err(|e| failed(&e))? {
-        return Ok(Start::NewLibrary(NewLibrary { launch, _lock: library }));
-    }
-    let (child, stdout) = launch.start(0).map_err(|e| failed(&e))?;
+    let ask = std::fs::remove_file(launch.start_empty_marker()).is_err();
+    let (child, stdout) = launch.start(0, ask).map_err(|e| failed(&e))?;
     let running = Arc::new(Mutex::new(Running { child, stopping: false }));
-    let (ready, port) = mpsc::channel();
+    let (ready, first) = mpsc::channel();
     let supervised = running.clone();
-    spawn(move || supervise(launch, supervised, stdout, ready));
-    match port.recv_timeout(START_TIMEOUT) {
-        Ok(port) => Ok(Start::Running(Sidecar { port, running, _library: library })),
+    let supervisor = launch.clone();
+    spawn(move || supervise(supervisor, supervised, stdout, ready));
+    match first.recv_timeout(START_TIMEOUT) {
+        Ok(Ready::Empty) => {
+            stop(&running);
+            Ok(Start::NewLibrary(NewLibrary { launch, _lock: library }))
+        }
+        Ok(Ready::Port(port)) => Ok(Start::Running(Sidecar { port, running, _library: library })),
         Err(error) => {
             stop(&running);
             Err(failed(&match error {
@@ -180,6 +193,11 @@ pub fn start(context: &tauri::Context) -> Result<Start, String> {
             }))
         }
     }
+}
+
+enum Ready {
+    Port(u16),
+    Empty,
 }
 
 impl Sidecar {
@@ -210,7 +228,7 @@ fn supervise(
     launch: Launch,
     running: Arc<Mutex<Running>>,
     mut stdout: ChildStdout,
-    ready: mpsc::Sender<u16>,
+    ready: mpsc::Sender<Ready>,
 ) {
     let mut port = None;
     let mut delay = FIRST_RESTART;
@@ -222,7 +240,9 @@ fn supervise(
             if port.is_none() {
                 port = reported_port(&line);
                 if let Some(port) = port {
-                    let _ = ready.send(port);
+                    let _ = ready.send(Ready::Port(port));
+                } else if line == "The library is empty" {
+                    let _ = ready.send(Ready::Empty);
                 }
             }
         }
@@ -246,7 +266,7 @@ fn supervise(
             if running.stopping {
                 return;
             }
-            if let Ok((child, stdout)) = launch.start(port) {
+            if let Ok((child, stdout)) = launch.start(port, false) {
                 running.child = child;
                 break stdout;
             }

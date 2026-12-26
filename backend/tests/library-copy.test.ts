@@ -8,7 +8,7 @@ import { join } from "node:path";
 process.env.NODE_ENV = "test";
 process.env.SQLITE_PATH = ":memory:";
 const { openStore } = await import("../src/db/sqlite.js");
-const { copyLibrary, LibraryCopyError } = await import("../src/services/library-copy.service.js");
+const { copyLibrary, isEmptyLibrary, LibraryCopyError } = await import("../src/services/library-copy.service.js");
 
 const A = "a".repeat(24);
 const B = "b".repeat(24);
@@ -113,4 +113,32 @@ test("an existing library or its leftovers are never replaced", async (t) => {
   writeFileSync(destination, "mine");
   await refuses(copyLibrary(source, destination), /already has a library/);
   assert.equal(readFileSync(destination, "utf8"), "mine");
+});
+
+test("only an empty library is replaced", async (t) => {
+  const { root, source, destination } = folders(t);
+  const store = openStore(source);
+  fill(store);
+  store.close();
+  assert.equal(isEmptyLibrary(destination), true);
+  assert.ok(!existsSync(destination), "checking must not create a library");
+
+  // Left by a crash: still empty, with its tables only in the log.
+  const live = openStore(join(root, "live.db"));
+  for (const suffix of ["", "-wal"])
+    writeFileSync(destination + suffix, readFileSync(join(root, "live.db" + suffix)));
+  live.close();
+  assert.equal(isEmptyLibrary(destination), true);
+  await copyLibrary(source, destination);
+  assert.equal(isEmptyLibrary(destination), false);
+  assert.deepEqual(readdirSync(root).filter((f) => f.startsWith("inkleaf")), ["inkleaf.db"]);
+
+  // One note in Trash is enough to keep a library.
+  rmSync(destination);
+  const mine = openStore(destination);
+  addNote(mine, B, "Only in Trash", 1);
+  mine.close();
+  const before = readFileSync(destination);
+  await refuses(copyLibrary(source, destination), /already has a library/);
+  assert.deepEqual(readFileSync(destination), before);
 });

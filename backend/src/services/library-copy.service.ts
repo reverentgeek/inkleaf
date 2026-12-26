@@ -1,7 +1,7 @@
 // Copies an existing library into the standalone app's data folder. Nothing
 // is written to the original database, and the copy takes its final name only
 // once it has been checked and upgraded.
-import { existsSync, linkSync, rmSync } from "node:fs";
+import { existsSync, linkSync, renameSync, rmSync } from "node:fs";
 import { backup, DatabaseSync } from "node:sqlite";
 import { openStore } from "../db/sqlite.js";
 
@@ -35,8 +35,34 @@ function count(db: DatabaseSync): LibraryCounts {
 const same = (a: LibraryCounts, b: LibraryCounts) =>
   a.notes === b.notes && a.trashed === b.trashed && a.revisions === b.revisions;
 
+/** Whether there is no library at `path`, or one without notes, Trash included. */
+export function isEmptyLibrary(path: string): boolean {
+  if (!existsSync(path)) return true;
+  // Closing also moves the write-ahead log into the file.
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout = 1000");
+    const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes'").get();
+    return !table || !db.prepare("SELECT 1 FROM notes LIMIT 1").get();
+  } finally {
+    db.close();
+  }
+}
+
+/** Refuses unless `destination` is missing or empty. Returns whether it exists. */
+function checkDestination(destination: string): boolean {
+  let empty = false;
+  try {
+    empty = isEmptyLibrary(destination);
+  } catch {
+    // Not readable as a library, so not ours to replace.
+  }
+  if (!empty) throw new LibraryCopyError("Inkleaf already has a library here.");
+  return existsSync(destination);
+}
+
 export async function copyLibrary(source: string, destination: string): Promise<LibraryCounts> {
-  if (existsSync(destination)) throw new LibraryCopyError("Inkleaf already has a library here.");
+  checkDestination(destination);
   // SQLite would replay an old write-ahead log into the new library.
   if (SIDE_FILES.some((suffix) => existsSync(destination + suffix)))
     throw new LibraryCopyError(
@@ -64,8 +90,10 @@ export async function copyLibrary(source: string, destination: string): Promise<
     // Closing moves everything into the one file that gets the final name.
     if (existsSync(partial + "-wal"))
       throw new LibraryCopyError("The copy couldn't be completed. Try again.");
-    // Unlike a rename, a link never replaces a file.
-    linkSync(partial, destination);
+    // Look again: only an empty library may be replaced. Otherwise use a
+    // link, which unlike a rename never replaces a file.
+    if (checkDestination(destination)) renameSync(partial, destination);
+    else linkSync(partial, destination);
     return expected;
   } finally {
     discard();

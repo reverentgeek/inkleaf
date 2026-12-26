@@ -116,9 +116,10 @@ async function setUp(env) {
     return /^n127\.0\.0\.1:(\d+)$/m.exec(spawnSync("lsof", args, { encoding: "utf8" }).stdout)?.[1];
   });
   connect(run, Number(port), backend);
+  run.pid = pid;
   run.stop = async () => {
     process.kill(pid, "SIGKILL");
-    await until("the restarted app to stop", () => !alive(pid) && !alive(backend));
+    await until("the restarted app to stop", () => !alive(pid) && !alive(run.backend));
   };
   return run;
 }
@@ -222,10 +223,16 @@ try {
   // First launch without a library: start empty.
   const empty = await setUp();
   assert.deepEqual(await titles(empty), []);
+  // A backend that restarts must open the empty library, not ask about it.
+  process.kill(empty.backend, "SIGKILL");
+  await until("the empty library's backend to return", () =>
+    fetch(empty.api + "/health").then((r) => r.ok, () => false),
+  );
+  empty.backend = backendPid(empty, empty.pid);
   await empty.stop();
-  await clearLibrary();
 
-  // First launch with a library that another process has open.
+  // The library is still empty, so the next launch offers a copy again. This
+  // time choose one that another process has open.
   const oldPath = join(root, "old library's.db");
   const old = openStore(oldPath);
   old.exec(`INSERT INTO notes (id, title, markdown, created_at, updated_at) VALUES
@@ -245,7 +252,8 @@ try {
   assert.deepEqual(await readFile(oldPath), original, "the original must not change");
   old.close();
 
-  const first = open();
+  // With notes in the library, the app no longer asks.
+  const first = open({ INKLEAF_TEST_LIBRARY: join(data, ".env") });
   await ready(first);
   assert.notEqual(first.port, 3001);
   // Sync fails because the address in the .env file refuses connections.
