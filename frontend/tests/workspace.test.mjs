@@ -686,6 +686,8 @@ test("the Related drawer traps focus, yields to shortcuts and never outlives its
     if ((await tab.innerText()) === "Links") await page.keyboard.press("ArrowRight");
   };
   const open = async () => {
+    // Until the app reacts to a resize, the same button hides the inline panel.
+    await page.locator("[data-panel=drawer]").waitFor();
     await toggle.focus();
     await page.keyboard.press("Enter");
     await showRelated();

@@ -102,7 +102,6 @@ export async function exportArchive(page, includeTrash = false) {
 /** Open the import dialog, choose the archive and wait for the review. */
 
 export async function chooseArchive(page, bytes, name = "library.zip") {
-  // Not by role: that takes 20 seconds beside a sidebar of 10,000 notes.
   await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   const [chooser] = await Promise.all([
