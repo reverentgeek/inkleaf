@@ -4,7 +4,7 @@ Inkleaf is a single-user Markdown notebook built with React, Tauri v2, Express a
 
 ## Running and verifying changes
 
-Use Node.js 22.13 or newer (CI uses 24) and the pnpm version pinned in the root `package.json`. Run commands from the repository root unless indicated.
+Use Node.js 22.24 or newer (CI uses 24) and the pnpm version pinned in the root `package.json`. Run commands from the repository root unless indicated.
 
 ```bash
 pnpm install --frozen-lockfile
