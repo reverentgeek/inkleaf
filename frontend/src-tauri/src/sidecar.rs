@@ -1,13 +1,14 @@
 //! Runs the backend that a standalone build carries: the bundled Node and
 //! backend/sidecar.mjs. Only builds that use tauri.standalone.conf.json have
 //! one. Other builds expect a backend that someone else started.
+use crate::log::Log;
 use std::{
     fs::{create_dir_all, File},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     sync::{mpsc, Arc, Mutex},
-    thread::{sleep, spawn},
+    thread::{sleep, spawn, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -35,6 +36,20 @@ struct Launch {
     node: PathBuf,
     backend: PathBuf,
     data: PathBuf,
+    log: Log,
+}
+
+/// What a running backend prints. Its errors go to the log by themselves.
+struct Output {
+    lines: ChildStdout,
+    errors: JoinHandle<()>,
+}
+
+fn lines(output: impl Read) -> impl Iterator<Item = String> {
+    BufReader::new(output)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|line| String::from_utf8_lossy(&line).into_owned())
 }
 
 /// What a standalone build does at launch.
@@ -90,9 +105,9 @@ impl NewLibrary {
             .command("copy-library.mjs")
             .arg(source)
             .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
             .output()
             .map_err(|e| format!("Inkleaf couldn't copy the library: {e}"))?;
+        lines(&output.stderr[..]).for_each(|line| self.launch.log.error(&line));
         let text = String::from_utf8_lossy(&output.stdout);
         match text.lines().last().and_then(|line| serde_json::from_str(line).ok()) {
             Some(CopyResult::Copied(copied)) if output.status.success() => Ok(copied),
@@ -128,7 +143,7 @@ impl Launch {
 
     /// With `report_empty`, the backend says that the library is empty and
     /// exits, instead of opening it.
-    fn start(&self, port: u16, report_empty: bool) -> io::Result<(Child, ChildStdout)> {
+    fn start(&self, port: u16, report_empty: bool) -> io::Result<(Child, Output)> {
         let mut command = self.command("sidecar.mjs");
         if report_empty {
             command.env("INKLEAF_REPORT_EMPTY", "1");
@@ -138,9 +153,13 @@ impl Launch {
             // The backend stops when this closes, even if the app crashes.
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
-        let stdout = child.stdout.take().expect("stdout is piped");
-        Ok((child, stdout))
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let log = self.log.clone();
+        let errors = spawn(move || lines(stderr).for_each(|line| log.error(&line)));
+        let lines = child.stdout.take().expect("stdout is piped");
+        Ok((child, Output { lines, errors }))
     }
 }
 
@@ -165,18 +184,23 @@ pub fn start(context: &tauri::Context) -> Result<Start, String> {
         std::fs::TryLockError::Error(e) => failed(&e),
     })?;
 
+    let home = dirs::home_dir();
+    let log_path = home.clone().unwrap_or_default().join("Library/Logs").join(&config.identifier).join("backend.log");
+    let log = Log::open(log_path.clone(), home);
+    log.line(&format!("Inkleaf {} is starting", context.package_info().version), io::stdout());
+
     let resources =
         tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default())
             .map_err(|e| failed(&e))?;
     let node = std::env::current_exe().map_err(|e| failed(&e))?.with_file_name("node");
-    let launch = Launch { node, backend: resources.join("backend"), data };
+    let launch = Launch { node, backend: resources.join("backend"), data, log };
     let ask = std::fs::remove_file(launch.start_empty_marker()).is_err();
-    let (child, stdout) = launch.start(0, ask).map_err(|e| failed(&e))?;
+    let (child, output) = launch.start(0, ask).map_err(|e| failed(&e))?;
     let running = Arc::new(Mutex::new(Running { child, stopping: false }));
     let (ready, first) = mpsc::channel();
     let supervised = running.clone();
     let supervisor = launch.clone();
-    spawn(move || supervise(supervisor, supervised, stdout, ready));
+    spawn(move || supervise(supervisor, supervised, output, ready));
     match first.recv_timeout(START_TIMEOUT) {
         Ok(Ready::Empty) => {
             stop(&running);
@@ -185,12 +209,11 @@ pub fn start(context: &tauri::Context) -> Result<Start, String> {
         Ok(Ready::Port(port)) => Ok(Start::Running(Sidecar { port, running, _library: library })),
         Err(error) => {
             stop(&running);
-            Err(failed(&match error {
+            let reason = match error {
                 mpsc::RecvTimeoutError::Timeout => "it took too long to get ready.",
-                mpsc::RecvTimeoutError::Disconnected => {
-                    "it stopped before it was ready. Open Inkleaf from a terminal to see why."
-                }
-            }))
+                mpsc::RecvTimeoutError::Disconnected => "it stopped before it was ready.",
+            };
+            Err(failed(&format!("{reason}\n\nDetails are in {}", log_path.display())))
         }
     }
 }
@@ -227,16 +250,15 @@ fn stop(running: &Mutex<Running>) {
 fn supervise(
     launch: Launch,
     running: Arc<Mutex<Running>>,
-    mut stdout: ChildStdout,
+    mut output: Output,
     ready: mpsc::Sender<Ready>,
 ) {
     let mut port = None;
     let mut delay = FIRST_RESTART;
     loop {
         let started = Instant::now();
-        for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&line);
-            let _ = writeln!(io::stdout(), "{line}");
+        for line in lines(output.lines) {
+            launch.log.line(&line, io::stdout());
             if port.is_none() {
                 port = reported_port(&line);
                 if let Some(port) = port {
@@ -246,29 +268,35 @@ fn supervise(
                 }
             }
         }
-        {
+        let status = {
             let mut running = running.lock().unwrap();
             if running.stopping {
                 return;
             }
-            let _ = running.child.wait();
-        }
+            running.child.wait().map_or("unknown".into(), |status| status.to_string())
+        };
+        // Its last errors come before what happens next.
+        let _ = output.errors.join();
+        launch.log.error(&format!("The backend stopped by itself ({status})"));
         // It never became ready. Returning drops `ready`, which reports that.
         let Some(port) = port else { return };
         if started.elapsed() > SLOWEST_RESTART * 2 {
             delay = FIRST_RESTART;
         }
-        stdout = loop {
-            let _ = writeln!(io::stderr(), "The backend stopped. Restarting it.");
+        output = loop {
+            launch.log.error("Restarting the backend");
             sleep(delay);
             delay = (delay * 2).min(SLOWEST_RESTART);
             let mut running = running.lock().unwrap();
             if running.stopping {
                 return;
             }
-            if let Ok((child, stdout)) = launch.start(port, false) {
-                running.child = child;
-                break stdout;
+            match launch.start(port, false) {
+                Ok((child, output)) => {
+                    running.child = child;
+                    break output;
+                }
+                Err(e) => launch.log.error(&format!("The backend didn't start: {e}")),
             }
         };
     }

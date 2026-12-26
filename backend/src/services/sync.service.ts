@@ -9,6 +9,7 @@ import {
   type Collection,
   type Db,
 } from "mongodb";
+import { logError } from "../log.js";
 import { config } from "../config.js";
 import { connectToDatabase } from "../db/connection.js";
 import {
@@ -122,7 +123,10 @@ async function tick(force = false): Promise<void> {
     lastError = null;
   } catch (err) {
     online = false;
-    lastError = err instanceof Error ? err.message : String(err);
+    const message = err instanceof Error ? err.message : String(err);
+    // Offline retries fail the same way each time, so log only a new reason.
+    if (message !== lastError && config.mongodbUri) logError("Sync failed:", err);
+    lastError = message;
     backoffMs = Math.min(
       backoffMs ? backoffMs * 2 : config.syncIntervalMs,
       60_000,
@@ -157,7 +161,7 @@ function ensureRemoteIdentity(): void {
   // changed one — a one-time full re-push is harmless and always safe.
   if (c > 0) {
     console.log(
-      `Sync: remote changed${stored ? ` (${stored} -> ${current})` : ""}; re-pushing ${c} local notes`,
+      `Sync: ${stored ? "remote changed" : "first sync"}; re-pushing ${c} local notes`,
     );
     sqlite.exec(`
       UPDATE notes SET dirty = 1, embedding_pending = (deleted = 0),
@@ -346,7 +350,7 @@ export async function pushDirtyNotes(
       }
     } catch (err) {
       // Leave the row dirty; it will be retried next tick.
-      console.error(`Sync: push failed for note ${row.id}:`, err);
+      logError(`Sync: push failed for note ${row.id}:`, err);
     }
   }
 }
@@ -413,7 +417,7 @@ export async function pushPendingEmbeddings(
         )
         .run(row.id, row.updated_at);
     } catch (err) {
-      console.error(`Sync: embedding failed for note ${row.id}:`, err);
+      logError(`Sync: embedding failed for note ${row.id}:`, err);
     }
   }
 }

@@ -128,8 +128,10 @@ async function generateVoyageEmbedding(
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(
-      `Voyage embedding request failed: ${response.status} ${errorText}`,
+    // The status is logged where the message isn't.
+    throw Object.assign(
+      new Error(`Voyage embedding request failed: ${response.status} ${errorText}`),
+      { status: response.status },
     );
   }
 
