@@ -4,7 +4,7 @@
 use std::{
     fs::{create_dir_all, File},
     io::{self, BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     sync::{mpsc, Arc, Mutex},
     thread::{sleep, spawn},
@@ -32,23 +32,98 @@ struct Running {
 
 struct Launch {
     node: PathBuf,
-    script: PathBuf,
+    backend: PathBuf,
     data: PathBuf,
 }
 
+/// What a standalone build does at launch.
+pub enum Start {
+    /// This build has no sidecar.
+    None,
+    Running(Sidecar),
+    /// There is no library yet, so nothing was started.
+    NewLibrary(NewLibrary),
+}
+
+/// The missing library, locked until this is dropped.
+pub struct NewLibrary {
+    launch: Launch,
+    _lock: File,
+}
+
+/// Printed by backend/src/copy-library.ts.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum CopyResult {
+    Failed { error: String },
+    Copied(Copied),
+}
+
+#[derive(serde::Deserialize)]
+pub struct Copied {
+    notes: u64,
+    trashed: u64,
+    revisions: u64,
+}
+
+impl std::fmt::Display for Copied {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Copied { notes, trashed, revisions } = self;
+        write!(f, "Copied and checked: {notes} notes, {trashed} in Trash, {revisions} earlier versions.")
+    }
+}
+
+impl NewLibrary {
+    /// An empty file is an empty SQLite database. It also records the choice.
+    pub fn start_empty(&self) -> Result<(), String> {
+        File::create_new(self.launch.library())
+            .map(drop)
+            .map_err(|e| format!("Inkleaf couldn't create a library: {e}"))
+    }
+
+    /// Copies and checks a library. The error is a message for the user.
+    pub fn copy(&self, source: &Path) -> Result<Copied, String> {
+        let output = self
+            .launch
+            .command("copy-library.mjs")
+            .arg(source)
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|e| format!("Inkleaf couldn't copy the library: {e}"))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        match text.lines().last().and_then(|line| serde_json::from_str(line).ok()) {
+            Some(CopyResult::Copied(copied)) if output.status.success() => Ok(copied),
+            Some(CopyResult::Failed { error }) => Err(error),
+            _ => Err("The copy stopped before it finished. Your original library is unchanged.".into()),
+        }
+    }
+}
+
 impl Launch {
-    fn start(&self, port: u16) -> io::Result<(Child, ChildStdout)> {
-        let mut child = Command::new(&self.node)
-            .arg(&self.script)
+    fn library(&self) -> PathBuf {
+        self.data.join("inkleaf.db")
+    }
+
+    fn command(&self, script: &str) -> Command {
+        let mut command = Command::new(&self.node);
+        command
+            .arg(self.backend.join(script))
             .current_dir(&self.data)
             // Settings come from the .env file only, so the app behaves the
             // same from the Dock and a terminal, and NODE_OPTIONS can't leak in.
             .env_clear()
             .envs(["HOME", "TMPDIR"].iter().filter_map(|n| Some((n, std::env::var_os(n)?))))
             .env("NODE_ENV", "production")
+            .env("SQLITE_PATH", self.library())
+            .env("INKLEAF_ENV_FILE", self.data.join(".env"));
+        command
+    }
+
+    fn start(&self, port: u16) -> io::Result<(Child, ChildStdout)> {
+        let mut child = self
+            .command("sidecar.mjs")
             .env("PORT", port.to_string())
-            .env("SQLITE_PATH", self.data.join("inkleaf.db"))
-            .env("INKLEAF_ENV_FILE", self.data.join(".env"))
             // The backend stops when this closes, even if the app crashes.
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -58,12 +133,12 @@ impl Launch {
     }
 }
 
-/// Starts the backend and waits until it listens. `None` means this build
-/// has no sidecar. The error is a message for the user.
-pub fn start(context: &tauri::Context) -> Result<Option<Sidecar>, String> {
+/// Starts the backend and waits until it listens, if there is a library to
+/// open. The error is a message for the user.
+pub fn start(context: &tauri::Context) -> Result<Start, String> {
     let config = context.config();
     if config.bundle.external_bin.as_ref().is_none_or(|bins| bins.is_empty()) {
-        return Ok(None);
+        return Ok(Start::None);
     }
     let failed = |e: &dyn std::fmt::Display| format!("Inkleaf couldn't start its backend: {e}");
     let data = dirs::data_dir()
@@ -83,14 +158,18 @@ pub fn start(context: &tauri::Context) -> Result<Option<Sidecar>, String> {
         tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default())
             .map_err(|e| failed(&e))?;
     let node = std::env::current_exe().map_err(|e| failed(&e))?.with_file_name("node");
-    let launch = Launch { node, script: resources.join("backend/sidecar.mjs"), data };
+    let launch = Launch { node, backend: resources.join("backend"), data };
+    // Only a missing file means a new library. Any other failure is an error.
+    if !launch.library().try_exists().map_err(|e| failed(&e))? {
+        return Ok(Start::NewLibrary(NewLibrary { launch, _lock: library }));
+    }
     let (child, stdout) = launch.start(0).map_err(|e| failed(&e))?;
     let running = Arc::new(Mutex::new(Running { child, stopping: false }));
     let (ready, port) = mpsc::channel();
     let supervised = running.clone();
     spawn(move || supervise(launch, supervised, stdout, ready));
     match port.recv_timeout(START_TIMEOUT) {
-        Ok(port) => Ok(Some(Sidecar { port, running, _library: library })),
+        Ok(port) => Ok(Start::Running(Sidecar { port, running, _library: library })),
         Err(error) => {
             stop(&running);
             Err(failed(&match error {

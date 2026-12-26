@@ -2,13 +2,16 @@
 // and check that it runs its own backend: start, crash, quit, relaunch, a
 // second copy, a forced kill and a failed start.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
+
+process.env.NODE_ENV = "test";
+const { openStore } = await import("../../../backend/dist/db/sqlite.js");
 
 if (process.platform !== "darwin" || process.arch !== "arm64") {
   console.log("Skipped the sidecar test: standalone builds need an Apple silicon Mac");
@@ -49,8 +52,14 @@ function windows() {
   return JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e", script], { encoding: "utf8" }));
 }
 
+const clearLibrary = async () => {
+  for (const suffix of ["", "-wal", "-shm"])
+    await rm(join(data, "inkleaf.db" + suffix), { force: true });
+};
+
 const children = new Set();
 const backends = new Set();
+const restarted = new Set();
 function open(env = {}) {
   const child = spawn(join(app, "Contents/MacOS/inkleaf"), [], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -67,23 +76,51 @@ async function exitCode(run) {
   await run.closed;
   return run.child.exitCode;
 }
-const backendPid = (run) => {
-  const found = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" })
+/** Processes running from the app under test. */
+const processes = () =>
+  execFileSync("ps", ["-axwwo", "pid=,ppid=,command="], { encoding: "utf8" })
     .split("\n")
     .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
-    .find((m) => m && Number(m[2]) === run.child.pid && m[3].includes("backend/sidecar.mjs"));
-  if (found) backends.add(Number(found[1]));
-  return found && Number(found[1]);
+    .filter((m) => m?.[3].startsWith(app + "/"))
+    .map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), command: m[3] }));
+const backendPid = (run, pid = run.child.pid) => {
+  const found = processes().find((p) => p.parent === pid && p.command.includes("backend/sidecar.mjs"));
+  if (found) backends.add(found.pid);
+  return found?.pid;
 };
+function connect(run, port, backend) {
+  assert.ok(backend, "the backend must be the app's child process");
+  Object.assign(run, { port, backend, api: `http://127.0.0.1:${port}/api` });
+}
 async function ready(run) {
-  const match = await until("the backend\n" + run.output, () => {
+  const match = await until("the backend", () => {
     if (run.child.exitCode !== null) throw new Error("The app exited early:\n" + run.output);
     return /Backend running on http:\/\/localhost:(\d+)\n/.exec(run.output);
   });
-  run.port = Number(match[1]);
-  run.api = `http://127.0.0.1:${run.port}/api`;
-  run.backend = backendPid(run);
-  assert.ok(run.backend, "the backend must be the app's child process");
+  connect(run, Number(match[1]), backendPid(run));
+}
+/**
+ * First launch: the app sets up its library, then restarts through macOS as a
+ * new process without this one's output, so ask the system for the port.
+ */
+async function setUp(env) {
+  const run = open(env);
+  assert.equal(await exitCode(run), 0, run.output);
+  const { pid } = await until("the restarted app", () =>
+    processes().find((p) => p.command.includes("Contents/MacOS/inkleaf")),
+  );
+  restarted.add(pid);
+  const backend = await until("its backend", () => backendPid(run, pid));
+  const port = await until("its port", () => {
+    const args = ["-nP", "-a", "-p", String(backend), "-iTCP", "-sTCP:LISTEN", "-Fn"];
+    return /^n127\.0\.0\.1:(\d+)$/m.exec(spawnSync("lsof", args, { encoding: "utf8" }).stdout)?.[1];
+  });
+  connect(run, Number(port), backend);
+  run.stop = async () => {
+    process.kill(pid, "SIGKILL");
+    await until("the restarted app to stop", () => !alive(pid) && !alive(backend));
+  };
+  return run;
 }
 const get = async (url) => {
   const response = await fetch(url);
@@ -182,6 +219,32 @@ try {
     `PORT=3001\nSQLITE_PATH=${join(root, "wrong.db")}\nMONGODB_URI=mongodb://127.0.0.1:1/\n`,
   );
 
+  // First launch without a library: start empty.
+  const empty = await setUp();
+  assert.deepEqual(await titles(empty), []);
+  await empty.stop();
+  await clearLibrary();
+
+  // First launch with a library that another process has open.
+  const oldPath = join(root, "old library's.db");
+  const old = openStore(oldPath);
+  old.exec(`INSERT INTO notes (id, title, markdown, created_at, updated_at) VALUES
+    ('${"a".repeat(24)}', 'Kept from before', 'Old body', 1, 2)`);
+  old.exec(`INSERT INTO note_revisions VALUES
+    ('r1', '${"a".repeat(24)}', 1, 1, 'edit', 'Older title', 'Older body', '[]', 'default', 0)`);
+  const wrong = open({ INKLEAF_TEST_LIBRARY: join(data, ".env") });
+  assert.equal(await exitCode(wrong), 1);
+  assert.match(wrong.output, /isn't an Inkleaf library/);
+  const original = await readFile(oldPath);
+  const moved = await setUp({ INKLEAF_TEST_LIBRARY: oldPath });
+  assert.match(moved.output, /Copied and checked: 1 notes, 0 in Trash, 1 earlier versions/);
+  assert.deepEqual(await titles(moved), ["Kept from before"]);
+  const history = await get(`${moved.api}/notes/${"a".repeat(24)}/revisions`);
+  assert.ok(JSON.stringify(history).includes("Older title"), "history must come along");
+  await moved.stop();
+  assert.deepEqual(await readFile(oldPath), original, "the original must not change");
+  old.close();
+
   const first = open();
   await ready(first);
   assert.notEqual(first.port, 3001);
@@ -225,8 +288,7 @@ try {
   await until("the backend to stop after a forced kill", () => !alive(third.backend), 5000);
 
   // A library that can't be opened. The app must say so and quit.
-  for (const suffix of ["", "-wal", "-shm"])
-    await rm(join(data, "inkleaf.db" + suffix), { force: true });
+  await clearLibrary();
   await mkdir(join(data, "inkleaf.db"));
   const failed = open();
   assert.equal(await exitCode(failed), 1);
@@ -235,16 +297,23 @@ try {
   // The alert opens in front of other windows, so only CI shows it. macOS
   // draws it in a process of its own, not in the app.
   if (process.env.CI) {
-    const before = new Set(windows().map((w) => w.id));
-    const added = () => windows().filter((w) => !before.has(w.id));
-    const alerted = open({ INKLEAF_TEST_ALERTS: "1" });
-    await until("the startup alert", () => {
-      assert.equal(alerted.child.exitCode, null, alerted.output);
-      return added().some((w) => w.owner === "UserNotificationCenter");
-    }).catch((error) => {
-      throw new Error(`${error.message}. New windows: ${JSON.stringify(added())}\n${alerted.output}`);
-    });
-    console.log("The startup alert is on screen");
+    const showsAlert = async (what) => {
+      const before = new Set(windows().map((w) => w.id));
+      const added = () => windows().filter((w) => !before.has(w.id));
+      const alerted = open({ INKLEAF_TEST_ALERTS: "1" });
+      await until(what, () => {
+        assert.equal(alerted.child.exitCode, null, alerted.output);
+        return added().some((w) => w.owner === "UserNotificationCenter");
+      }).catch((error) => {
+        throw new Error(`${error.message}. New windows: ${JSON.stringify(added())}\n${alerted.output}`);
+      });
+      console.log(`On screen: ${what}`);
+      alerted.child.kill("SIGKILL");
+      await alerted.closed;
+    };
+    await showsAlert("the startup error");
+    await rm(join(data, "inkleaf.db"), { recursive: true });
+    await showsAlert("the first-launch question");
   }
   console.log("Tauri passed: standalone app runs its own backend");
 } finally {
@@ -255,6 +324,7 @@ try {
       await exited;
     }
   }
+  for (const pid of restarted) if (alive(pid)) process.kill(pid, "SIGKILL");
   // Each one stops when its app does. Report any that didn't, then stop it.
   await until("backends to stop", () => ![...backends].some(alive), 5000).catch((error) => {
     console.error(error.message);

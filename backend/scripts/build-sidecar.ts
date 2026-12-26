@@ -57,8 +57,9 @@ const common: BuildOptions = {
 };
 await build({
   ...common,
-  entryPoints: [join(repo, "backend/src/sidecar.ts")],
-  outfile: join(backend, "sidecar.mjs"),
+  entryPoints: [join(repo, "backend/src/sidecar.ts"), join(repo, "backend/src/copy-library.ts")],
+  outdir: backend,
+  outExtension: { ".js": ".mjs" },
   // Optional MongoDB packages. The driver works without them.
   external: [
     "@aws-sdk/credential-providers", "@mongodb-js/zstd", "gcp-metadata", "kerberos",
