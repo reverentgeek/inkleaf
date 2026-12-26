@@ -5,6 +5,7 @@ use tauri::{
 };
 use std::collections::HashMap;
 
+mod log;
 mod setup;
 mod sidecar;
 

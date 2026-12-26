@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +52,8 @@ function windows() {
   return JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e", script], { encoding: "utf8" }));
 }
 
+const logFile = join(root, "Library/Logs", ID, "backend.log");
+const log = () => readFile(logFile, "utf8");
 const clearLibrary = async () => {
   for (const suffix of ["", "-wal", "-shm"])
     await rm(join(data, "inkleaf.db" + suffix), { force: true });
@@ -145,6 +147,9 @@ const driver = `
   const shown = (text) => document.body.innerText.includes(text);
   const save = (title) => fetch(api, { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ title, markdown: "", tags: [], notebookId: "default" }) });
+  // The test prints these titles if it fails.
+  addEventListener("error", (e) => save("Page error " + e.message));
+  addEventListener("unhandledrejection", (e) => save("Page error " + e.reason));
   const listed = async () => (await fetch(api).then((r) => r.json(), () => [])).map((n) => n.title);
   while (!(await listed()).includes("Linked note")) await new Promise((r) => setTimeout(r, 100));
   // The page may have loaded its list before the test created the note.
@@ -153,7 +158,10 @@ const driver = `
     location.reload();
     await new Promise(() => {});
   }
-  while (!shown("Linked note")) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 1; !shown("Linked note"); i++) {
+    if (i % 200 === 0) await save("Page still shows " + document.visibilityState + " " + document.body.innerText.slice(0, 300));
+    await new Promise((r) => setTimeout(r, 50));
+  }
   await save("Page at " + location.origin + " " + performance.timeOrigin);
   while (!(await listed()).includes("Please quit " + location.origin + new URL(api).port)) await new Promise((r) => setTimeout(r, 100));
   await window.__TAURI_INTERNALS__.invoke("desktop_test_quit");
@@ -263,10 +271,22 @@ try {
   const note = await create(first, "Linked note");
   await create(first, "Source note", `[Linked note](inkleaf:note/${note._id})`);
   // The parser is a second Node process inside the signed app.
+  await until("the sync failure in the log", async () =>
+    /^\S+Z Sync failed: Mongo\w+/m.test(await log()) && /ECONNREFUSED/.test(await log()),
+  );
+  // A request the backend can't parse quotes its text in the error.
+  await fetch(first.api + "/notes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "Private words {",
+  });
   await until("the link index", async () =>
     JSON.stringify(await get(`${first.api}/notes/${note._id}/links`)).includes("Source note"),
   );
-  await until("the page to save a note", () => pageReports(first));
+  await until("the page to save a note", () => pageReports(first)).catch(async (error) => {
+    console.error(await titles(first), "\n" + (await log()));
+    throw error;
+  });
   await assert.rejects(readFile(join(root, "wrong.db")), { code: "ENOENT" });
 
   const second = open();
@@ -281,6 +301,10 @@ try {
   });
   first.backend = backendPid(first);
   assert.ok((await titles(first)).includes("Source note"));
+
+  await until("the crash in the log", async () =>
+    /The backend stopped by itself \(signal: 9 .*\n\S+ Restarting the backend/.test(await log()),
+  );
 
   const quitting = Date.now();
   await create(first, "Please quit tauri://localhost" + first.port);
@@ -301,6 +325,14 @@ try {
   const failed = open();
   assert.equal(await exitCode(failed), 1);
   assert.match(failed.output, /stopped before it was ready/);
+  assert.ok(failed.output.includes(logFile), "the error must say where the log is");
+  const written = await log();
+  assert.match(written, /The backend stopped unexpectedly: Error \(code=ERR_SQLITE_ERROR, errcode=14, unable to open database file\)/);
+  assert.match(written, /^\S+Z Inkleaf \d+\.\d+\.\d+ is starting$/m);
+  for (const text of [root, "Linked note", "Source note", "Kept from before", "Private words", "old library"])
+    assert.ok(!written.includes(text), `the log contains "${text}"`);
+  assert.equal((await stat(logFile)).mode & 0o777, 0o600);
+  if (process.env.SHOW_LOG) console.log(written);
 
   // The alert opens in front of other windows, so only CI shows it. macOS
   // draws it in a process of its own, not in the app.

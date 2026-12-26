@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { logError } from "../log.js";
 import { NoteTooLargeError } from "../services/notes.service.js";
 
 export function errorHandler(
@@ -20,11 +21,10 @@ export function errorHandler(
     return;
   }
 
-  console.error("Error:", err.message);
-  console.error(err.stack);
+  logError("Request failed:", err);
 
   // Keep driver/Atlas details (hostnames, cluster names, credentials in
-  // connection errors) out of the response body — the full error is logged.
+  // connection errors) out of the response body — logged instead.
   res.status(500).json({
     error: "Internal server error",
   });

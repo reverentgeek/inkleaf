@@ -186,6 +186,10 @@ For Atlas sync and embeddings, put a `.env` file in that folder. With the same
 cluster settings as before, sync carries on where it was.
 `PORT` and `SQLITE_PATH` in it are ignored.
 
+The backend's output goes to `~/Library/Logs/com.inkleaf.app/backend.log`, which
+starts over at 1 MB and keeps one older file, `backend.old.log`. It holds error
+types, codes and note IDs, but not note text, titles or connection strings.
+
 ## How it all connects
 
 ```text
