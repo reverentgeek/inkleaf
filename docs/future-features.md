@@ -101,7 +101,7 @@ To fix before shipping a sidecar. The first four apply only to Bun:
 - [x] Stop the backend if the app crashes. The app holds the backend's stdin open, and the backend stops when it closes.
 - [x] Raise the minimum macOS version to 13.5 for the app that ships Node 26. Only `pnpm build:standalone` does. Other builds still declare 13.3.
 - [x] Choose a free port at launch and tell the webview which one. The app starts the backend with `PORT=0`, reads the port it reports and limits its CSP to it. A lock file replaces the port collision that used to stop a second copy.
-- [ ] Offer to import an existing library. The standalone app starts with an empty one in the app-data folder.
+- [x] Offer to copy an existing library into the app-data folder on first launch.
 - [ ] Write backend errors to a log file. An app opened from the Dock discards them.
 
 Still to check:

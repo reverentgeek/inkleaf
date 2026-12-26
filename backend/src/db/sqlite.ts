@@ -213,13 +213,24 @@ function configureLocking(database: DatabaseSync): void {
   }
 }
 
+/** Opens a store and brings its schema up to date. The caller closes it. */
+export function openStore(path: string): DatabaseSync {
+  const store = new DatabaseSync(path);
+  try {
+    configureLocking(store);
+    store.exec(SCHEMA);
+    migrate(store);
+    return store;
+  } catch (error) {
+    store.close();
+    throw error;
+  }
+}
+
 export function getSqlite(): DatabaseSync {
   if (db) return db;
   mkdirSync(dirname(config.sqlitePath), { recursive: true });
-  db = new DatabaseSync(config.sqlitePath);
-  configureLocking(db);
-  db.exec(SCHEMA);
-  migrate(db);
+  db = openStore(config.sqlitePath);
   console.log(`Local SQLite store ready at ${config.sqlitePath}`);
   return db;
 }

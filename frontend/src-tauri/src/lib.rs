@@ -5,6 +5,7 @@ use tauri::{
 };
 use std::collections::HashMap;
 
+mod setup;
 mod sidecar;
 
 /// Port of a backend that didn't start on the default one. Only a port, so
@@ -77,7 +78,9 @@ pub fn run() {
     let sidecar = match &given {
         Some(_) => None,
         None => match sidecar::start(&context) {
-            Ok(sidecar) => sidecar,
+            Ok(sidecar::Start::None) => None,
+            Ok(sidecar::Start::Running(sidecar)) => Some(sidecar),
+            Ok(sidecar::Start::NewLibrary(library)) => return setup::run(context, library),
             Err(message) => return show_startup_error(context, message),
         },
     };
