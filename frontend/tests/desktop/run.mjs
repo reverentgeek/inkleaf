@@ -1,3 +1,4 @@
+import { chooseAction } from "../menu.mjs";
 // Launch the actual macOS binary three times on a private origin. Test code and
 // the file picker substitute live only in this temporary Vite build.
 import assert from "node:assert/strict";
@@ -114,7 +115,7 @@ async function exportFromChromium(url) {
   try {
     const page = await browser.newPage({ acceptDownloads: true });
     await page.goto(url);
-    await page.getByRole("button", { name: "Export library" }).click();
+    await chooseAction(page, "Export library…");
     const dialog = page.getByRole("dialog", { name: "Export library" });
     await dialog.getByRole("checkbox").check();
     const [download] = await Promise.all([

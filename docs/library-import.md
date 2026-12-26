@@ -1,6 +1,6 @@
 # Library import
 
-**Import library** adds notes from a [library archive](library-export.md) to this device. Open it from the archive-restore button in the header or **File › Import Library…** in the desktop app. The single-note **Import Markdown…** command is unchanged.
+**Import library** adds notes from a [library archive](library-export.md) to this device. Open it from the **⋯** menu in the header or **File › Import Library…** in the desktop app. The single-note **Import Markdown…** command is unchanged.
 
 Import is additive. It never overwrites, moves to Trash or deletes an existing note. Every imported note gets a fresh ID, even on an empty device that may later join an existing Atlas database. Links between imported notes follow an explicit ID map. Restoring the original IDs for disaster recovery isn't supported.
 

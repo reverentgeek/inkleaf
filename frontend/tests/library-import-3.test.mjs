@@ -1,3 +1,4 @@
+import { chooseAction } from "./menu.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -137,7 +138,7 @@ test("an abandoned archive landing during the commit doesn't disturb the import"
     await held.promise;
     await route.fallback();
   });
-  await page.getByRole("button", { name: "Import library" }).click();
+  await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   await (await openChooser(page, dialog)).setFiles(asFile("slow.zip", slow));
   await page.waitForFunction(() => !!window.__files["slow.zip"]);

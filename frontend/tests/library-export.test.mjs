@@ -1,3 +1,4 @@
+import { chooseAction } from "./menu.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -132,7 +133,7 @@ test("the UI exports a valid archive with exact bodies and opt-in Trash", async 
   await api(`/notes/${purged._id}/permanent`, "DELETE");
 
   const page = await openApp(t);
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await dialog.getByText("unsaved drafts and settings aren’t included").waitFor();
   const trashBox = dialog.getByLabel("Include 1 note in Trash");
@@ -170,7 +171,7 @@ test("the UI exports a valid archive with exact bodies and opt-in Trash", async 
   await dialog.waitFor({ state: "detached" });
 
   // Opt in to Trash.
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   await dialog.getByLabel("Include 1 note in Trash").check();
   entries = await downloadArchive(page, () =>
     dialog.getByRole("button", { name: `Export ${count + 1} notes` }).click(),
@@ -198,7 +199,7 @@ test("unsaved drafts are listed and only saved versions are exported", async (t)
   await page.getByPlaceholder("Note title").fill("Draft title");
   await page.getByText("Save failed", { exact: true }).waitFor();
 
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await dialog.getByRole("button", { name: "Export 1 note" }).click();
   const list = dialog.getByRole("list", { name: "Notes with unsaved changes" });
@@ -236,7 +237,7 @@ test("cancelling releases the snapshot and downloads nothing", async (t) => {
   const deleted = page.waitForRequest(
     (r) => r.method() === "DELETE" && r.url().includes("/api/library/exports/"),
   );
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await dialog.getByRole("button", { name: "Export 3 notes" }).click();
   await requested.promise;
@@ -262,7 +263,7 @@ test("a library over the limit fails visibly before any download", async (t) => 
       json: { error: "Too large", code: "EXPORT_TOO_LARGE" },
     }),
   );
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await dialog.getByRole("button", { name: "Export 1 note" }).click();
   await dialog
@@ -287,7 +288,7 @@ test("a lost page reply is retried with the same cursor", async (t) => {
     if (cursors.length === 1) return route.abort("connectionreset");
     return route.fulfill({ response });
   });
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   const entries = await downloadArchive(page, () =>
     dialog.getByRole("button", { name: "Export 1 note" }).click(),
@@ -319,7 +320,7 @@ test("Escape while saving pending edits stops before any snapshot", async (t) =>
   });
   await page.locator("[data-note-row]").filter({ hasText: "Pending" }).click();
   await page.getByPlaceholder("Note title").fill("Pending edit");
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await dialog.getByRole("button", { name: "Export 1 note" }).click();
   await saving.promise;
@@ -364,7 +365,7 @@ test("notes too large for one JSON request export without a warning", async (t) 
   page.on("request", (r) => {
     if (r.url().includes("/api/library/preflight")) preflights++;
   });
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   const entries = await downloadArchive(page, () =>
     dialog.getByRole("button", { name: "Export 2 notes" }).click(),
@@ -386,7 +387,7 @@ test("notes over the 8 MB note limit are flagged before and after export", async
     .prepare("INSERT INTO notes (id, title, markdown, tags, notebook_id, created_at, updated_at) VALUES (?, 'From Atlas', ?, '[]', 'default', ?, ?)")
     .run("d".repeat(24), "x".repeat(8 * 1024 * 1024 + 1), at, at);
   const page = await openApp(t);
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await dialog.locator("[data-over-limit]").getByText("This note is larger than the 8 MB note limit").waitFor();
   await dialog.locator("[data-over-limit]").getByText("From Atlas").waitFor();
@@ -426,7 +427,7 @@ test("leaving the page mid-export releases the snapshot with a keepalive DELETE"
       return original(input, init);
     };
   });
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await dialog.getByRole("button", { name: "Export 3 notes" }).click();
   await requested.promise;
@@ -457,7 +458,7 @@ test("metadata too large for an importable manifest stops the export", async (t)
   const page = await openApp(t, 60000);
   let downloads = 0;
   page.on("download", () => downloads++);
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await dialog.getByRole("button", { name: "Export 35 notes" }).click();
   const alert = dialog.getByRole("alert");
@@ -475,7 +476,7 @@ test("a note with too much metadata to import is named after the export", async 
     .run("e".repeat(24), JSON.stringify(["t".repeat(1024 * 1024)]));
   const page = await openApp(t);
   page.setDefaultTimeout(30000);
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   const entries = await downloadArchive(page, () =>
     dialog.getByRole("button", { name: "Export 2 notes" }).click(),
@@ -516,7 +517,7 @@ test("in the desktop app, an unanswered save dialog can be cancelled and never d
           : Promise.reject(new Error(command)),
     };
   });
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   const start = dialog.getByRole("button", { name: "Export 1 note" });
   await start.click();
@@ -555,7 +556,7 @@ test("notes import refuses because of their links are named after the export", a
   notes.forEach(([title, body], i) => insert.run(String(i + 1).repeat(24), title, body, i));
   const page = await openApp(t);
   page.setDefaultTimeout(30000);
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await downloadArchive(page, () => dialog.getByRole("button", { name: "Export 5 notes" }).click());
   await dialog.getByRole("status").getByText("Exported 5 notes").waitFor();
@@ -578,7 +579,7 @@ test("a long list of notes import refuses says how many more there are", async (
   for (let i = 1; i <= 25; i++) insert.run(i.toString(16).padStart(24, "0"), `Note ${i}`, tags, i);
   const page = await openApp(t);
   page.setDefaultTimeout(30000);
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   await downloadArchive(page, () => dialog.getByRole("button", { name: "Export 25 notes" }).click());
   const refused = dialog.locator("[data-export-refused]");
@@ -648,7 +649,7 @@ test("a Markdown export never damages the file it replaces, or says so", async (
       ([files, settings]) => Object.assign(window.__disk, { files, refuseTemp: false, failWrites: false, failLstat: false, path: "/h/a.md" }, settings),
       [files, settings],
     );
-    await page.locator('button[title^="Export note"]').click();
+    await chooseAction(page, "Export this note…");
     if (expected) await page.getByText(expected).waitFor();
     else await page.waitForFunction(() => Object.values(window.__disk.files).some((f) => f.text.includes("new text")) && !Object.keys(window.__disk.files).some((f) => f.includes("partial")));
     if (expected) {

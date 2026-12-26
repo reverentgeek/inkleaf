@@ -1,6 +1,6 @@
 # Library export
 
-**Export library** saves every saved note as Markdown in one ZIP archive. Open it from the archive button in the header or **File › Export Library…** in the desktop app. The single-note **Export as Markdown** command also writes a temporary file first in the desktop app. Outside your home folder or in a hidden folder the capability refuses the temporary file, so it writes a new file directly there and tells you if that file may be incomplete. It never opens an existing file for writing. If it can't replace one by renaming, or the file is a symbolic link or read-only, it stops and asks for a new name.
+**Export library** saves every saved note as Markdown in one ZIP archive. Open it from the **⋯** menu in the header or **File › Export Library…** in the desktop app. The single-note **Export as Markdown** command also writes a temporary file first in the desktop app. Outside your home folder or in a hidden folder the capability refuses the temporary file, so it writes a new file directly there and tells you if that file may be incomplete. It never opens an existing file for writing. If it can't replace one by renaming, or the file is a symbolic link or read-only, it stops and asks for a new name.
 
 The archive holds current saved note content only. It isn't a full device backup. Revision history, unsaved drafts, embeddings, credentials, sync metadata, saved searches and preferences are left out.
 

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { fulfillApi } from "./atlas-status.mjs";
 import { strToU8, zipSync } from "fflate";
+import { chooseAction } from "./menu.mjs";
 
 Object.assign(process.env, {
   SQLITE_PATH: ":memory:",
@@ -70,7 +71,7 @@ export async function openApp(t, { timeout = 10000, init } = {}) {
     return route.fulfill({ path: fileURLToPath(new URL("../dist" + file, import.meta.url)) });
   });
   await page.goto("http://localhost:5173/");
-  await page.getByRole("button", { name: "Import library" }).waitFor();
+  await page.getByRole("button", { name: "More actions" }).waitFor();
   return page;
 }
 
@@ -86,7 +87,7 @@ export const row = (id) => getSqlite().prepare("SELECT * FROM notes WHERE id = ?
 export const link = (label, id) => `[${label}](inkleaf:note/${id})`;
 
 export async function exportArchive(page, includeTrash = false) {
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   if (includeTrash) await dialog.getByRole("checkbox").check();
   const [download] = await Promise.all([
@@ -102,7 +103,7 @@ export async function exportArchive(page, includeTrash = false) {
 
 export async function chooseArchive(page, bytes, name = "library.zip") {
   // Not by role: that takes 20 seconds beside a sidebar of 10,000 notes.
-  await page.locator('button[aria-label="Import library"]').click();
+  await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"),

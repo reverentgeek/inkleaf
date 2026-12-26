@@ -1,3 +1,4 @@
+import { chooseAction } from "./menu.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -118,7 +119,7 @@ test("the reference large notes export, import in chunks, and save after an edit
   const archive = await exportArchive(page);
   reset();
   await page.reload();
-  await page.getByRole("button", { name: "Import library" }).waitFor();
+  await page.getByRole("button", { name: "More actions" }).waitFor();
 
   // The first attempt of one chunk is lost after the server stored it; a
   // second chunk's first attempt never arrives. Both are retried.
@@ -387,7 +388,7 @@ test("dismissing the picker returns to the start", async (t) => {
       };
     },
   });
-  await page.getByRole("button", { name: "Import library" }).click();
+  await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   await dialog.getByRole("button", { name: "Choose archive…" }).click();
   await page.waitForFunction(() => !!window.__picker);

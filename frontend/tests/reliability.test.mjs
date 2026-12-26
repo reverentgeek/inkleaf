@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { fulfillApi } from "./atlas-status.mjs";
+import { chooseAction } from "./menu.mjs";
 
 Object.assign(process.env, {
   SQLITE_PATH: ":memory:",
@@ -83,7 +84,7 @@ test("Preview, title and tag changes save the latest merged draft", async (t) =>
   await page.getByRole("button", { name: "Preview" }).click();
   await page.locator(".markdown-preview").getByText("Edited rapidly").waitFor();
   await title.fill("Changed title");
-  const tag = page.getByPlaceholder("Add tags...");
+  const tag = page.getByPlaceholder("Add tag");
   await tag.fill("work");
   await tag.press("Enter");
   await page.getByText("Saved locally", { exact: true }).waitFor();
@@ -404,10 +405,11 @@ async function openHistory(t, name) {
   const { page, editor } = view;
   await editor.fill("Second saved version");
   await page.getByText("Saved locally", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "History", exact: true }).click();
+  await chooseAction(page, "Revision history");
   const dialog = page.getByRole("dialog", { name: "Revision history" });
   await dialog.getByRole("button").filter({ hasText: name }).click();
   await dialog.getByText("Initial body", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Current version" }).click();
   await dialog.getByText("Second saved version", { exact: true }).waitFor();
   return { ...view, dialog };
 }
@@ -464,7 +466,7 @@ test("a failed draft blocks replacement and survives restoring a copy", async (t
   );
   await editor.fill("Keep my unfinished draft");
   await page.getByText("Save failed", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "History", exact: true }).click();
+  await chooseAction(page, "Revision history");
   await dialog.getByRole("button").filter({ hasText: "History draft" }).click();
   assert.ok(
     await dialog

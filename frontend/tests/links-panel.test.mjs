@@ -8,6 +8,7 @@ import {
   linkTo,
   openApp,
   pullRemote,
+  repair,
   selectNote,
   settle,
   startHarness,
@@ -54,7 +55,7 @@ test("Create and link works offline and a lost reply is replayed, not repeated",
   assert.match(await attention(page).first().innerText(), /Not linked/);
 
   const bodies = await loseFirstCreateReply(page, source._id);
-  await attention(page).getByRole("button", { name: "Create and link…" }).click();
+  await repair(page, attention(page), "Create and link…");
   const dialog = page.getByRole("dialog", { name: "Link “Seedlings”" });
   await dialog.getByRole("combobox", { name: "New note title" }).waitFor();
   await dialog.getByRole("button", { name: "Create and link" }).click();
@@ -116,7 +117,7 @@ test("edits typed while a note is created are kept, and failures change nothing"
   await page.route(`**/api/notes/${source._id}/links/create`, (route) =>
     route.fulfill({ status: 400, json: { error: "no", code: "NOT_A_LINK" } }),
   );
-  await attention(page).getByRole("button", { name: "Create and link…" }).click();
+  await repair(page, attention(page), "Create and link…");
   let dialog = page.getByRole("dialog", { name: "Link “Compost”" });
   await dialog.getByRole("button", { name: "Create and link" }).click();
   await page.getByText("Couldn’t create the note. Nothing was changed.").waitFor();
@@ -136,7 +137,7 @@ test("edits typed while a note is created are kept, and failures change nothing"
     await held;
     await route.fulfill({ response });
   });
-  await attention(page).getByRole("button", { name: "Create and link…" }).click();
+  await repair(page, attention(page), "Create and link…");
   dialog = page.getByRole("dialog", { name: "Link “Compost”" });
   await dialog.getByRole("button", { name: "Create and link" }).click();
   await dialog.getByRole("button", { name: "Creating…" }).waitFor();
@@ -182,7 +183,7 @@ test("a create whose replies are all lost is replayed before the next save", asy
       await route.fetch({ url: `${harness.base}/api/notes/${source._id}/links/create` });
     await route.abort("connectionreset");
   });
-  await attention(page).getByRole("button", { name: "Create and link…" }).click();
+  await repair(page, attention(page), "Create and link…");
   const dialog = page.getByRole("dialog", { name: "Link “Medlars”" });
   await dialog.getByRole("button", { name: "Create and link" }).click();
   await page.getByText("The new note may have been created, but the reply was lost.").waitFor();
@@ -226,7 +227,7 @@ async function dropCreates(page, sourceId) {
 
 async function uncertainCreate(page, sourceId, title) {
   const network = await dropCreates(page, sourceId);
-  await attention(page).getByRole("button", { name: "Create and link…" }).click();
+  await repair(page, attention(page), "Create and link…");
   const dialog = page.getByRole("dialog", { name: `Link “${title}”` });
   await dialog.getByRole("button", { name: "Create and link" }).click();
   await page.getByText("The new note may have been created, but the reply was lost.").waitFor();
@@ -358,7 +359,13 @@ test("trash and permanent deletion leave repairable links and never rebind by ti
   await pullRemote(page);
   const item = attention(page).filter({ hasText: "Ledger" });
   await item.getByText("In Trash", { exact: true }).waitFor();
-  await item.getByRole("button", { name: "Open in Trash" }).waitFor();
+  await repair(page, item);
+  const trashed = page.getByRole("dialog", { name: "Repair link" });
+  await trashed.getByRole("button", { name: "Open in Trash" }).click();
+  await trashed.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Delete forever" }).last().waitFor();
+  await page.locator("aside").getByRole("button").first().click();
+  await selectNote(page, source.title);
   // A link that needs attention isn't listed again under Outgoing.
   assert.equal(await panel(page).getByRole("button", { name: /link text “Ledger”/ }).count(), 0);
   await page.getByRole("button", { name: "Split", exact: true }).click();
@@ -377,7 +384,9 @@ test("trash and permanent deletion leave repairable links and never rebind by ti
   assert.equal(await dialog.getByRole("button", { name: "Link selected note" }).isDisabled(), true);
   await page.keyboard.press("Enter");
   assert.equal(await dialog.isVisible(), true);
-  await dialog.getByRole("button", { name: "Leave unresolved" }).click();
+  // Only the panel can remember a link as left unresolved.
+  assert.equal(await dialog.getByRole("button", { name: "Leave unresolved" }).count(), 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
   await settle(600);
   assert.equal((await notes("/notes/" + source._id)).markdown, source.markdown);
 
@@ -399,15 +408,18 @@ test("malformed links are listed for repair with their source text", async (t) =
   const { page } = await openApp(t, harness);
   await selectNote(page, "Malformed host");
   const item = attention(page).filter({ hasText: "Broken link" });
-  await item.locator("code", { hasText: malformed }).waitFor();
-  await item.getByRole("button", { name: "Show" }).click();
+  await repair(page, item);
+  const dialog = page.getByRole("dialog", { name: "Repair link" });
+  await dialog.locator("code", { hasText: malformed }).waitFor();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await repair(page, item, "Show in note");
   const selected = await page.evaluate(() => {
     const view = document.querySelector(".cm-content").cmTile.root.view;
     const { from, to } = view.state.selection.main;
     return view.state.sliceDoc(from, to);
   });
   assert.equal(selected, malformed);
-  await item.getByRole("button", { name: "Leave unresolved" }).click();
+  await repair(page, item, "Leave unresolved");
   await panel(page).getByText("Nothing to fix.").waitFor();
   assert.equal((await notes("/notes/" + source._id)).markdown, source.markdown);
 });
@@ -445,13 +457,13 @@ for (const theme of ["dark", "light"]) {
     );
     await selectNote(page, `Key source ${theme}`);
     await page.getByRole("button", { name: "Split", exact: true }).click();
-    const toggle = page.getByRole("button", { name: "Links", exact: true });
+    const toggle = page.getByRole("button", { name: "Links and related notes" });
     await toggle.focus();
     await page.keyboard.press("Enter");
     const drawer = page.getByRole("dialog", { name: "Links" });
     await drawer.waitFor();
     // Tab reaches the repair actions inside the drawer.
-    const choose = drawer.getByRole("button", { name: "Choose existing…" });
+    const choose = drawer.getByTestId("attention-item").getByRole("button");
     for (let i = 0; i < 20 && !(await choose.evaluate((el) => el === document.activeElement)); i++)
       await page.keyboard.press("Tab");
     assert.equal(await choose.evaluate((el) => el === document.activeElement), true);

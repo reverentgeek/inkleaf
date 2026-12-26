@@ -131,7 +131,7 @@ const mark = (label) => {
 };
 async function importLibrary() {
   mark("start");
-  await until("import button", () => query('button[aria-label="Import library"]'));
+  await until("import button", () => query('button[aria-label="More actions"]'));
   // The listener subscribes after mount, and an empty library renders no
   // rows to wait for, so click again until the dialog opens.
   const dialog = await until("import dialog", async () => {
@@ -296,7 +296,14 @@ async function recoverDraft() {
       query(".markdown-preview")?.textContent.includes("Edited offline"),
     );
     await status("Save failed");
-    query('button[title^="Export note"]').click();
+    query('button[aria-label="More actions"]').click();
+    (
+      await until("export action", () =>
+        [...document.querySelectorAll("[role=menuitem]")].find((item) =>
+          item.textContent.startsWith("Export this note"),
+        ),
+      )
+    ).click();
     // Wait for the native fs plugin to finish before simulating a crash.
     await until(
       "export",

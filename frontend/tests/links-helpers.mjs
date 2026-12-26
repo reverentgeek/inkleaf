@@ -209,6 +209,13 @@ export async function clickEditorText(page, text, modifier) {
   if (modifier) await page.keyboard.up(modifier);
 }
 
+/** Opens the repair dialog from a problem link in the panel, then presses `action`. */
+export async function repair(page, item, action) {
+  await item.getByRole("button").click();
+  if (action)
+    await page.getByRole("dialog").getByRole("button", { name: action, exact: true }).click();
+}
+
 export const linkTo = (label, id) => `[${label}](inkleaf:note/${id})`;
 
 /** Edits the editor as another input source would, outside the dialog. */

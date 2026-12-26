@@ -70,7 +70,7 @@ The first change in a five-minute editing interval saves the previous version in
 
 ### Using history
 
-1. Open **History** and select a timestamp. The comparison uses the last saved note. Unsaved drafts stay separate.
+1. Choose **Revision history** from the **⋯** menu and select a timestamp. Switch between **Saved version** and **Current version**. The comparison uses the last saved note. Unsaved drafts stay separate.
 2. Choose **Restore as copy** to create a separate note with the earlier contents and a new ID. The original keeps its history.
 3. To replace the original, save or discard any pending draft and confirm **Replace current note**. The server checks the version you saw. If the note changed, reopen history to compare again or restore a copy.
 

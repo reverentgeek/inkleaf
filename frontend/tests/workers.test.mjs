@@ -1,3 +1,4 @@
+import { chooseAction } from "./menu.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -65,7 +66,7 @@ async function assertRanInWorker({ page, inlineChunks, warnings }, name) {
 }
 
 async function exportArchive(page) {
-  await page.getByRole("button", { name: "Export library" }).click();
+  await chooseAction(page, "Export library…");
   const dialog = page.getByRole("dialog", { name: "Export library" });
   const [download] = await Promise.all([
     page.waitForEvent("download"),
@@ -77,7 +78,7 @@ async function exportArchive(page) {
 }
 
 async function chooseArchive(page, buffer) {
-  await page.getByRole("button", { name: "Import library" }).click();
+  await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"),
@@ -119,7 +120,7 @@ test("library import scans in the worker", async (t) => {
 async function pickArchive(page, buffer) {
   const dialog = page.getByRole("dialog", { name: "Import library" });
   if (!(await dialog.isVisible()))
-    await page.getByRole("button", { name: "Import library" }).click();
+    await chooseAction(page, "Import library…");
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"),
     dialog.getByRole("button", { name: "Choose archive…" }).click(),
@@ -428,7 +429,7 @@ test("a worker that never loads is given up on in every channel", async (t) => {
   assert.deepEqual(formats.map((w) => w.jobs.length), [1]);
 
   const before = (await workers(page)).length;
-  await page.getByRole("button", { name: "Import library" }).click();
+  await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"),

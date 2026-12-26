@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CornerUpLeft, ArrowUpRight } from "lucide-react";
+import { AlertTriangle, ChevronRight, CornerUpLeft, ArrowUpRight } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 import { api, type LinkContext, type NoteLinksResponse } from "../../api/client";
 import {
@@ -202,7 +202,6 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
   const requestReveal = useAppStore((s) => s.requestReveal);
   const setActiveNoteId = useAppStore((s) => s.setActiveNoteId);
   const dismissedKeys = useAppStore((s) => s.dismissedLinks);
-  const setLinkDismissed = useAppStore((s) => s.setLinkDismissed);
   const dismissed = useMemo(() => new Set(dismissedKeys), [dismissedKeys]);
   const [showDismissed, setShowDismissed] = useState(false);
   const [shown, setShown] = useState({ attention: LIST_PAGE, outgoing: LIST_PAGE });
@@ -316,63 +315,33 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
           )}
           <ul>
             {visibleAttention.slice(0, shown.attention).map((t) => (
-              <li
-                key={keyOf(t)}
-                className="rounded-lg px-2 py-1.5 hover:bg-ink-bg-secondary/40"
-                data-testid="attention-item"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-ink-text-secondary">
-                    {t.label || t.title || "Link"}
+              <li key={keyOf(t)} data-testid="attention-item">
+                <button
+                  aria-haspopup="dialog"
+                  title={
+                    t.problem === "malformed" || !t.context
+                      ? t.literal
+                      : `${t.context.before}${t.context.text}${t.context.after}`
+                  }
+                  onClick={() =>
+                    setLinkRequest({
+                      token: asToken(t),
+                      problem: t.problem,
+                      dismissKey: keyOf(t),
+                    })
+                  }
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-ink-bg-secondary/50 outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-ink-text-secondary">
+                      {t.label || t.title || "Link"}
+                    </span>
+                    <span className="block text-[11px] text-ink-text-muted">
+                      {problemLabel[t.problem]}
+                    </span>
                   </span>
-                  <span className="ml-auto shrink-0 rounded bg-ink-bg-secondary px-1.5 text-[10px] text-ink-text-muted">
-                    {problemLabel[t.problem]}
-                  </span>
-                </div>
-                {t.problem === "malformed" ? (
-                  <code className="block truncate text-[11px] text-ink-text-muted">
-                    {t.literal}
-                  </code>
-                ) : (
-                  <Excerpt context={t.context} />
-                )}
-                <div className="mt-1 flex flex-wrap gap-1">
-                  <PanelButton
-                    onClick={() => setLinkRequest({ token: asToken(t), problem: t.problem })}
-                  >
-                    Choose existing…
-                  </PanelButton>
-                  {t.problem !== "trashed" && (
-                    <PanelButton
-                      onClick={() =>
-                        setLinkRequest({ token: asToken(t), problem: t.problem, create: true })
-                      }
-                    >
-                      Create and link…
-                    </PanelButton>
-                  )}
-                  {t.problem === "trashed" && t.targetId && (
-                    <PanelButton
-                      onClick={() => {
-                        const state = useAppStore.getState();
-                        state.setSidebarView("trash");
-                        state.setActiveNoteId(t.targetId);
-                      }}
-                    >
-                      Open in Trash
-                    </PanelButton>
-                  )}
-                  <PanelButton onClick={() => revealToken(asToken(t))}>Show</PanelButton>
-                  {dismissed.has(keyOf(t)) ? (
-                    <PanelButton onClick={() => setLinkDismissed(keyOf(t), false)}>
-                      Needs attention
-                    </PanelButton>
-                  ) : (
-                    <PanelButton onClick={() => setLinkDismissed(keyOf(t), true)}>
-                      Leave unresolved
-                    </PanelButton>
-                  )}
-                </div>
+                  <ChevronRight size={14} className="shrink-0 text-ink-text-faint" />
+                </button>
               </li>
             ))}
           </ul>

@@ -10,6 +10,7 @@ import {
   linkTo,
   openApp,
   opened,
+  repair,
   selectNote,
   settle,
   startHarness,
@@ -45,7 +46,7 @@ test("Leave unresolved persists per device until the link changes", async (t) =>
   await attention(page).nth(2).waitFor();
   await page.keyboard.press("Escape");
   // Dismiss the second Walnut only.
-  await attention(page).nth(1).getByRole("button", { name: "Leave unresolved" }).click();
+  await repair(page, attention(page).nth(1), "Leave unresolved");
   assert.equal(await attention(page).count(), 2);
   await panel(page).getByRole("button", { name: "Show 1 left unresolved" }).waitFor();
   const stored = await prefs(page);
@@ -65,7 +66,7 @@ test("Leave unresolved persists per device until the link changes", async (t) =>
     .locator("xpath=..")
     .getByRole("button", { name: "Add to favorites" })
     .click();
-  await attention(other).last().getByRole("button", { name: "Leave unresolved" }).click();
+  await repair(other, attention(other).last(), "Leave unresolved");
   await page.waitForFunction(
     () => document.querySelectorAll("[data-testid=attention-item]").length === 1,
   );
@@ -79,7 +80,7 @@ test("Leave unresolved persists per device until the link changes", async (t) =>
   await panel(page).getByRole("button", { name: "Show 2 left unresolved" }).click();
   assert.equal(await attention(page).count(), 3);
   assert.match(await attention(page).last().innerText(), /^Hazel/);
-  await attention(page).last().getByRole("button", { name: "Needs attention" }).click();
+  await repair(page, attention(page).last(), "Mark as needing attention");
   await panel(page).getByRole("button", { name: "Hide links left unresolved" }).click();
   assert.equal(await attention(page).count(), 2);
 
@@ -113,7 +114,7 @@ test("corrupt or full preference storage never blocks Leave unresolved", async (
       throw new DOMException("full", "QuotaExceededError");
     };
   });
-  await attention(page).getByRole("button", { name: "Leave unresolved" }).click();
+  await repair(page, attention(page), "Leave unresolved");
   await page.getByText(/Couldn’t remember/).waitFor();
   await panel(page).getByText("Nothing to fix.").waitFor();
 });
@@ -138,7 +139,7 @@ test("a version 1 record from before dismissals reads and upgrades in place", as
     .getByRole("button", { name: "Remove from favorites" })
     .waitFor();
   assert.equal(await page.getByText(/Couldn’t remember/).count(), 0);
-  await attention(page).getByRole("button", { name: "Leave unresolved" }).click();
+  await repair(page, attention(page), "Leave unresolved");
   await panel(page).getByText("Nothing to fix.").waitFor();
   const stored = await prefs(page);
   assert.equal(stored.version, 1);

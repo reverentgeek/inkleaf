@@ -1,3 +1,4 @@
+import { chooseAction } from "./menu.mjs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { strToU8 } from "fflate";
@@ -38,7 +39,7 @@ test("linked notes restore into an empty profile, and a second import reuses the
   const archive = await exportArchive(page, true);
   reset();
   await page.reload();
-  await page.getByRole("button", { name: "Import library" }).waitFor();
+  await page.getByRole("button", { name: "More actions" }).waitFor();
 
   let previewWrites = 0;
   page.on("request", (r) => {
@@ -192,7 +193,7 @@ test("an archive that is still opening can be cancelled, and never replaces a la
   const { slow, quick } = await twoArchives(page);
   const release = (name) => page.evaluate((n) => window.__files[n](), name);
   const opened = (name) => page.waitForFunction((n) => !!window.__files[n], name);
-  await page.getByRole("button", { name: "Import library" }).click();
+  await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   const cancelled = dialog.getByRole("status").getByText("Import cancelled. Nothing was imported.");
 
@@ -219,7 +220,7 @@ test("an archive that is still opening can be cancelled, and never replaces a la
 test("with two pickers open, only the latest is read and it stays cancellable", async (t) => {
   const page = await openApp(t, { init: holdFiles });
   const { slow, quick } = await twoArchives(page);
-  await page.getByRole("button", { name: "Import library" }).click();
+  await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   const cancelled = dialog.getByRole("status").getByText("Import cancelled. Nothing was imported.");
   const first = await openChooser(page, dialog);
