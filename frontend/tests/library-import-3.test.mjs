@@ -1,3 +1,4 @@
+import { chooseAction } from "./menu.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -137,7 +138,7 @@ test("an abandoned archive landing during the commit doesn't disturb the import"
     await held.promise;
     await route.fallback();
   });
-  await page.getByRole("button", { name: "Import library" }).click();
+  await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   await (await openChooser(page, dialog)).setFiles(asFile("slow.zip", slow));
   await page.waitForFunction(() => !!window.__files["slow.zip"]);
@@ -257,7 +258,7 @@ test("a reused note stays flagged on every later import that maps its target els
   await finishImport(dialog, "Imported 1 note · reused 1 existing note.");
   // Both are reused now, and Source still links to the first Target.
   dialog = await chooseArchive(page, archive);
-  await dialog.locator("[data-import-counts]").waitFor();
+  await dialog.locator("[data-import-summary]").waitFor();
   assert.equal((await counts(dialog))["Already in this library, unchanged"], 2);
   await dialog.locator("[data-import-reuse-warnings]").getByText("Source").waitFor();
 });
@@ -386,7 +387,7 @@ test("a reused note whose links still work isn't flagged when its target stays o
   const flags = (dialog) => dialog.locator("[data-import-reuse-warnings], [data-import-reuse-broken]").count();
   const review = async (bytes) => {
     const dialog = await chooseArchive(page, bytes);
-    await dialog.locator("[data-import-counts]").waitFor();
+    await dialog.locator("[data-import-summary]").waitFor();
     return dialog;
   };
   // The archive omits Target, which an earlier import brought in.

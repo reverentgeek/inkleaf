@@ -95,6 +95,8 @@ interface AppState {
   toggleTagsSection: () => void;
 
   // Right panel tab and the link actions it hosts.
+  sidePanelOpen: boolean;
+  setSidePanelOpen: (open: boolean) => void;
   sidePanelTab: "links" | "related";
   setSidePanelTab: (tab: "links" | "related") => void;
   linkRequest: LinkRequest | null;
@@ -327,6 +329,8 @@ export const useAppStore = create<AppState>((set) => ({
       return { tagsSectionOpen: next, ...savePreference("inkleaf-tags-open", String(next)) };
     }),
 
+  sidePanelOpen: true,
+  setSidePanelOpen: (sidePanelOpen) => set({ sidePanelOpen }),
   sidePanelTab: "links",
   setSidePanelTab: (sidePanelTab) => set({ sidePanelTab }),
   linkRequest: null,

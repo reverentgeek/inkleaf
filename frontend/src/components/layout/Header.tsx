@@ -1,27 +1,47 @@
 import { useState, useEffect, useCallback } from "react";
-import { Search, PanelLeftClose, PanelLeft, Sun, Moon, HelpCircle, FileInput, FileOutput, Archive, ArchiveRestore } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  FileInput,
+  FileOutput,
+  Keyboard,
+  Moon,
+  PanelLeft,
+  PanelLeftClose,
+  Search,
+  Sun,
+} from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
+import ActionMenu, { type MenuAction } from "../ActionMenu";
 import KeyboardShortcutsDialog from "../KeyboardShortcutsDialog";
 import LibraryExportDialog from "../LibraryExportDialog";
 import LibraryImportDialog from "../LibraryImportDialog";
 import SyncStatusIndicator from "../SyncStatusIndicator";
 import { useAppStore } from "../../stores/appStore";
 import { useImportExport } from "../../hooks/useImportExport";
-
-const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
+import { mod, shift } from "../../lib/shortcuts";
 
 interface HeaderProps {
-  title: string;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onOpenSearch: () => void;
+  /** Controls for the open note, beside the sidebar button. */
+  children?: React.ReactNode;
+  /** The button for the right panel. */
+  panelToggle?: React.ReactNode;
+  /** Menu actions for the open note. */
+  noteActions: MenuAction[];
 }
 
+// One bar for the app and the open note. It measures itself, because the
+// sidebar changes its width as much as the window does.
 export default function Header({
-  title,
   sidebarOpen,
   onToggleSidebar,
   onOpenSearch,
+  children,
+  panelToggle,
+  noteActions,
 }: HeaderProps) {
   const { theme, toggleTheme } = useAppStore();
   const {
@@ -63,8 +83,8 @@ export default function Header({
 
   return (
     <>
-    <header className="flex items-center justify-between px-4 py-2 border-b border-ink-border bg-ink-bg-primary/80 backdrop-blur-sm">
-      <div className="flex items-center gap-3">
+    <header className="@container relative z-20 border-b border-ink-border bg-ink-bg-primary">
+      <div className="flex items-center gap-2 px-4 py-2">
         <button
           onClick={onToggleSidebar}
           title={`Toggle sidebar (${mod}\\)`}
@@ -72,68 +92,49 @@ export default function Header({
         >
           {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
         </button>
-        <h1 className="text-sm font-medium text-ink-text-secondary truncate max-w-[300px]">
-          {title || "Inkleaf"}
-        </h1>
-      </div>
-      <div className="flex items-center gap-2">
-        <SyncStatusIndicator />
-        <button
-          onClick={importFile}
-          className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors"
-          title={`Import Markdown file (${mod}O)`}
-        >
-          <FileInput size={16} />
-        </button>
-        <button
-          onClick={exportActiveNote}
-          disabled={!canExport}
-          className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-text-muted disabled:cursor-not-allowed"
-          title={canExport ? `Export note as Markdown (${mod}S)` : "Select a note to export"}
-        >
-          <FileOutput size={16} />
-        </button>
-        <button
-          onClick={openLibraryExport}
-          className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors"
-          title="Export library as ZIP"
-          aria-label="Export library"
-        >
-          <Archive size={16} />
-        </button>
-        <button
-          onClick={openLibraryImport}
-          className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors"
-          title="Import library from ZIP"
-          aria-label="Import library"
-        >
-          <ArchiveRestore size={16} />
-        </button>
-        <div className="w-px h-4 bg-ink-border-strong mx-0.5" />
-        <button
-          onClick={toggleTheme}
-          className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors"
-          title="Toggle theme (Cmd+Shift+T)"
-        >
-          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
-        <button
-          onClick={() => setShortcutsOpen(true)}
-          className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors"
-          title={`Keyboard shortcuts (${navigator.platform.includes("Mac") ? "\u2318" : "Ctrl+"}/)` }
-        >
-          <HelpCircle size={16} />
-        </button>
-        <button
-          onClick={onOpenSearch}
-          className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-ink-bg-secondary hover:bg-ink-bg-elevated text-ink-text-muted text-sm transition-colors"
-        >
-          <Search size={14} />
-          <span>Search</span>
-          <kbd className="text-xs text-ink-text-faint bg-ink-bg-elevated px-1.5 py-0.5 rounded ml-1">
-            {navigator.platform.includes("Mac") ? "\u2318" : "Ctrl"}K
-          </kbd>
-        </button>
+        {children}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <SyncStatusIndicator />
+          {panelToggle}
+          <ActionMenu
+            items={[
+              ...noteActions,
+              noteActions.length ? null : [],
+              { label: "Import Markdown file…", icon: FileInput, shortcut: `${mod}O`, onSelect: importFile },
+              {
+                label: "Export this note…",
+                icon: FileOutput,
+                shortcut: `${mod}S`,
+                disabled: !canExport,
+                onSelect: exportActiveNote,
+              },
+              { label: "Import library…", icon: ArchiveRestore, onSelect: openLibraryImport },
+              { label: "Export library…", icon: Archive, onSelect: openLibraryExport },
+              null,
+              {
+                label: theme === "dark" ? "Light theme" : "Dark theme",
+                icon: theme === "dark" ? Sun : Moon,
+                shortcut: `${mod}${shift}T`,
+                onSelect: toggleTheme,
+              },
+              {
+                label: "Keyboard shortcuts",
+                icon: Keyboard,
+                shortcut: `${mod}/`,
+                onSelect: () => setShortcutsOpen(true),
+              },
+            ].flat()}
+          />
+          <button
+            onClick={onOpenSearch}
+            aria-label="Search"
+            title={`Search (${mod}K)`}
+            className="flex items-center gap-2 rounded-lg bg-ink-bg-secondary p-1.5 text-sm text-ink-text-muted transition-colors hover:bg-ink-bg-elevated @min-[640px]:px-3"
+          >
+            <Search size={16} />
+            <span className="hidden @min-[640px]:inline">Search</span>
+          </button>
+        </div>
       </div>
     </header>
     <KeyboardShortcutsDialog open={shortcutsOpen} onClose={closeShortcuts} />

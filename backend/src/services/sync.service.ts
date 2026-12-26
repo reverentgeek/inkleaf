@@ -66,6 +66,7 @@ export function getSyncStatus(): SyncStatus {
   ).c;
 
   return {
+    configured: !!config.mongodbUri,
     online,
     syncing,
     lastSyncAt: lastSyncAt?.toISOString() ?? null,

@@ -16,7 +16,7 @@ I've been living in Markdown for years. I wanted a personal note app that fully 
 
 ## What it looks like
 
-Here's the editor, the tag sidebar, and the semantic "Related Notes" panel, in both themes (`Cmd+Shift+T` toggles):
+Here's the editor, the tag sidebar, and the semantic "Related" panel, in both themes (`Cmd+Shift+T` toggles):
 
 ![Inkleaf in dark theme](docs/screenshot-dark.png)
 
@@ -202,7 +202,7 @@ The [search walkthrough](docs/hybrid-search.md) shows how Inkleaf checks the num
 
 **Saved locally** means the local server has written the note to SQLite. Cloud sync runs separately. After an interrupted save, open the same browser or desktop profile to recover your draft. Choose **Retry** to finish saving or **Save as copy** to keep a separate version if the original changed elsewhere. [How note saving works](docs/save-note.md) explains the recovery limits.
 
-Open **History** above the editor to compare a previous version with the saved note. **Restore as copy** creates a new note. **Replace current note** requires confirmation and keeps the displaced version in history. Resolve any pending draft before replacing the saved note.
+Choose **Revision history** from the **⋯** menu to compare a previous version with the saved note. **Restore as copy** creates a new note. **Replace current note** requires confirmation and keeps the displaced version in history. Resolve any pending draft before replacing the saved note.
 
 Inkleaf keeps up to 50 snapshots per note, grouping ordinary edits into five-minute intervals. History starts with edits made after upgrading. Atlas sync uploads recent snapshots first. Older versions can take several cycles to reach other devices. If revision uploads fail, note content can still sync while history stays queued on the original device. A lost device cannot supply edits that never synced. Permanent deletion removes history too, so keep a separate backup. See [revision history](docs/save-note.md#revision-history) for storage and upgrade details.
 

@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { fulfillApi } from "./atlas-status.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
+import { chooseAction } from "./menu.mjs";
 
 Object.assign(process.env, {
   SQLITE_PATH: ":memory:",
@@ -49,7 +51,7 @@ async function serve(page) {
       const response = await route.fetch({
         url: base + url.pathname + url.search,
       });
-      return route.fulfill({ response });
+      return fulfillApi(route, response);
     }
     if (url.pathname !== "/" && !url.pathname.startsWith("/assets/"))
       return route.abort();
@@ -541,7 +543,7 @@ test("Split collapses to the editor in narrow windows and restores on resize", a
       .locator("[data-pane=preview]")
       .evaluate((el) => getComputedStyle(el.closest(".bg-ink-bg-primary")).backgroundColor);
   const darkBg = await previewBg();
-  await page.getByTitle("Toggle theme (Cmd+Shift+T)").click();
+  await chooseAction(page, "Light theme");
   await page.waitForFunction(() => !document.documentElement.classList.contains("dark"));
   assert.notEqual(await previewBg(), darkBg);
   assert.equal(await panes.getAttribute("data-layout"), "split");
@@ -603,14 +605,21 @@ test("Split takes priority over the right panel, which moves to a drawer first",
   // Growing restores each layout in turn.
   for (const [width, panel, mode] of [...shrinking].reverse())
     assert.deepEqual(await layout(width), { panel, mode }, `growing to ${width}px`);
-  // Inline again at full width, so there is no drawer toggle.
-  assert.equal(await page.getByRole("button", { name: "Related", exact: true }).count(), 0);
+  // Inline again at full width, where the same button hides and shows it.
+  const panelButton = page.getByRole("button", { name: "Links and related notes" });
   await page.getByTestId("side-panel").waitFor();
+  await panelButton.click();
+  await page.getByTestId("side-panel").waitFor({ state: "detached" });
+  assert.equal(await panelButton.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(await layout(1400), { panel: "hidden", mode: "split" });
+  await panelButton.click();
+  await page.getByTestId("side-panel").waitFor();
+  assert.equal(await panelButton.getAttribute("aria-expanded"), "true");
 
   // Hiding the left sidebar gives Split room for the inline panel.
   assert.deepEqual(await layout(1024), { panel: "drawer", mode: "split" });
   assert.match(
-    await page.getByRole("button", { name: "Related", exact: true }).getAttribute("title"),
+    await page.getByRole("button", { name: "Links and related notes" }).getAttribute("title"),
     /make room for Split/,
   );
   await page.keyboard.press(mod + "+\\");
@@ -619,10 +628,10 @@ test("Split takes priority over the right panel, which moves to a drawer first",
   assert.deepEqual(await layout(1024), { panel: "drawer", mode: "split" });
 
   // The drawer is a keyboard-managed dialog.
-  const toggle = page.getByRole("button", { name: "Related", exact: true });
+  const toggle = page.getByRole("button", { name: "Links and related notes" });
   await toggle.focus();
   await page.keyboard.press("Enter");
-  const drawer = page.getByRole("dialog", { name: "Related notes" });
+  const drawer = page.getByRole("dialog", { name: "Links" });
   await drawer.waitFor();
   assert.equal(await toggle.getAttribute("aria-expanded"), "true");
   assert.ok(await drawer.evaluate((el) => el.contains(document.activeElement)));
@@ -664,19 +673,29 @@ test("the Related drawer traps focus, yields to shortcuts and never outlives its
   let results = related;
   await page.route("**/api/semantic/related/**", (route) => route.fulfill({ json: results }));
   await page.reload();
-  const toggle = page.getByRole("button", { name: "Related", exact: true });
+  const toggle = page.getByRole("button", { name: "Links and related notes" });
   const drawer = page.getByRole("dialog", { name: "Related notes" });
   const focusedIn = (locator) =>
     locator.evaluate((el) => el.contains(document.activeElement));
+  const relatedTab = drawer.getByRole("tab", { name: "Related" });
+  // The drawer opens on the tab used last.
+  const showRelated = async () => {
+    const tab = page.getByRole("dialog").getByRole("tab", { selected: true });
+    await tab.waitFor();
+    assert.ok(await tab.evaluate((el) => el === document.activeElement));
+    if ((await tab.innerText()) === "Links") await page.keyboard.press("ArrowRight");
+  };
   const open = async () => {
+    // Until the app reacts to a resize, the same button hides the inline panel.
+    await page.locator("[data-panel=drawer]").waitFor();
     await toggle.focus();
     await page.keyboard.press("Enter");
+    await showRelated();
     await drawer.getByRole("button", { name: /Drawer three/ }).waitFor();
   };
 
   await open();
-  const close = drawer.getByRole("button", { name: "Close related notes" });
-  assert.ok(await close.evaluate((el) => el === document.activeElement));
+  assert.ok(await relatedTab.evaluate((el) => el === document.activeElement));
   // Everything behind the modal drawer refuses focus.
   const refusesFocus = (locator) =>
     locator.evaluate((el) => {
@@ -686,7 +705,7 @@ test("the Related drawer traps focus, yields to shortcuts and never outlives its
   assert.ok(await refusesFocus(page.locator("aside button").first()));
   assert.ok(await refusesFocus(page.getByRole("button", { name: "Split", exact: true })));
   assert.ok(await refusesFocus(page.locator("header button").first()));
-  assert.ok(await close.evaluate((el) => el === document.activeElement));
+  assert.ok(await relatedTab.evaluate((el) => el === document.activeElement));
   // Copy and select all are not app shortcuts. The drawer stays open.
   await page.keyboard.press(mod + "+a");
   await page.keyboard.press(mod + "+c");
@@ -699,7 +718,7 @@ test("the Related drawer traps focus, yields to shortcuts and never outlives its
       .evaluate((el) => el === document.activeElement),
   );
   await page.keyboard.press("Tab");
-  assert.ok(await close.evaluate((el) => el === document.activeElement));
+  assert.ok(await relatedTab.evaluate((el) => el === document.activeElement));
   for (let i = 0; i < 6; i++) {
     await page.keyboard.press("Tab");
     assert.ok(await focusedIn(drawer));
@@ -735,6 +754,7 @@ test("the Related drawer traps focus, yields to shortcuts and never outlives its
   await page.reload();
   await toggle.focus();
   await page.keyboard.press("Enter");
+  await showRelated();
   await drawer.getByText("No related notes found").waitFor();
   await page.setViewportSize({ width: 1400, height: 900 });
   await drawer.waitFor({ state: "detached" });
@@ -806,6 +826,89 @@ test("Split is reachable and operable from the keyboard in a narrow window", asy
   await page.locator("[data-layout=split]").waitFor();
   await page.keyboard.press(mod + "+e");
   assert.equal(await page.locator("[data-layout]").getAttribute("data-layout"), "edit");
+});
+
+test("the header menu works from the keyboard and offers only what applies", async (t) => {
+  const { page, mod } = await openNote(t, "Menu host");
+  const more = page.getByRole("button", { name: "More actions" });
+  const menu = page.getByRole("menu");
+  const item = (name) => page.getByRole("menuitem", { name });
+  const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
+  await more.focus();
+  await page.keyboard.press("Enter");
+  assert.ok(await focused(item("Format")));
+  await page.keyboard.press("ArrowUp");
+  assert.ok(await focused(item("Keyboard shortcuts")));
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await focused(item("Format")));
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "detached" });
+  assert.ok(await focused(more));
+  // An app shortcut closes the menu and still acts.
+  await more.click();
+  await page.keyboard.press(mod + "+Shift+e");
+  await menu.waitFor({ state: "detached" });
+  await page.locator("[data-layout=preview]").waitFor();
+  // Format would change text that Preview hides.
+  await more.click();
+  assert.ok(await item("Format").isDisabled());
+  await page.locator(".markdown-preview").click();
+  await menu.waitFor({ state: "detached" });
+  // Cancelling a replacement keeps focus in History, and a long note never
+  // pushes the buttons out of a small window.
+  await page.keyboard.press(mod + "+e");
+  const editor = page.locator(".cm-content");
+  await editor.fill("Long line\n".repeat(200));
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.getByPlaceholder("Note title").fill("Menu host two");
+  await page.getByText("Saved locally", { exact: true }).waitFor();
+  await more.click();
+  await item("Revision history").click();
+  const dialog = page.getByRole("dialog", { name: "Revision history" });
+  await dialog.getByRole("navigation").getByRole("button").first().click();
+  await dialog.getByRole("button", { name: "Current version" }).click();
+  await dialog.getByText("Long line").first().waitFor();
+  const restore = await dialog.getByRole("button", { name: "Restore as copy" }).boundingBox();
+  assert.ok(restore.y + restore.height <= 600, JSON.stringify(restore));
+  await dialog.getByRole("button", { name: "Replace current note" }).click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  assert.ok(await focused(dialog.getByRole("button", { name: "Replace current note" })));
+});
+
+test("the header fits every width, and save problems get their own row", async (t) => {
+  const { page, path, editor } = await openNote(t, "Narrow header");
+  await page.route("**/api/sync", (route) =>
+    route.fulfill({
+      json: { configured: true, online: false, syncing: false, lastError: "timed out", pendingPush: 3, revision: 1 },
+    }),
+  );
+  await page.route("**/api/notes" + path, (route) =>
+    route.request().method() === "PUT" ? route.abort() : route.fallback(),
+  );
+  await page.locator('header button[title^="Atlas is offline"]').waitFor();
+  await editor.fill("Cannot be saved");
+  await page.getByText("Save failed", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  for (const width of [1400, 1024, 900, 800, 760, 700]) {
+    await page.setViewportSize({ width, height: 700 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50))));
+    const outside = await page.evaluate(() => {
+      const right = innerWidth;
+      const row = document.querySelector("header > div");
+      const buttons = [...document.querySelectorAll("header button")];
+      return [
+        row.scrollWidth > row.clientWidth && "row",
+        ...buttons.map((b, i) => {
+          const r = b.getBoundingClientRect();
+          const next = buttons[i + 1]?.getBoundingClientRect();
+          return (r.right > right || r.height > 34 || (next && r.right > next.left + 0.5)) && (b.title || b.innerText);
+        }),
+      ].filter(Boolean);
+    });
+    assert.deepEqual(outside, [], `at ${width}px`);
+    for (const name of ["Retry", "Save as copy", "Discard"])
+      assert.ok(await page.getByRole("button", { name, exact: true }).isVisible(), `${name} at ${width}px`);
+  }
 });
 
 test("Trash stays read-only in Split", async (t) => {
@@ -1044,7 +1147,7 @@ test("editor and tag input from before a note switch never land on the next note
   await editor.click();
   await page.keyboard.press("End");
   await page.keyboard.type(" typed");
-  await page.locator('input[placeholder="Add tags..."]').fill("pending");
+  await page.locator('input[placeholder="Add tag"]').fill("pending");
   // Keep focus in the editor while switching in the same task, as a
   // keyboard or programmatic switch would.
   await page.evaluate(() => {
@@ -1053,7 +1156,7 @@ test("editor and tag input from before a note switch never land on the next note
     window.__old = {
       content,
       view: content.cmTile?.root?.view,
-      tags: document.querySelector('input[placeholder="Add tags..."]'),
+      tags: document.querySelector('input[placeholder="Add tag"]'),
     };
     [...document.querySelectorAll("[data-note-row]")]
       .find((el) => el.textContent.includes("Late target"))
@@ -1097,4 +1200,37 @@ test("editor and tag input from before a note switch never land on the next note
   assert.deepEqual(target.tags, ["kept"]);
   const source = all.find((n) => n.title === "Late source");
   assert.ok(source.markdown.startsWith("Initial body typed"), source.markdown);
+});
+
+test("without Atlas, nothing mentions sync and search needs no warning", async (t) => {
+  const status = await (await fetch(base + "/api/sync")).json();
+  assert.equal(status.configured, false, "the test backend has no connection string");
+  const { page, mod } = await openNote(t, "Local only");
+  const sync = page.locator('header button[title*="click to sync now"]');
+  await sync.waitFor();
+  await page.route(/\/api\/sync$/, (route) => route.fulfill({ json: status }));
+  await page.reload();
+  await page.locator(".cm-content").waitFor();
+  await page.getByRole("tab", { name: "Related" }).click();
+  await page.getByText("Related notes need Atlas, which isn’t set up.").waitFor();
+  assert.equal(await sync.count(), 0);
+  await page.keyboard.press(`${mod}+k`);
+  await page.getByPlaceholder("Search notes", { exact: true }).fill("Local only");
+  await page.getByRole("button", { name: /Why this result/ }).first().waitFor();
+  assert.equal(await page.getByTestId("command-palette").getByText(/offline/i).count(), 0);
+});
+
+test("a failed related notes request says so", async (t) => {
+  const { page } = await openNote(t, "Related failure");
+  await page.route(/\/api\/sync$/, (route) =>
+    route.fulfill({
+      json: { configured: true, online: true, syncing: false, lastSyncAt: null, lastError: null, pendingPush: 0, pendingEmbeddings: 0, revision: 0 },
+    }),
+  );
+  await page.route("**/api/semantic/related/**", (route) =>
+    route.fulfill({ status: 500, json: { error: "down" } }),
+  );
+  await page.reload();
+  await page.getByRole("tab", { name: "Related" }).click();
+  await page.getByText("Couldn’t load related notes.").waitFor();
 });

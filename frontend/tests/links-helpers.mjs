@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { fulfillApi } from "./atlas-status.mjs";
 
 Object.assign(process.env, {
   SQLITE_PATH: ":memory:",
@@ -118,7 +119,7 @@ export async function openApp(
       const response = await route.fetch({
         url: harness.base + url.pathname + url.search,
       });
-      return route.fulfill({ response });
+      return fulfillApi(route, response);
     }
     if (url.pathname !== "/" && !url.pathname.startsWith("/assets/"))
       return route.abort();
@@ -206,6 +207,13 @@ export async function clickEditorText(page, text, modifier) {
   if (modifier) await page.keyboard.down(modifier);
   await page.mouse.click(point.x, point.y);
   if (modifier) await page.keyboard.up(modifier);
+}
+
+/** Opens the repair dialog from a problem link in the panel, then presses `action`. */
+export async function repair(page, item, action) {
+  await item.getByRole("button").click();
+  if (action)
+    await page.getByRole("dialog").getByRole("button", { name: action, exact: true }).click();
 }
 
 export const linkTo = (label, id) => `[${label}](inkleaf:note/${id})`;

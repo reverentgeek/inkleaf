@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Clock3, RotateCcw, X } from "lucide-react";
 import {
   api,
@@ -33,12 +34,14 @@ export default function RevisionHistory({
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef(0);
   const cancel = useRef<HTMLButtonElement>(null);
+  const replace = useRef<HTMLButtonElement>(null);
   const viewed = useRef(note.updatedAt);
   const [items, setItems] = useState<NoteRevisionSummary[]>([]);
   const [selected, setSelected] = useState<NoteRevision | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [confirmReplace, setConfirmReplace] = useState(false);
+  const [showing, setShowing] = useState<"saved" | "current">("saved");
   const [working, setWorking] = useState(false);
 
   useEffect(() => {
@@ -74,15 +77,13 @@ export default function RevisionHistory({
   }, [note._id]);
 
   useEffect(() => {
-    if (confirmReplace) {
-      cancel.current?.focus();
-      cancel.current?.scrollIntoView({ block: "nearest" });
-    }
+    if (confirmReplace) cancel.current?.focus();
   }, [confirmReplace]);
 
   const choose = async (item: NoteRevisionSummary) => {
     const id = ++request.current;
     setSelected(null);
+    setShowing("saved");
     setError("");
     setLoading(true);
     setConfirmReplace(false);
@@ -129,6 +130,7 @@ export default function RevisionHistory({
   };
 
   const changed = note.updatedAt !== viewed.current;
+  const version = showing === "saved" ? selected : note;
   const blocked = !!draft || working || changed;
   return (
     <dialog
@@ -142,7 +144,7 @@ export default function RevisionHistory({
       onClick={(e) => {
         if (!working && e.target === dialog.current) onClose();
       }}
-      className="m-auto w-[calc(100vw-2rem)] max-w-5xl max-h-[90vh] rounded-xl border border-ink-border bg-ink-bg-primary p-0 text-ink-text-primary shadow-2xl backdrop:bg-black/60"
+      className="m-auto w-[calc(100vw-2rem)] max-w-5xl max-h-[90vh] overflow-hidden rounded-xl border border-ink-border bg-ink-bg-primary p-0 text-ink-text-primary shadow-2xl backdrop:bg-black/60"
     >
       <div className="flex max-h-[90vh] flex-col">
         <header className="flex items-center gap-3 border-b border-ink-border px-5 py-4">
@@ -216,107 +218,104 @@ export default function RevisionHistory({
                 Select a saved revision to compare it with the current note.
               </p>
             )}
-            {selected && (
+            {selected && version && (
               <>
-                <div className="mb-4">
-                  <p className="text-sm font-medium">
-                    {reason[selected.source]} · {stamp(selected.updatedAt)}
-                  </p>
-                </div>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-text-muted">
-                  Markdown comparison
-                </h3>
-                <div className="grid gap-3 lg:grid-cols-2">
-                  <article className="min-w-0 rounded-lg border border-ink-border bg-ink-bg-secondary/40 p-3">
-                    <h4 className="mb-2 text-xs font-semibold text-ink-text-muted">
-                      Saved version · {selected.title || "Untitled"}
-                    </h4>
-                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed">
-                      {selected.markdown || "(Empty note)"}
-                    </pre>
-                    <p className="mt-2 text-xs text-ink-text-muted">
-                      Tags:{" "}
-                      {selected.tags.length ? selected.tags.join(", ") : "None"}
-                    </p>
-                  </article>
-                  <article className="min-w-0 rounded-lg border border-ink-border bg-ink-bg-secondary/40 p-3">
-                    <h4 className="mb-2 text-xs font-semibold text-ink-text-muted">
-                      Current version · {note.title || "Untitled"}
-                    </h4>
-                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed">
-                      {note.markdown || "(Empty note)"}
-                    </pre>
-                    <p className="mt-2 text-xs text-ink-text-muted">
-                      Tags: {note.tags.length ? note.tags.join(", ") : "None"}
-                    </p>
-                  </article>
-                </div>
-                <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-ink-border pt-4">
-                  {draft && (
-                    <p className="w-full text-sm text-ink-text-muted">
-                      The comparison shows the last saved note. Save or discard
-                      your draft before replacing it.
-                    </p>
-                  )}
-                  {!draft && changed && (
-                    <p className="w-full text-sm text-ink-text-muted">
-                      The note changed. Reopen history before replacing it.
-                    </p>
-                  )}
-                  <button
-                    disabled={blocked}
-                    onClick={() => setConfirmReplace(true)}
-                    title={
-                      draft
-                        ? "Save or discard the unsaved draft first"
-                        : undefined
-                    }
-                    className="rounded-lg border border-ink-border-strong px-3 py-2 text-sm hover:bg-ink-bg-secondary disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Replace current note
-                  </button>
-                  <button
-                    disabled={working}
-                    onClick={() => void restore("copy")}
-                    className="flex items-center gap-1.5 rounded-lg bg-ink-accent px-3 py-2 text-sm font-medium text-ink-bg-primary hover:bg-ink-accent-hover disabled:opacity-50"
-                  >
-                    <RotateCcw size={14} />
-                    Restore as copy
-                  </button>
-                </div>
-                {confirmReplace && !changed && !draft && (
+                <div className="mb-4 flex flex-wrap items-center gap-3">
                   <div
-                    role="alertdialog"
-                    aria-label="Confirm replacement"
-                    className="mt-3 rounded-lg border border-ink-danger/50 bg-ink-danger/10 p-3"
+                    role="group"
+                    aria-label="Version"
+                    className="flex rounded-lg bg-ink-bg-secondary/50 p-0.5"
                   >
-                    <p className="text-sm">
-                      Replace the current note with this revision? The current
-                      version will stay in history.
-                    </p>
-                    <div className="mt-3 flex justify-end gap-2">
+                    {(["saved", "current"] as const).map((v) => (
                       <button
-                        ref={cancel}
-                        disabled={working}
-                        onClick={() => setConfirmReplace(false)}
-                        className="rounded px-3 py-1.5 text-sm hover:bg-ink-bg-secondary"
+                        key={v}
+                        aria-pressed={showing === v}
+                        onClick={() => setShowing(v)}
+                        className={`rounded-md px-2.5 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
+                          showing === v
+                            ? "bg-ink-bg-elevated text-ink-text-secondary"
+                            : "text-ink-text-muted hover:text-ink-text-tertiary"
+                        }`}
                       >
-                        Cancel
+                        {v === "saved" ? "Saved version" : "Current version"}
                       </button>
-                      <button
-                        disabled={working}
-                        onClick={() => void restore("replace")}
-                        className="rounded bg-ink-danger px-3 py-1.5 text-sm text-white"
-                      >
-                        Replace note
-                      </button>
-                    </div>
+                    ))}
                   </div>
-                )}
+                  {showing === "saved" && (
+                    <span className="text-xs text-ink-text-muted">{reason[selected.source]}</span>
+                  )}
+                </div>
+                <h3 className="text-sm font-semibold">{version.title || "Untitled"}</h3>
+                <p className="mb-3 text-xs text-ink-text-muted">
+                  Tags: {version.tags.length ? version.tags.join(", ") : "None"}
+                </p>
+                <pre className="whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed">
+                  {version.markdown || "(Empty note)"}
+                </pre>
               </>
             )}
           </section>
         </div>
+        {selected && (
+          <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-ink-border px-5 py-3">
+            {confirmReplace && !changed && !draft ? (
+              <div
+                role="alertdialog"
+                aria-label="Confirm replacement"
+                className="flex w-full flex-wrap items-center justify-end gap-2"
+              >
+                <p className="mr-auto text-sm">
+                  Replace the current note with this revision? The current
+                  version will stay in history.
+                </p>
+                <button
+                  ref={cancel}
+                  disabled={working}
+                  onClick={() => {
+                    flushSync(() => setConfirmReplace(false));
+                    replace.current?.focus();
+                  }}
+                  className="rounded px-3 py-2 text-sm hover:bg-ink-bg-secondary"
+                >
+                  Cancel
+                </button>
+                <button
+                  disabled={working}
+                  onClick={() => void restore("replace")}
+                  className="rounded-lg bg-ink-danger px-3 py-2 text-sm text-white"
+                >
+                  Replace note
+                </button>
+              </div>
+            ) : (
+              <>
+                {(draft || changed) && (
+                  <p className="mr-auto text-sm text-ink-text-muted">
+                    {draft
+                      ? "The comparison shows the last saved note. Save or discard your draft before replacing it."
+                      : "The note changed. Reopen history before replacing it."}
+                  </p>
+                )}
+                <button
+                  ref={replace}
+                  disabled={blocked}
+                  onClick={() => setConfirmReplace(true)}
+                  className="rounded-lg px-3 py-2 text-sm hover:bg-ink-bg-secondary disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Replace current note
+                </button>
+                <button
+                  disabled={working}
+                  onClick={() => void restore("copy")}
+                  className="flex items-center gap-1.5 rounded-lg bg-ink-accent px-3 py-2 text-sm font-medium text-ink-bg-primary hover:bg-ink-accent-hover disabled:opacity-50"
+                >
+                  <RotateCcw size={14} />
+                  Restore as copy
+                </button>
+              </>
+            )}
+          </footer>
+        )}
       </div>
     </dialog>
   );

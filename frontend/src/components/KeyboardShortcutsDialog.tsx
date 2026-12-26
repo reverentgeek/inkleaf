@@ -1,13 +1,10 @@
 import { useEffect } from "react";
+import { mod, modClick, shift } from "../lib/shortcuts";
 
 interface KeyboardShortcutsDialogProps {
   open: boolean;
   onClose: () => void;
 }
-
-const isMac = navigator.platform.includes("Mac");
-const mod = isMac ? "\u2318" : "Ctrl+";
-const shift = isMac ? "\u21E7" : "Shift+";
 
 const shortcuts = [
   { keys: `${mod}N`, description: "New note" },
@@ -20,7 +17,7 @@ const shortcuts = [
   { keys: `${mod}${shift}F`, description: "Format markdown" },
   { keys: "[[", description: "Link a note (in the editor)" },
   {
-    keys: isMac ? "\u2318-click" : "Ctrl+click",
+    keys: modClick,
     description: "Open a note link in the editor",
   },
   { keys: `${mod}O`, description: "Import Markdown file" },

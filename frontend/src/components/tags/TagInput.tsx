@@ -31,7 +31,7 @@ export default function TagInput({ tags, onChange }: TagInputProps) {
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-ink-bg-secondary rounded-lg border border-ink-border-strong focus-within:border-ink-accent/50">
+    <div className="flex flex-wrap items-center gap-1.5">
       {tags.map((tag) => (
         <span
           key={tag}
@@ -51,7 +51,8 @@ export default function TagInput({ tags, onChange }: TagInputProps) {
         onChange={(e) => setInput(e.target.value)}
         onKeyDown={handleKeyDown}
         onBlur={() => input && addTag(input)}
-        placeholder={tags.length === 0 ? "Add tags..." : ""}
+        aria-label="Add tag"
+        placeholder="Add tag"
         className="flex-1 min-w-[60px] bg-transparent text-sm text-ink-text-tertiary outline-none placeholder:text-ink-text-placeholder"
       />
     </div>

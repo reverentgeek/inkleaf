@@ -1,3 +1,4 @@
+import { chooseAction } from "./menu.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -77,7 +78,7 @@ async function openNote(t, title, markdown) {
   await page.locator("[data-note-row]").filter({ hasText: title }).click();
   const editor = page.locator(".cm-content");
   await editor.waitFor();
-  const format = page.getByRole("button", { name: "Format" });
+  const format = { click: () => chooseAction(page, "Format") };
   return { page, editor, format, path, saves };
 }
 

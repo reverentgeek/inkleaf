@@ -25,7 +25,7 @@ import { retrySave } from "../../lib/saveNote";
 import { useNotes } from "../../hooks/useNotes";
 import { useSyncStatus } from "../../hooks/useSyncStatus";
 import { useAppStore } from "../../stores/appStore";
-import { followLink, targetInfo } from "../../lib/noteLinks";
+import { followLink, revealToken, targetInfo } from "../../lib/noteLinks";
 import type { LinkToken } from "../../lib/linkTypes";
 import {
   Eye,
@@ -36,16 +36,17 @@ import {
   Trash2,
   Star,
   PanelRight,
-  Link2,
+  Clock3,
   X,
 } from "lucide-react";
 import InkleafLogo from "../InkleafLogo";
 import ConfirmDialog from "../ConfirmDialog";
 import RevisionHistory from "../notes/RevisionHistory";
 import type { ViewMode } from "../../lib/preferences";
+import { mod, shift } from "../../lib/shortcuts";
 
 // Split needs at least 300 CSS px per pane. It takes priority over the
-// right panel (Related notes today, Links later): when both don't fit, the
+// right panel (Links and Related notes): when both don't fit, the
 // panel moves to a drawer first, and only then does Split fall back to the
 // editor alone. The panel width includes its border.
 const SPLIT_MIN_WIDTH = 601; // 2 x 300 px panes and a 1 px divider
@@ -101,7 +102,7 @@ function isAppShortcut(e: KeyboardEvent) {
 }
 
 const focusable =
-  'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]):not([tabindex="-1"]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const viewModes: Array<{
   mode: ViewMode;
@@ -109,9 +110,9 @@ const viewModes: Array<{
   icon: typeof Edit3;
   title: string;
 }> = [
-  { mode: "edit", label: "Edit", icon: Edit3, title: "Edit (Cmd+E)" },
+  { mode: "edit", label: "Edit", icon: Edit3, title: `Edit (${mod}E)` },
   { mode: "split", label: "Split", icon: Columns2, title: "Editor and preview side by side" },
-  { mode: "preview", label: "Preview", icon: Eye, title: "Preview (Cmd+Shift+E)" },
+  { mode: "preview", label: "Preview", icon: Eye, title: `Preview (${mod}${shift}E)` },
 ];
 
 export default function Layout() {
@@ -154,6 +155,7 @@ export default function Layout() {
 
   // Single poller for Atlas connectivity — everything reads s.syncStatus.
   useSyncStatus();
+  const notesLoaded = useAppStore((s) => s.notesLoaded);
 
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -166,17 +168,20 @@ export default function Layout() {
   const room = useRoom(workspace);
   const largeWindow = useLargeWindow();
   const splitCollapsed = viewMode === "split" && room === "narrow";
-  const panelInline =
+  const panelFits =
     largeWindow && (viewMode !== "split" || room === "split-and-panel");
+  const sidePanelOpen = useAppStore((s) => s.sidePanelOpen);
+  const setSidePanelOpen = useAppStore((s) => s.setSidePanelOpen);
+  const panelInline = panelFits && sidePanelOpen;
   // Split, not the window size alone, sent the panel to the drawer.
-  const panelYieldedToSplit = largeWindow && !panelInline;
+  const panelYieldedToSplit = largeWindow && !panelFits;
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerToggleRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
   const inlinePanelRef = useRef<HTMLDivElement>(null);
   // The drawer belongs to the note workspace. It never outlives it.
-  const drawerVisible = drawerOpen && !panelInline && workspace !== null;
+  const drawerVisible = drawerOpen && !panelFits && workspace !== null;
   // The toggle is inert until the drawer is gone, so focus returns to it in
   // the effect below, after that render.
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
@@ -194,20 +199,21 @@ export default function Layout() {
     const active = document.activeElement;
     // Nothing else (such as the search palette) took focus on closing.
     const focusLost = !active || active === document.body;
-    if (!panelInline) {
+    if (!panelFits) {
       if (wasVisible && !drawerVisible && focusLost)
         drawerToggleRef.current?.focus();
       return;
     }
     setDrawerOpen(false);
     if (!wasVisible || !focusLost) return;
-    // The editor may be inert (Preview), so fall back to the panel itself.
-    const panel = inlinePanelRef.current;
+    // The editor may be inert (Preview), so fall back to the panel itself,
+    // or to its button when the author has hidden it.
+    const panel = inlinePanelRef.current ?? drawerToggleRef.current;
     (
       panel?.querySelector<HTMLElement>(`[role=tabpanel] :is(${focusable})`) ??
       panel
     )?.focus();
-  }, [panelInline, drawerVisible]);
+  }, [panelFits, drawerVisible]);
   // The app's own global shortcuts close the drawer first, then act on the
   // page as usual. Capture runs before their handlers. Other chords, such as
   // copy and select all, stay inside the drawer.
@@ -433,14 +439,6 @@ export default function Layout() {
     const timer = setTimeout(clear, 2000);
     return () => clearTimeout(timer);
   }, [revealRequest, activeNoteId]);
-  const openDrawer = useCallback(
-    (tab: "links" | "related") => {
-      setSidePanelTab(tab);
-      setDrawerOpen(true);
-    },
-    [setSidePanelTab],
-  );
-
   const handleRestoreActive = useCallback(
     (id: string) => {
       restoreNote(id);
@@ -458,6 +456,9 @@ export default function Layout() {
   );
 
   const isTrashed = !!currentNote?.deletedAt;
+  const editable = !!currentNote && !isTrashed;
+  const serverDown = useAppStore((s) => s.syncStatus?.lastError === "Backend unreachable");
+  const saveProblem = editable && draft && draft.state !== "saving" ? draft : undefined;
   const isFavorite = !!currentNote && favoriteIds.includes(currentNote._id);
   const [discardTarget, setDiscardTarget] = useState<NoteDraft | null>(null);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
@@ -529,11 +530,138 @@ export default function Layout() {
       {/* Main content */}
       <div className="flex-1 flex flex-col min-w-0" inert={drawerVisible}>
         <Header
-          title={currentNote?.title || ""}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
           onOpenSearch={() => setCommandPaletteOpen(true)}
-        />
+          noteActions={
+            editable
+              ? [
+                  {
+                    label: "Format",
+                    icon: WrapText,
+                    shortcut: `${mod}${shift}F`,
+                    disabled: layoutMode === "preview",
+                    onSelect: handleFormat,
+                  },
+                  {
+                    label: "Revision history",
+                    icon: Clock3,
+                    disabled: !savedCurrentNote,
+                    onSelect: () => setHistoryId(currentNote._id),
+                  },
+                ]
+              : []
+          }
+          panelToggle={
+            editable && (
+              <button
+                ref={drawerToggleRef}
+                onClick={() =>
+                  panelFits ? setSidePanelOpen(!sidePanelOpen) : setDrawerOpen(true)
+                }
+                aria-label="Links and related notes"
+                aria-expanded={panelInline || drawerVisible}
+                aria-haspopup={panelFits ? undefined : "dialog"}
+                title={
+                  panelYieldedToSplit
+                    ? "Links and related notes, moved to a drawer to make room for Split"
+                    : "Links and related notes"
+                }
+                className={`rounded p-1.5 text-ink-text-muted transition-colors hover:bg-ink-bg-secondary hover:text-ink-text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
+                  panelInline ? "bg-ink-bg-secondary" : ""
+                }`}
+              >
+                <PanelRight size={16} />
+              </button>
+            )
+          }
+        >
+          {editable && (
+            <>
+              <div
+                role="group"
+                aria-label="View mode"
+                className="flex shrink-0 rounded-lg bg-ink-bg-secondary/50 p-0.5"
+              >
+                {viewModes.map(({ mode, label, icon: Icon, title }) => (
+                  <button
+                    key={mode}
+                    onClick={() => setViewMode(mode)}
+                    aria-label={label}
+                    aria-pressed={viewMode === mode}
+                    title={
+                      mode === "split" && splitCollapsed
+                        ? "Split needs a wider window. Showing the editor."
+                        : title
+                    }
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
+                      viewMode === mode
+                        ? "bg-ink-bg-elevated text-ink-text-secondary"
+                        : "text-ink-text-muted hover:text-ink-text-tertiary"
+                    }`}
+                  >
+                    <Icon size={14} />
+                    <span className="hidden @min-[510px]:inline">{label}</span>
+                  </button>
+                ))}
+              </div>
+              <span role="status" className="min-w-0 truncate text-xs text-ink-text-muted">
+                {!draft ? "Saved locally" : draft.state === "saving" ? "Saving…" : ""}
+              </span>
+            </>
+          )}
+        </Header>
+
+        {/* Only present when something needs saying. */}
+        {(serverDown || saveProblem || (editable && splitCollapsed)) && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-ink-border px-6 py-1.5 text-xs">
+            {serverDown && (
+              <span role="alert" className="text-ink-danger-light">
+                Local server unavailable
+              </span>
+            )}
+            {saveProblem && (
+              <>
+                <span role="alert" title={saveProblem.error} className="text-ink-danger-light">
+                  {saveProblem.state === "conflict"
+                    ? "Note changed elsewhere"
+                    : saveProblem.state === "recovered"
+                      ? "Recovered draft"
+                      : saveProblem.tooLarge
+                        ? "Too large to save (8 MB limit)"
+                        : "Save failed"}
+                </span>
+                {saveProblem.state !== "conflict" && !saveProblem.tooLarge && (
+                  <button
+                    className="py-1 text-ink-accent-light hover:underline"
+                    onClick={() => void retrySave(saveProblem.note._id)}
+                  >
+                    Retry
+                  </button>
+                )}
+                {!saveProblem.tooLarge && (
+                  <button
+                    className="py-1 text-ink-accent-light hover:underline"
+                    onClick={() => void saveDraftAsCopy(saveProblem.note._id)}
+                  >
+                    Save as copy
+                  </button>
+                )}
+                <button
+                  className="py-1 text-ink-danger-light hover:underline"
+                  onClick={() => setDiscardTarget(saveProblem)}
+                >
+                  Discard
+                </button>
+              </>
+            )}
+            {editable && splitCollapsed && (
+              <span data-testid="split-collapsed" className="text-ink-text-muted">
+                Widen the window to see Split
+              </span>
+            )}
+          </div>
+        )}
 
         {currentNote && isTrashed ? (
           /* Trashed note: read-only preview with restore / delete-forever */
@@ -591,7 +719,7 @@ export default function Layout() {
         ) : currentNote ? (
           <div
             ref={setWorkspace}
-            data-panel={panelInline ? "inline" : "drawer"}
+            data-panel={panelInline ? "inline" : panelFits ? "hidden" : "drawer"}
             className="flex-1 flex overflow-hidden"
           >
             {/* Editor area */}
@@ -632,128 +760,6 @@ export default function Layout() {
                   tags={currentNote.tags || []}
                   onChange={handleTagsChange}
                 />
-              </div>
-
-              {/* View mode toggle + format */}
-              <div className="flex flex-wrap items-center gap-1 px-6 pb-2">
-                {savedCurrentNote && (
-                  <button
-                    aria-label="History"
-                    title="Revision history"
-                    onClick={() => setHistoryId(savedCurrentNote._id)}
-                    className="flex items-center gap-1 rounded px-2 py-1 text-xs text-ink-text-faint hover:bg-ink-bg-secondary hover:text-ink-text-tertiary"
-                  >
-                    <RotateCcw size={12} />
-                    History
-                  </button>
-                )}
-                <div role="group" aria-label="View mode" className="flex items-center gap-1">
-                  {viewModes.map(({ mode, label, icon: Icon, title }) => (
-                    <button
-                      key={mode}
-                      onClick={() => setViewMode(mode)}
-                      aria-pressed={viewMode === mode}
-                      title={
-                        mode === "split" && splitCollapsed
-                          ? "Split needs a wider window. Showing the editor."
-                          : title
-                      }
-                      className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
-                        viewMode === mode
-                          ? "bg-ink-bg-secondary text-ink-text-secondary"
-                          : "text-ink-text-faint hover:text-ink-text-tertiary"
-                      }`}
-                    >
-                      <Icon size={12} />
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {splitCollapsed && (
-                  <span
-                    data-testid="split-collapsed"
-                    className="text-[11px] text-ink-text-faint"
-                  >
-                    Editor only — widen the window for Split
-                  </span>
-                )}
-                {!panelInline &&
-                  (["links", "related"] as const).map((tab) => (
-                    <button
-                      key={tab}
-                      ref={sidePanelTab === tab ? drawerToggleRef : undefined}
-                      onClick={() => openDrawer(tab)}
-                      aria-expanded={drawerVisible && sidePanelTab === tab}
-                      aria-controls="side-panel-drawer"
-                      aria-haspopup="dialog"
-                      title={
-                        panelYieldedToSplit
-                          ? `${tab === "links" ? "Links" : "Related notes"} moved to a drawer to make room for Split`
-                          : tab === "links"
-                            ? "Links"
-                            : "Related notes"
-                      }
-                      className="flex items-center gap-1 px-2 py-1 rounded text-xs text-ink-text-faint hover:text-ink-text-tertiary hover:bg-ink-bg-secondary transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
-                    >
-                      {tab === "links" ? <Link2 size={12} /> : <PanelRight size={12} />}
-                      {tab === "links" ? "Links" : "Related"}
-                    </button>
-                  ))}
-                {layoutMode !== "preview" && (
-                  <>
-                    <div className="w-px h-4 bg-ink-border-strong mx-1" />
-                    <button
-                      onClick={handleFormat}
-                      className="flex items-center gap-1 px-2 py-1 rounded text-xs text-ink-text-faint hover:text-ink-text-tertiary hover:bg-ink-bg-secondary transition-colors"
-                      title="Format (Cmd+Shift+F)"
-                    >
-                      <WrapText size={12} />
-                      Format
-                    </button>
-                  </>
-                )}
-                <span
-                  role="status"
-                  title={draft?.error}
-                  className={`ml-auto text-xs ${draft && draft.state !== "saving" ? "text-ink-danger-light" : "text-ink-text-muted"}`}
-                >
-                  {!draft
-                    ? "Saved locally"
-                    : {
-                        saving: "Saving…",
-                        conflict: "Note changed elsewhere",
-                        error: draft.tooLarge
-                          ? "Too large to save (8 MB limit)"
-                          : "Save failed",
-                        recovered: "Recovered draft",
-                      }[draft.state]}
-                </span>
-                {draft && draft.state !== "saving" && (
-                  <>
-                    {draft.state !== "conflict" && !draft.tooLarge && (
-                      <button
-                        className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
-                        onClick={() => void retrySave(currentNote._id)}
-                      >
-                        Retry
-                      </button>
-                    )}
-                    {!draft.tooLarge && (
-                      <button
-                        className="px-2 py-1 text-xs text-ink-accent-light hover:underline"
-                        onClick={() => void saveDraftAsCopy(currentNote._id)}
-                      >
-                        Save as copy
-                      </button>
-                    )}
-                    <button
-                      className="px-2 py-1 text-xs text-ink-danger-light hover:underline"
-                      onClick={() => setDiscardTarget(draft)}
-                    >
-                      Discard
-                    </button>
-                  </>
-                )}
               </div>
 
               {/* Editor / Split / Preview. One CodeMirror instance stays
@@ -803,7 +809,7 @@ export default function Layout() {
             </div>
 
             {/* Right panel: inline when it fits beside the chosen layout,
-                otherwise in a drawer opened from the toolbar. */}
+                otherwise in a drawer opened from the header. */}
             {panelInline && (
               <div
                 ref={inlinePanelRef}
@@ -811,7 +817,9 @@ export default function Layout() {
                 data-testid="side-panel"
                 className="flex w-64 shrink-0 flex-col border-l border-ink-border outline-none"
               >
-                <SidePanelTabs tab={sidePanelTab} onChange={setSidePanelTab} />
+                <div className="border-b border-ink-border">
+                  <SidePanelTabs tab={sidePanelTab} onChange={setSidePanelTab} />
+                </div>
                 <div
                   role="tabpanel"
                   id={`side-panel-${sidePanelTab}`}
@@ -837,17 +845,17 @@ export default function Layout() {
               <div className="mb-4 flex justify-center">
                 <InkleafLogo size={64} />
               </div>
-              <h2 className="text-lg font-medium text-ink-text-muted mb-2">
-                No note selected
-              </h2>
-              <p className="text-sm text-ink-text-faint">
-                Select a note or create a new one to get started
-              </p>
+              {/* The sidebar already says when the library is empty. */}
+              {notesLoaded && (notes.length > 0 || sidebarView === "trash") && (
+                <h2 className="text-lg font-medium text-ink-text-muted">
+                  No note selected
+                </h2>
+              )}
               <button
                 onClick={handleCreateNote}
                 className="mt-4 px-4 py-2 rounded-lg bg-ink-accent hover:bg-ink-accent-hover text-white text-sm transition-colors"
               >
-                Create Note
+                Create note
               </button>
             </div>
           </div>
@@ -872,19 +880,23 @@ export default function Layout() {
             onKeyDown={handleDrawerKeyDown}
             className="absolute right-0 top-0 flex h-full w-72 max-w-[85vw] flex-col border-l border-ink-border bg-ink-bg-primary shadow-2xl"
           >
-            <div className="flex justify-end px-2 pt-2">
+            <div className="flex items-start justify-between border-b border-ink-border pr-2">
+              <SidePanelTabs tab={sidePanelTab} onChange={setSidePanelTab} />
               <button
                 onClick={closeDrawer}
-                aria-label={
-                  sidePanelTab === "links" ? "Close links" : "Close related notes"
-                }
+                aria-label="Close panel"
                 title="Close (Esc)"
-                className="rounded p-1 text-ink-text-faint hover:bg-ink-bg-secondary hover:text-ink-text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
+                className="mt-1.5 rounded p-1 text-ink-text-faint hover:bg-ink-bg-secondary hover:text-ink-text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
               >
                 <X size={14} />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div
+              role="tabpanel"
+              id={`side-panel-${sidePanelTab}`}
+              aria-labelledby={`side-tab-${sidePanelTab}`}
+              className="min-h-0 flex-1 overflow-y-auto"
+            >
               {sidePanelTab === "links" && currentNote ? (
                 <LinksPanel
                   noteId={currentNote._id}
@@ -916,6 +928,15 @@ export default function Layout() {
           key={`${linkRequest.token.noteId}:${linkRequest.token.start}:${linkRequest.token.literal}`}
           request={linkRequest}
           onClose={() => setLinkRequest(null)}
+          onShow={
+            layoutMode === "preview"
+              ? undefined
+              : () => {
+                  setLinkRequest(null);
+                  closeDrawer();
+                  revealToken(linkRequest.token);
+                }
+          }
         />
       )}
 
@@ -977,7 +998,7 @@ function SidePanelTabs({
     <div
       role="tablist"
       aria-label="Side panel"
-      className="flex gap-1 border-b border-ink-border px-2 pt-2"
+      className="flex gap-1 px-2 pt-2"
       onKeyDown={(e) => {
         if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
         e.preventDefault();

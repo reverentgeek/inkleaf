@@ -1,13 +1,13 @@
 # Library export
 
-**Export library** saves every saved note as Markdown in one ZIP archive. Open it from the archive button in the header or **File › Export Library…** in the desktop app. The single-note **Export as Markdown** command also writes a temporary file first in the desktop app. Outside your home folder or in a hidden folder the capability refuses the temporary file, so it writes a new file directly there and tells you if that file may be incomplete. It never opens an existing file for writing. If it can't replace one by renaming, or the file is a symbolic link or read-only, it stops and asks for a new name.
+**Export library** saves every saved note as Markdown in one ZIP archive. Open it from the **⋯** menu in the header or **File › Export Library…** in the desktop app. The single-note **Export as Markdown** command also writes a temporary file first in the desktop app. Outside your home folder or in a hidden folder the capability refuses the temporary file, so it writes a new file directly there and tells you if that file may be incomplete. It never opens an existing file for writing. If it can't replace one by renaming, or the file is a symbolic link or read-only, it stops and asks for a new name.
 
 The archive holds current saved note content only. It isn't a full device backup. Revision history, unsaved drafts, embeddings, credentials, sync metadata, saved searches and preferences are left out.
 
 ## What gets exported
 
 - Active notes by default. Notes in Trash are included only when you check **Include notes in Trash**. Notes waiting for permanent deletion are never included.
-- The last version SQLite acknowledged, including local saves that haven't synced. The dialog says when Atlas is offline or changes are waiting to sync.
+- The last version SQLite acknowledged, including local saves that haven't synced.
 - Before the snapshot, the dialog sends pending edits with `flushNote`. If any draft still differs from SQLite, it lists those notes. You can cancel, or export only their saved versions. Drafts are never written into the archive and stay available for **Retry**.
 - Every note exports in full, whatever its size. Notes over the 8 MiB note limit, which only sync can store, are listed before the export and counted afterwards (`overNoteLimit` in the job), because import leaves them out. Notes within the limit but too large for one JSON request don't warn: [Import library](library-import.md) restores them in 1 MiB pieces. See [Import size](#import-size).
 

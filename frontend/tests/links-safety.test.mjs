@@ -8,6 +8,7 @@ import {
   indexed,
   linkTo,
   openApp,
+  repair,
   selectNote,
   settle,
   startHarness,
@@ -47,7 +48,7 @@ test("a replayed create never saves over what another writer changed since", asy
     if (++requests === 1) await route.fetch({ url: harness.base + path });
     await route.abort("connectionreset");
   });
-  await attention(page).getByRole("button", { name: "Create and link…" }).click();
+  await repair(page, attention(page), "Create and link…");
   await page
     .getByRole("dialog", { name: "Link “Damson”" })
     .getByRole("button", { name: "Create and link" })
@@ -84,7 +85,7 @@ const twice = `First ${QUINCE} here.\n\nSecond ${QUINCE} there.`;
 async function chooseSecond(page, title) {
   await selectNote(page, title);
   await attention(page).nth(1).waitFor();
-  await attention(page).nth(1).getByRole("button", { name: "Choose existing…" }).click();
+  await repair(page, attention(page).nth(1));
   const dialog = page.getByRole("dialog", { name: "Link “Quince”" });
   await dialog.getByRole("option", { selected: true }).waitFor();
   return dialog;
@@ -147,7 +148,7 @@ test("a create leaves the other link alone when the chosen one is deleted", asyn
     await held;
     await route.fulfill({ response });
   });
-  await attention(page).nth(1).getByRole("button", { name: "Create and link…" }).click();
+  await repair(page, attention(page).nth(1), "Create and link…");
   const dialog = page.getByRole("dialog", { name: "Link “Bullace”" });
   await dialog.getByRole("button", { name: "Create and link" }).click();
   await dialog.getByRole("button", { name: "Creating…" }).waitFor();
@@ -223,7 +224,7 @@ async function loseCreateAndReopen(page, source, title) {
     if (++requests === 1) await route.fetch({ url: harness.base + path });
     await route.abort("connectionreset");
   });
-  await attention(page).first().getByRole("button", { name: "Create and link…" }).click();
+  await repair(page, attention(page).first(), "Create and link…");
   await page.getByRole("dialog").getByRole("button", { name: "Create and link" }).click();
   await page.getByText("the reply was lost.").waitFor();
   await selectNote(page, "Elsewhere");
@@ -276,7 +277,7 @@ test("a repair never lands on another link after a sync replaces the text", asyn
   const { page } = await openApp(t, harness);
   await selectNote(page, "Synced");
   await attention(page).nth(1).waitFor();
-  await attention(page).first().getByRole("button", { name: "Choose existing…" }).click();
+  await repair(page, attention(page).first());
   const dialog = page.getByRole("dialog", { name: "Link “Kiwi”" });
   await dialog.getByRole("option", { selected: true }).waitFor();
   await notes("/notes/" + source._id, "PUT", {
@@ -303,7 +304,7 @@ test("creating a link in a note with Windows line endings adds no lines", async 
   });
   const { page } = await openApp(t, harness);
   await selectNote(page, "Windows note");
-  await attention(page).first().getByRole("button", { name: "Create and link…" }).click();
+  await repair(page, attention(page).first(), "Create and link…");
   const dialog = page.getByRole("dialog", { name: "Link “Fig”" });
   await dialog.getByRole("button", { name: "Create and link" }).click();
   await dialog.waitFor({ state: "detached" });

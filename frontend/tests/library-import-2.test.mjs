@@ -1,3 +1,4 @@
+import { chooseAction } from "./menu.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -118,7 +119,7 @@ test("the reference large notes export, import in chunks, and save after an edit
   const archive = await exportArchive(page);
   reset();
   await page.reload();
-  await page.getByRole("button", { name: "Import library" }).waitFor();
+  await page.getByRole("button", { name: "More actions" }).waitFor();
 
   // The first attempt of one chunk is lost after the server stored it; a
   // second chunk's first attempt never arrives. Both are retried.
@@ -387,7 +388,7 @@ test("dismissing the picker returns to the start", async (t) => {
       };
     },
   });
-  await page.getByRole("button", { name: "Import library" }).click();
+  await chooseAction(page, "Import library…");
   const dialog = page.getByRole("dialog", { name: "Import library" });
   await dialog.getByRole("button", { name: "Choose archive…" }).click();
   await page.waitForFunction(() => !!window.__picker);
@@ -460,7 +461,7 @@ test("reading many small notes yields by time, not after every note", async (t) 
     };
   });
   const dialog = await chooseArchive(page, archive);
-  await dialog.locator("[data-import-counts]").waitFor();
+  await dialog.locator("[data-import-summary]").waitFor();
   const timers = await page.evaluate(() => window.__timers);
   assert.ok(timers >= 20, `${timers} timers: the page must still paint and handle Cancel`);
   assert.ok(timers < 450, `${timers} timers for 900 notes`);
@@ -498,7 +499,7 @@ test("importing a permanently deleted note again doesn't claim to repair its old
   getSqlite().prepare("DELETE FROM notes WHERE id = ?").run(deleted);
 
   dialog = await chooseArchive(page, both);
-  await dialog.locator("[data-import-counts]").waitFor();
+  await dialog.locator("[data-import-summary]").waitFor();
   assert.equal(await dialog.locator("[data-import-fills]").count(), 0);
   // The stored link leads nowhere, whether or not Target comes back.
   const broken = dialog.locator("[data-import-reuse-broken]");
@@ -561,7 +562,7 @@ test("the archive summary counts notes that can't be imported where they belong"
   let archive = await exportArchive(page, true);
   let dialog = await chooseArchive(page, archive);
   const summary = dialog.locator("[data-import-summary]");
-  assert.match(await summary.innerText(), /holds 2 notes: 1 active note and 1 in Trash\.$/);
+  assert.match(await summary.innerText(), /holds 2 notes, 1 of them in Trash\.$/);
   // The only note in Trash can't be imported, so there's nothing to include.
   assert.equal(await dialog.getByRole("checkbox").count(), 0);
   await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -570,7 +571,7 @@ test("the archive summary counts notes that can't be imported where they belong"
   await page.reload();
   archive = await exportArchive(page);
   dialog = await chooseArchive(page, archive);
-  assert.match(await summary.innerText(), /holds 2 notes: 2 active notes and 0 in Trash\.$/);
+  assert.match(await summary.innerText(), /holds 2 notes\.$/);
 });
 
 test("only new notes being imported are listed as sharing a title", async (t) => {

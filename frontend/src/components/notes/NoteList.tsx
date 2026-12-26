@@ -81,7 +81,7 @@ export default function NoteList({
             )}
           </>
         ) : (
-          <p>{emptyMessage ?? "No notes yet. Create one to get started."}</p>
+          <p>{emptyMessage ?? "No notes yet"}</p>
         )}
       </div>
     );
@@ -102,7 +102,7 @@ export default function NoteList({
         return (
           <div key={note._id} className="flex flex-col gap-px">
             {showLabel && (
-              <div className="px-1.5 pt-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-ink-text-faint">
+              <div className="px-1.5 pt-2 pb-0.5 text-[11px] font-medium text-ink-text-faint">
                 {label}
               </div>
             )}

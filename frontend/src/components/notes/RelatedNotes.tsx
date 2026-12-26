@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Sparkles, FileText } from "lucide-react";
+import { FileText } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 import { api } from "../../api/client";
 import type { SemanticResult } from "../../api/client";
@@ -11,10 +11,13 @@ interface RelatedNotesProps {
 
 export default function RelatedNotes({ noteId, onSelect }: RelatedNotesProps) {
   const online = useAppStore((s) => s.syncStatus?.online);
+  const configured = useAppStore((s) => s.syncStatus?.configured);
   const [related, setRelated] = useState<SemanticResult[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setFailed(false);
     if (!noteId || !online) {
       setLoading(false);
       setRelated([]);
@@ -33,7 +36,7 @@ export default function RelatedNotes({ noteId, onSelect }: RelatedNotesProps) {
         }
       })
       .catch(() => {
-        if (!cancelled) setRelated([]);
+        if (!cancelled) setFailed(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -46,21 +49,19 @@ export default function RelatedNotes({ noteId, onSelect }: RelatedNotesProps) {
 
   return (
     <div className="h-full flex flex-col">
-      <div className="flex items-center gap-2 px-4 py-3 border-b border-ink-border">
-        <Sparkles size={14} className="text-ink-accent-light" />
-        <span className="text-sm font-medium text-ink-text-tertiary">
-          Related Notes
-        </span>
-      </div>
       <div className="flex-1 overflow-y-auto p-2">
         {loading && (
           <div className="p-3 text-xs text-ink-text-faint">Finding related notes...</div>
         )}
         {!loading && related.length === 0 && (
           <div className="p-3 text-xs text-ink-text-faint">
-            {!online ? "Related notes require a connection" : noteId
-              ? "No related notes found"
-              : "Select a note to see related content"}
+            {configured === false
+              ? "Related notes need Atlas, which isn’t set up."
+              : !online
+                ? "Related notes aren’t available while Atlas is offline."
+                : failed
+                  ? "Couldn’t load related notes."
+                  : "No related notes found"}
           </div>
         )}
         {related.map((r) => (
@@ -74,9 +75,6 @@ export default function RelatedNotes({ noteId, onSelect }: RelatedNotesProps) {
               <span className="text-sm text-ink-text-tertiary truncate">
                 {r.title}
               </span>
-            </div>
-            <div className="text-xs text-ink-accent-light mt-1">
-              {(r.score * 100).toFixed(0)}% similar
             </div>
           </button>
         ))}

@@ -52,6 +52,8 @@ export default function CommandPalette({
     }
     return [...paths].sort();
   }, [open, filtersOpen, notes]);
+  // Without Atlas, keyword search on this device is the normal case.
+  const localOnly = status?.configured === false;
   const activeCount = Object.values(filters).filter(Boolean).length;
   const invalidRange = Boolean(
     filters.from && filters.through && filters.from > filters.through,
@@ -137,7 +139,11 @@ export default function CommandPalette({
             autoFocus
             value={query}
             onValueChange={setQuery}
-            placeholder="Search notes, or describe what you're looking for..."
+            placeholder={
+              status?.online
+                ? "Search notes, or describe what you’re looking for…"
+                : "Search notes"
+            }
             className="min-w-0 flex-1 px-3 py-3 text-sm text-ink-text-secondary outline-none placeholder:text-ink-text-placeholder"
           />
           {isSearching && (
@@ -236,12 +242,12 @@ export default function CommandPalette({
               {query.trim() && (
                 <>
                   <input
-                    aria-label="Saved query name"
+                    aria-label="Saved search name"
                     data-testid="saved-query-name"
                     maxLength={80}
                     value={saveName}
                     onChange={(e) => setSaveName(e.target.value)}
-                    placeholder="Name this query"
+                    placeholder="Name this search"
                     className="min-w-0 flex-1 rounded border border-ink-border bg-ink-bg-primary px-2 py-1.5 text-xs text-ink-text-secondary"
                     onKeyDown={(e) => {
                       stop(e);
@@ -271,7 +277,7 @@ export default function CommandPalette({
               <div
                 className="flex flex-wrap gap-1.5 border-t border-ink-border pt-2"
                 role="group"
-                aria-label="Saved queries"
+                aria-label="Saved searches"
               >
                 <span className="w-full text-xs font-medium text-ink-text-muted">
                   Saved searches
@@ -315,16 +321,17 @@ export default function CommandPalette({
 
         {status &&
           !status.online &&
+          !localOnly &&
           !fallbackMessage &&
           (!query.trim() || isSearching || failed) && (
             <div className="flex items-center gap-1.5 border-b border-ink-border px-4 py-1.5 text-xs text-amber-500">
               <CloudOff size={12} />
               {status.lastError === "Backend unreachable"
                 ? "Local server unavailable. Search may fail."
-                : "Offline — searching locally, keyword matches only"}
+                : "Atlas is offline. Searching by keyword only."}
             </div>
           )}
-        {fallbackMessage && (
+        {fallbackMessage && !localOnly && (
           <div
             role="status"
             data-testid="search-fallback-message"

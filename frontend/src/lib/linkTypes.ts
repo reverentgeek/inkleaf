@@ -30,6 +30,8 @@ export interface LinkRequest {
   problem: LinkProblem | null;
   /** Start in "Create and link" with this title prefilled. */
   create?: boolean;
+  /** Where "Leave unresolved" is remembered. Only the Links panel knows it. */
+  dismissKey?: string;
 }
 
 /** Select an occurrence in a note's editor once that note is open. */

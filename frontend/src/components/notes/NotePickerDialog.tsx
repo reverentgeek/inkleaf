@@ -27,18 +27,24 @@ const problemText: Record<string, string> = {
 interface Props {
   request: LinkRequest;
   onClose: () => void;
+  /** Selects the link in the editor. Absent while the editor is hidden. */
+  onShow?: () => void;
 }
 
 // Chooses a note for one link token: bind an unbound title, repair a broken
 // or missing link, or create a note and link it. Nothing changes until the
 // author picks an option. A missing target is never replaced implicitly.
-export default function NotePickerDialog({ request, onClose }: Props) {
-  const { token, problem } = request;
+export default function NotePickerDialog({ request, onClose, onShow }: Props) {
+  const { token, problem, dismissKey } = request;
   const notes = useAppStore((s) => s.notes);
   const drafts = useAppStore((s) => s.drafts);
   const trashedTitle = useAppStore((s) =>
     token.targetId ? targetInfo(s, token.targetId).title : null,
   );
+  const leftUnresolved = useAppStore(
+    (s) => !!dismissKey && s.dismissedLinks.includes(dismissKey),
+  );
+  const setLinkDismissed = useAppStore((s) => s.setLinkDismissed);
   const initial = token.label || trashedTitle || "";
   const [query, setQuery] = useState(initial);
   const [creating, setCreating] = useState(!!request.create);
@@ -221,6 +227,32 @@ export default function NotePickerDialog({ request, onClose }: Props) {
                 {token.literal}
               </code>
             )}
+            {(onShow || problem === "trashed") && (
+              <div className="mt-2 flex gap-4 text-xs text-ink-accent-light">
+                {problem === "trashed" && token.targetId && (
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      const state = useAppStore.getState();
+                      state.setSidebarView("trash");
+                      state.setActiveNoteId(token.targetId);
+                    }}
+                    className="rounded hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
+                  >
+                    Open in Trash
+                  </button>
+                )}
+                {onShow && (
+                  <button
+                    disabled={busy}
+                    onClick={onShow}
+                    className="rounded hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
+                  >
+                    Show in note
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <button
             onClick={dismiss}
@@ -385,7 +417,11 @@ export default function NotePickerDialog({ request, onClose }: Props) {
                     Link selected note
                   </button>
                   <button
-                    onClick={() => setCreating(true)}
+                    onClick={() => {
+                      setCreating(true);
+                      inputRef.current?.focus();
+                      inputRef.current?.select();
+                    }}
                     className="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-ink-text-secondary hover:bg-ink-bg-secondary"
                   >
                     <Plus size={12} />
@@ -393,13 +429,18 @@ export default function NotePickerDialog({ request, onClose }: Props) {
                   </button>
                 </>
               )}
-              <button
-                onClick={dismiss}
-                disabled={busy}
-                className="ml-auto rounded px-2 py-1.5 text-xs text-ink-text-muted hover:bg-ink-bg-secondary disabled:opacity-50"
-              >
-                Leave unresolved
-              </button>
+              {dismissKey && (
+                <button
+                  onClick={() => {
+                    setLinkDismissed(dismissKey, !leftUnresolved);
+                    onClose();
+                  }}
+                  disabled={busy}
+                  className="ml-auto rounded px-2 py-1.5 text-xs text-ink-text-muted hover:bg-ink-bg-secondary disabled:opacity-50"
+                >
+                  {leftUnresolved ? "Mark as needing attention" : "Leave unresolved"}
+                </button>
+              )}
             </div>
           </>
         )}
