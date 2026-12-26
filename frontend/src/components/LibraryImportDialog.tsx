@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import {
-  LIBRARY_ARCHIVE_LIMITS,
-  MAX_NOTE_BYTES,
-  type LibraryImportReceipt,
-} from "@inkleaf/library-archive";
+import type { LibraryImportReceipt } from "@inkleaf/library-archive";
 import { MAX_ARCHIVE_BYTES } from "@inkleaf/library-archive/reader";
 import { useAppStore } from "../stores/appStore";
 import { abortable } from "../lib/abortable";
@@ -329,14 +325,8 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
         {phase.name === "start" && (
           <>
             <p className="mt-2 text-sm text-ink-text-muted">
-              Add notes from an Inkleaf library archive (.zip). You’ll see what
-              the archive contains and choose what to import before anything is
-              saved. Existing notes are never changed or deleted.
-            </p>
-            <p className="mt-2 text-xs text-ink-text-muted" data-import-limits>
-              Archives can hold up to {LIBRARY_ARCHIVE_LIMITS.maxNotes.toLocaleString()} notes
-              and {formatBytes(LIBRARY_ARCHIVE_LIMITS.maxBodyBytes)} of Markdown, with at most{" "}
-              {formatBytes(MAX_NOTE_BYTES)} per note.
+              Add notes from an Inkleaf library archive (.zip). Existing notes
+              are never changed or deleted.
             </p>
             <div className="mt-5 flex justify-end gap-3">
               <button onClick={close} className={secondary}>
@@ -389,6 +379,7 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
             setIncludeTrash={setIncludeTrash}
             setChoice={setChoice}
             setAll={setAll}
+            syncConfigured={syncStatus?.configured !== false}
             syncOnline={!!syncStatus?.online}
             footer={
               <div className="mt-5 flex justify-end gap-3">
@@ -512,6 +503,7 @@ function Review({
   setIncludeTrash,
   setChoice,
   setAll,
+  syncConfigured,
   syncOnline,
   footer,
 }: {
@@ -524,6 +516,7 @@ function Review({
   setIncludeTrash: (value: boolean) => void;
   setChoice: (id: string, choice: ImportChoice) => void;
   setAll: (ids: string[], choice: ImportChoice) => void;
+  syncConfigured: boolean;
   syncOnline: boolean;
   footer: React.ReactElement;
 }) {
@@ -560,17 +553,9 @@ function Review({
   return (
     <>
       <p data-import-summary className="mt-2 text-sm text-ink-text-muted">
-        {analysis.fileName} holds {plural(held.length, "note")}:{" "}
-        {plural(held.length - heldTrash, "active note")} and {heldTrash.toLocaleString()} in Trash.
+        {analysis.fileName} holds {plural(held.length, "note")}
+        {heldTrash > 0 && `, ${heldTrash.toLocaleString()} of them in Trash`}.
       </p>
-      <ul className="mt-2 text-sm text-ink-text-secondary space-y-0.5" data-import-counts>
-        <li>New: {fresh.length.toLocaleString()}</li>
-        <li>Already in this library, unchanged: {exact.length.toLocaleString()}</li>
-        <li>Changed here or in the archive: {divergent.length.toLocaleString()}</li>
-        <li>Same title as a different note here: {sameTitle.length.toLocaleString()}</li>
-        <li>Notes with links to notes not imported: {plan.unresolved.length.toLocaleString()}</li>
-        <li>Can’t be imported: {rejected.length.toLocaleString()}</li>
-      </ul>
 
       {fills > 0 && (
         <p data-import-fills className="mt-2 text-xs text-ink-text-muted">
@@ -673,7 +658,7 @@ function Review({
         <details className="mt-3" data-import-same-title>
           <summary className="text-xs text-ink-text-muted cursor-pointer">
             {plural(sameTitleImported.length, "new note")} {sameTitleImported.length === 1 ? "shares" : "share"} a
-            title with a different note here. They import as separate notes.
+            title with a different note here.
           </summary>
           <PlainList items={sameTitleImported} name="notes sharing a title">
             {(c) => labels.get(c.id)!.name}
@@ -685,7 +670,7 @@ function Review({
         <details className="mt-3" data-import-unresolved>
           <summary className="text-xs text-ink-text-muted cursor-pointer">
             {plural(plan.unresolved.length, "note")} {plan.unresolved.length === 1 ? "links" : "link"} to notes that
-            won’t be imported. Those links stay unresolved, never pointing to another note here.
+            won’t be imported. Those links stay unresolved.
           </summary>
           <PlainList items={plan.unresolved} name="notes with unresolved links">
             {(u) => `${labels.get(u.id)!.name}: ${plural(u.missing, "missing note")}`}
@@ -704,12 +689,12 @@ function Review({
         </div>
       )}
 
-      <p className="mt-4 text-xs text-ink-text-muted" data-import-disclosure>
-        Imported notes are saved on this device and sync to your configured Atlas
-        database{syncOnline ? "" : " when it’s available"}. If an embedding provider is
-        configured, Inkleaf requests embeddings for them, which may be billed by the
-        provider. Nothing is saved until you import.
-      </p>
+      {syncConfigured && (
+        <p className="mt-4 text-xs text-ink-text-muted" data-import-disclosure>
+          Imported notes sync to Atlas{syncOnline ? "" : " when it’s available"}. If an embedding
+          provider is configured, embeddings for them may be billed.
+        </p>
+      )}
       <p role="status" data-import-selection className="mt-2 text-sm text-ink-text-secondary">
         {describeSelection(plan)}
       </p>

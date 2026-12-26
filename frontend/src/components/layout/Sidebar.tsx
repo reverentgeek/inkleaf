@@ -13,6 +13,7 @@ import NoteList from "../notes/NoteList";
 import TagTree from "../tags/TagTree";
 import ConfirmDialog from "../ConfirmDialog";
 import type { Note } from "../../api/client";
+import { mod } from "../../lib/shortcuts";
 
 interface SidebarProps {
   notes: Note[];
@@ -62,10 +63,6 @@ export default function Sidebar({
   onToggleFavorite,
   inert = false,
 }: SidebarProps) {
-  const tagCount = useMemo(
-    () => new Set(notes.flatMap((n) => n.tags)).size,
-    [notes],
-  );
   const [showEmptyConfirm, setShowEmptyConfirm] = useState(false);
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
   // Favorites follow the same tag filter and order as the Notes list.
@@ -151,7 +148,7 @@ export default function Sidebar({
         <button
           onClick={onCreateNote}
           className="p-1.5 rounded-lg hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-secondary transition-colors"
-          title="New Note (Cmd+N)"
+          title={`New note (${mod}N)`}
         >
           <Plus size={16} />
         </button>
@@ -162,7 +159,7 @@ export default function Sidebar({
         <button
           onClick={onToggleTagsSection}
           aria-expanded={tagsSectionOpen}
-          className="w-full flex items-center gap-1 px-2.5 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-text-faint hover:text-ink-text-muted transition-colors"
+          className="w-full flex items-center gap-1 px-2.5 pt-2 pb-1 text-xs font-semibold text-ink-text-faint hover:text-ink-text-muted transition-colors"
         >
           {tagsSectionOpen ? (
             <ChevronDown size={11} />
@@ -170,9 +167,6 @@ export default function Sidebar({
             <ChevronRight size={11} />
           )}
           Tags
-          <span className="font-normal normal-case tracking-normal tabular-nums">
-            {tagCount}
-          </span>
         </button>
         {tagsSectionOpen && (
           <div className="max-h-48 overflow-y-auto pb-1">
@@ -192,11 +186,8 @@ export default function Sidebar({
         <section aria-label="Favorites" className="border-b border-ink-border">
           <div className="flex items-center gap-1.5 pl-3 pr-2.5 pt-2 pb-0.5">
             <Star size={11} className="text-ink-text-faint" aria-hidden />
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-text-faint">
+            <span className="text-xs font-semibold text-ink-text-faint">
               Favorites
-            </span>
-            <span className="text-[11px] tabular-nums text-ink-text-faint">
-              {favoriteNotes.length}
             </span>
           </div>
           <div className="max-h-40 overflow-y-auto">
@@ -221,11 +212,8 @@ export default function Sidebar({
 
       {/* Notes section */}
       <div className="flex items-center gap-1.5 pl-3 pr-2.5 pt-2 pb-0.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-text-faint">
+        <span className="text-xs font-semibold text-ink-text-faint">
           Notes
-        </span>
-        <span className="text-[11px] tabular-nums text-ink-text-faint">
-          {filteredNotes.length}
         </span>
         {activeTag && (
           <button

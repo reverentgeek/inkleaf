@@ -7,8 +7,7 @@ import LibraryImportDialog from "../LibraryImportDialog";
 import SyncStatusIndicator from "../SyncStatusIndicator";
 import { useAppStore } from "../../stores/appStore";
 import { useImportExport } from "../../hooks/useImportExport";
-
-const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
+import { mod, shift } from "../../lib/shortcuts";
 
 interface HeaderProps {
   title: string;
@@ -113,14 +112,14 @@ export default function Header({
         <button
           onClick={toggleTheme}
           className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors"
-          title="Toggle theme (Cmd+Shift+T)"
+          title={`Toggle theme (${mod}${shift}T)`}
         >
           {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
         </button>
         <button
           onClick={() => setShortcutsOpen(true)}
           className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors"
-          title={`Keyboard shortcuts (${navigator.platform.includes("Mac") ? "\u2318" : "Ctrl+"}/)` }
+          title={`Keyboard shortcuts (${mod}/)`}
         >
           <HelpCircle size={16} />
         </button>
@@ -131,7 +130,7 @@ export default function Header({
           <Search size={14} />
           <span>Search</span>
           <kbd className="text-xs text-ink-text-faint bg-ink-bg-elevated px-1.5 py-0.5 rounded ml-1">
-            {navigator.platform.includes("Mac") ? "\u2318" : "Ctrl"}K
+            {mod}K
           </kbd>
         </button>
       </div>

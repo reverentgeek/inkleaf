@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { fulfillApi } from "./atlas-status.mjs";
 import { strToU8, zipSync } from "fflate";
 
 Object.assign(process.env, {
@@ -62,7 +63,7 @@ export async function openApp(t, { timeout = 10000, init } = {}) {
     const url = new URL(route.request().url());
     if (url.pathname.startsWith("/api/")) {
       const response = await route.fetch({ url: base + url.pathname + url.search });
-      return route.fulfill({ response });
+      return fulfillApi(route, response);
     }
     if (url.pathname !== "/" && !url.pathname.startsWith("/assets/")) return route.abort();
     const file = url.pathname === "/" ? "/index.html" : url.pathname;
@@ -111,14 +112,25 @@ export async function chooseArchive(page, bytes, name = "library.zip") {
   return dialog;
 }
 
+/** How many notes each part of the review lists. A part that is absent holds none. */
 export async function counts(dialog) {
-  const text = await dialog.locator("[data-import-counts]").innerText();
-  return Object.fromEntries(
-    text
-      .split("\n")
-      .map((line) => line.split(": "))
-      .map(([k, v]) => [k, Number(v.replace(/,/g, ""))]),
-  );
+  await dialog.locator("[data-import-summary]").waitFor();
+  return dialog.evaluate((el) => {
+    const count = (part, text) => {
+      const found = el.querySelector(`[data-import-${part}] ${text}`);
+      if (!found) return 0;
+      // "This note differs…" stands for one.
+      return Number(found.textContent.match(/[\d,]+/)?.[0].replace(/,/g, "") ?? 1);
+    };
+    return {
+      New: count("new", "summary"),
+      "Already in this library, unchanged": count("exact", "summary"),
+      "Changed here or in the archive": count("divergent", "p"),
+      "Same title as a different note here": count("same-title", "summary"),
+      "Notes with links to notes not imported": count("unresolved", "summary"),
+      "Can’t be imported": count("rejected", "p"),
+    };
+  });
 }
 
 export async function linkedLibrary() {

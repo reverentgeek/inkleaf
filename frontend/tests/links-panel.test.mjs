@@ -78,7 +78,7 @@ test("Create and link works offline and a lost reply is replayed, not repeated",
   // Its backlinks are based on the saved source.
   const group = panel(page).getByTestId("backlink-group");
   await group.filter({ hasText: "Garden plan" }).waitFor();
-  await panel(page).getByText("Based on saved notes").waitFor();
+  await panel(page).getByTitle("Based on saved notes").waitFor();
 
   // Restoring the version from before the link brings back the unbound
   // reference. The destination stays, and its backlink goes away.
@@ -357,8 +357,10 @@ test("trash and permanent deletion leave repairable links and never rebind by ti
   await notes("/notes/" + target._id, "DELETE");
   await pullRemote(page);
   const item = attention(page).filter({ hasText: "Ledger" });
-  await item.getByText("in Trash", { exact: true }).waitFor();
+  await item.getByText("In Trash", { exact: true }).waitFor();
   await item.getByRole("button", { name: "Open in Trash" }).waitFor();
+  // A link that needs attention isn't listed again under Outgoing.
+  assert.equal(await panel(page).getByRole("button", { name: /link text “Ledger”/ }).count(), 0);
   await page.getByRole("button", { name: "Split", exact: true }).click();
   await page.locator("[data-pane=preview] [data-note-link=trashed]").waitFor();
 
@@ -488,7 +490,7 @@ test("the inline panel switches between Links and Related with arrow keys", asyn
   const related = page.getByRole("tab", { name: "Related" });
   assert.equal(await related.getAttribute("aria-selected"), "true");
   assert.equal(await related.evaluate((el) => el === document.activeElement), true);
-  await page.getByRole("tabpanel").getByText("Related Notes", { exact: true }).waitFor();
+  await page.getByRole("tabpanel", { name: "Related" }).waitFor();
   await page.keyboard.press("ArrowLeft");
   await panel(page).waitFor();
 });

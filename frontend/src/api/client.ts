@@ -91,7 +91,7 @@ function searchParams(q: string, filters: SearchFilters) {
 
 // Only these public status codes can become user-facing diagnostics.
 const fallbackMessages = new Map([
-  ["offline", "Offline · Searching local notes by keyword"],
+  ["offline", "Atlas is offline. Searching by keyword only."],
   ["no-provider", "Keyword search · Semantic search isn’t configured"],
   ["hybrid-unavailable", "Keyword search · Semantic search is unavailable"],
   ["atlas-unavailable", "Local keyword search · Atlas Search is unavailable"],
@@ -165,6 +165,8 @@ export interface AutocompleteResult {
 }
 
 export interface SyncStatus {
+  /** False only when the backend has no Atlas connection string. */
+  configured?: boolean;
   online: boolean;
   syncing: boolean;
   lastSyncAt: string | null;

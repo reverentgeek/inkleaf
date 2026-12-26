@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link2, AlertTriangle, CornerUpLeft, ArrowUpRight } from "lucide-react";
+import { AlertTriangle, CornerUpLeft, ArrowUpRight } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 import { api, type LinkContext, type NoteLinksResponse } from "../../api/client";
 import {
@@ -183,7 +183,7 @@ function Excerpt({ context }: { context: LinkContext | null }) {
 const problemLabel: Record<LinkProblem, string> = {
   unbound: "Not linked",
   missing: "Missing note",
-  trashed: "in Trash",
+  trashed: "In Trash",
   malformed: "Broken link",
 };
 
@@ -223,9 +223,10 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
     for (const token of scan.tokens) {
       if (token.kind === "bound" && token.targetId) {
         const info = targetInfo(state, token.targetId);
-        outgoing.push({ ...token, title: info.title, state: info.state });
+        // Each link is listed once: here if it works, or under Needs attention.
         if (info.state === "trashed" || info.state === "missing")
           attention.push({ ...token, problem: info.state, title: info.title });
+        else outgoing.push({ ...token, title: info.title, state: info.state });
       } else {
         attention.push({
           ...token,
@@ -272,20 +273,11 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
 
   return (
     <div className="h-full flex flex-col" data-testid="links-panel">
-      <div className="flex items-center gap-2 px-4 py-3 border-b border-ink-border">
-        <Link2 size={14} className="text-ink-accent-light" />
-        <span className="text-sm font-medium text-ink-text-tertiary">Links</span>
-        {indexing && (
-          <span role="status" className="ml-auto text-[11px] text-ink-text-faint">
-            Indexing…
-          </span>
-        )}
-      </div>
       <div className="flex-1 overflow-y-auto p-2 text-sm">
         <section aria-labelledby="links-attention" className="mb-3">
           <h3
             id="links-attention"
-            className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-ink-text-faint"
+            className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-ink-text-faint"
           >
             <AlertTriangle size={11} />
             Needs attention
@@ -398,7 +390,7 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
         <section aria-labelledby="links-outgoing" className="mb-3">
           <h3
             id="links-outgoing"
-            className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-ink-text-faint"
+            className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-ink-text-faint"
           >
             <ArrowUpRight size={11} />
             Outgoing
@@ -407,7 +399,7 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
           {scan.status === "scanning" && outgoing.length === 0 && (
             <p className="px-2 py-1 text-xs text-ink-text-faint">Checking links…</p>
           )}
-          {scan.status === "ready" && outgoing.length === 0 && (
+          {scan.status === "ready" && outgoing.length === 0 && attention.length === 0 && (
             <p className="px-2 py-1 text-xs text-ink-text-faint">
               No links yet. Type [[ in the editor to link a note.
             </p>
@@ -419,27 +411,15 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
                 <li key={`${t.ordinal}:${t.start}`} className="flex items-start gap-1">
                   <button
                     className="min-w-0 flex-1 rounded-lg px-2 py-1 text-left hover:bg-ink-bg-secondary/50 outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
-                    aria-label={
-                      active
-                        ? `Open “${t.title || "Untitled"}” (link text “${t.label}”)`
-                        : `Repair “${t.label}” (${problemLabel[t.state as LinkProblem] ?? "unavailable"})`
-                    }
+                    aria-label={`Open “${t.title || "Untitled"}” (link text “${t.label}”)`}
+                    disabled={!active}
                     onClick={() => {
-                      if (active && t.targetId) {
-                        onFollow?.();
-                        followLink(t.targetId);
-                      } else
-                        setLinkRequest({
-                          token: asToken(t),
-                          problem: t.state === "trashed" ? "trashed" : "missing",
-                        });
+                      if (!t.targetId) return;
+                      onFollow?.();
+                      followLink(t.targetId);
                     }}
                   >
-                    <span
-                      className={`block truncate ${active ? "text-ink-accent-light" : "text-ink-danger-light line-through"}`}
-                    >
-                      {t.label}
-                    </span>
+                    <span className="block truncate text-ink-accent-light">{t.label}</span>
                     {active && t.title !== t.label && (
                       <span className="block truncate text-[11px] text-ink-text-muted">
                         → {t.title || "Untitled"}
@@ -447,7 +427,7 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
                     )}
                     {!active && (
                       <span className="block text-[11px] text-ink-text-muted">
-                        {t.state === "trashed" ? "in Trash" : t.state === "unknown" ? "Loading…" : "Missing note"}
+                        Loading…
                       </span>
                     )}
                   </button>
@@ -476,20 +456,20 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
         <section aria-labelledby="links-backlinks">
           <h3
             id="links-backlinks"
-            className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-ink-text-faint"
+            title="Based on saved notes"
+            className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-ink-text-faint"
           >
             <CornerUpLeft size={11} />
             Backlinks
-            <span className="ml-auto font-normal">
+            {indexing && (
+              <span role="status" className="ml-auto font-normal">
+                Indexing…
+              </span>
+            )}
+            <span className={`font-normal ${indexing ? "" : "ml-auto"}`}>
               {response ? response.backlinkCount : ""}
             </span>
           </h3>
-          <p className="px-2 pb-1 text-[11px] text-ink-text-faint">
-            Based on saved notes
-            {response && response.backlinkOccurrenceCount > response.backlinkCount
-              ? ` · ${response.backlinkOccurrenceCount} links`
-              : ""}
-          </p>
           {saved.error === "not-found" && (
             <p className="px-2 py-1 text-xs text-ink-text-faint">
               Backlinks appear once this note is saved.

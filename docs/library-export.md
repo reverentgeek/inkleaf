@@ -7,7 +7,7 @@ The archive holds current saved note content only. It isn't a full device backup
 ## What gets exported
 
 - Active notes by default. Notes in Trash are included only when you check **Include notes in Trash**. Notes waiting for permanent deletion are never included.
-- The last version SQLite acknowledged, including local saves that haven't synced. The dialog says when Atlas is offline or changes are waiting to sync.
+- The last version SQLite acknowledged, including local saves that haven't synced.
 - Before the snapshot, the dialog sends pending edits with `flushNote`. If any draft still differs from SQLite, it lists those notes. You can cancel, or export only their saved versions. Drafts are never written into the archive and stay available for **Retry**.
 - Every note exports in full, whatever its size. Notes over the 8 MiB note limit, which only sync can store, are listed before the export and counted afterwards (`overNoteLimit` in the job), because import leaves them out. Notes within the limit but too large for one JSON request don't warn: [Import library](library-import.md) restores them in 1 MiB pieces. See [Import size](#import-size).
 

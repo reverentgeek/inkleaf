@@ -18,7 +18,6 @@ export default function SyncStatusIndicator() {
 
   if (!status) return null;
 
-  const pending = status.pendingPush;
   if (status.lastError === "Backend unreachable") {
     return (
       <span role="alert" className="text-xs text-ink-danger-light">
@@ -26,21 +25,25 @@ export default function SyncStatusIndicator() {
       </span>
     );
   }
+  // Notes stay on this device, so there is no sync to report.
+  if (status.configured === false) return null;
+
+  const pending = status.pendingPush;
   const title = status.syncing
-    ? "Syncing with MongoDB Atlas..."
+    ? "Syncing with Atlas…"
     : status.online && pending
       ? `${pending} change${pending === 1 ? "" : "s"} waiting for Atlas`
       : status.online
         ? `Synced with Atlas${
             status.lastSyncAt
-              ? ` — last sync ${new Date(status.lastSyncAt).toLocaleTimeString()}`
+              ? ` at ${new Date(status.lastSyncAt).toLocaleTimeString()}`
               : ""
           }`
-        : `Offline — ${
+        : `Atlas is offline. ${
             pending === 0
-              ? "changes will sync when reconnected"
-              : `${pending} change${pending === 1 ? "" : "s"} pending`
-          }`;
+              ? "Changes"
+              : `${pending} change${pending === 1 ? "" : "s"}`
+          } will sync when it reconnects`;
 
   return (
     <button

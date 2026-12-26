@@ -43,6 +43,7 @@ import InkleafLogo from "../InkleafLogo";
 import ConfirmDialog from "../ConfirmDialog";
 import RevisionHistory from "../notes/RevisionHistory";
 import type { ViewMode } from "../../lib/preferences";
+import { mod, shift } from "../../lib/shortcuts";
 
 // Split needs at least 300 CSS px per pane. It takes priority over the
 // right panel (Related notes today, Links later): when both don't fit, the
@@ -109,9 +110,9 @@ const viewModes: Array<{
   icon: typeof Edit3;
   title: string;
 }> = [
-  { mode: "edit", label: "Edit", icon: Edit3, title: "Edit (Cmd+E)" },
+  { mode: "edit", label: "Edit", icon: Edit3, title: `Edit (${mod}E)` },
   { mode: "split", label: "Split", icon: Columns2, title: "Editor and preview side by side" },
-  { mode: "preview", label: "Preview", icon: Eye, title: "Preview (Cmd+Shift+E)" },
+  { mode: "preview", label: "Preview", icon: Eye, title: `Preview (${mod}${shift}E)` },
 ];
 
 export default function Layout() {
@@ -154,6 +155,7 @@ export default function Layout() {
 
   // Single poller for Atlas connectivity — everything reads s.syncStatus.
   useSyncStatus();
+  const notesLoaded = useAppStore((s) => s.notesLoaded);
 
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -705,7 +707,7 @@ export default function Layout() {
                     <button
                       onClick={handleFormat}
                       className="flex items-center gap-1 px-2 py-1 rounded text-xs text-ink-text-faint hover:text-ink-text-tertiary hover:bg-ink-bg-secondary transition-colors"
-                      title="Format (Cmd+Shift+F)"
+                      title={`Format (${mod}${shift}F)`}
                     >
                       <WrapText size={12} />
                       Format
@@ -837,17 +839,17 @@ export default function Layout() {
               <div className="mb-4 flex justify-center">
                 <InkleafLogo size={64} />
               </div>
-              <h2 className="text-lg font-medium text-ink-text-muted mb-2">
-                No note selected
-              </h2>
-              <p className="text-sm text-ink-text-faint">
-                Select a note or create a new one to get started
-              </p>
+              {/* The sidebar already says when the library is empty. */}
+              {notesLoaded && (notes.length > 0 || sidebarView === "trash") && (
+                <h2 className="text-lg font-medium text-ink-text-muted">
+                  No note selected
+                </h2>
+              )}
               <button
                 onClick={handleCreateNote}
                 className="mt-4 px-4 py-2 rounded-lg bg-ink-accent hover:bg-ink-accent-hover text-white text-sm transition-colors"
               >
-                Create Note
+                Create note
               </button>
             </div>
           </div>
@@ -872,7 +874,10 @@ export default function Layout() {
             onKeyDown={handleDrawerKeyDown}
             className="absolute right-0 top-0 flex h-full w-72 max-w-[85vw] flex-col border-l border-ink-border bg-ink-bg-primary shadow-2xl"
           >
-            <div className="flex justify-end px-2 pt-2">
+            <div className="flex items-center justify-between border-b border-ink-border py-2 pl-4 pr-2">
+              <h2 className="text-sm font-medium text-ink-text-tertiary">
+                {sidePanelTab === "links" ? "Links" : "Related notes"}
+              </h2>
               <button
                 onClick={closeDrawer}
                 aria-label={

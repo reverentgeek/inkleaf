@@ -220,17 +220,14 @@ export default function RevisionHistory({
               <>
                 <div className="mb-4">
                   <p className="text-sm font-medium">
-                    {reason[selected.source]} · {stamp(selected.updatedAt)}
+                    {reason[selected.source]}
                   </p>
                 </div>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-text-muted">
-                  Markdown comparison
-                </h3>
                 <div className="grid gap-3 lg:grid-cols-2">
                   <article className="min-w-0 rounded-lg border border-ink-border bg-ink-bg-secondary/40 p-3">
-                    <h4 className="mb-2 text-xs font-semibold text-ink-text-muted">
-                      Saved version · {selected.title || "Untitled"}
-                    </h4>
+                    <h3 className="mb-2 text-xs font-semibold text-ink-text-muted">
+                      Saved version: {selected.title || "Untitled"}
+                    </h3>
                     <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed">
                       {selected.markdown || "(Empty note)"}
                     </pre>
@@ -240,9 +237,9 @@ export default function RevisionHistory({
                     </p>
                   </article>
                   <article className="min-w-0 rounded-lg border border-ink-border bg-ink-bg-secondary/40 p-3">
-                    <h4 className="mb-2 text-xs font-semibold text-ink-text-muted">
-                      Current version · {note.title || "Untitled"}
-                    </h4>
+                    <h3 className="mb-2 text-xs font-semibold text-ink-text-muted">
+                      Current version: {note.title || "Untitled"}
+                    </h3>
                     <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed">
                       {note.markdown || "(Empty note)"}
                     </pre>

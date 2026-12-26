@@ -134,8 +134,7 @@ test("the UI exports a valid archive with exact bodies and opt-in Trash", async 
   const page = await openApp(t);
   await page.getByRole("button", { name: "Export library" }).click();
   const dialog = page.getByRole("dialog", { name: "Export library" });
-  await dialog.getByText("isn’t a full device backup").waitFor();
-  await dialog.getByText("Atlas is offline").waitFor();
+  await dialog.getByText("unsaved drafts and settings aren’t included").waitFor();
   const trashBox = dialog.getByLabel("Include 1 note in Trash");
   assert.equal(await trashBox.isChecked(), false);
   const count = libraryRoundTripFixtures.length;

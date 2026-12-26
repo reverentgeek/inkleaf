@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { fulfillApi } from "./atlas-status.mjs";
 
 Object.assign(process.env, {
   SQLITE_PATH: ":memory:",
@@ -59,7 +60,7 @@ async function openNote(t, name, pageOptions) {
       const response = await route.fetch({
         url: base + url.pathname + url.search,
       });
-      return route.fulfill({ response });
+      return fulfillApi(route, response);
     }
     if (url.pathname !== "/" && !url.pathname.startsWith("/assets/"))
       return route.abort();
@@ -95,7 +96,7 @@ test("Preview, title and tag changes save the latest merged draft", async (t) =>
 test("editing a new note does not cancel the previous save", async (t) => {
   const { page, title, editor, path } = await openNote(t, "Switch");
   await editor.fill("Pending before switch");
-  await page.getByTitle("New Note (Cmd+N)").click();
+  await page.getByTitle(/^New note/).click();
   await page.waitForFunction(
     () =>
       document.querySelector('[placeholder="Note title"]').value === "Untitled",
@@ -226,7 +227,7 @@ test("full browser storage cannot hide a created note or stop SQLite saves", asy
       throw new DOMException("Full", "QuotaExceededError");
     };
   });
-  await page.getByTitle("New Note (Cmd+N)").click();
+  await page.getByTitle(/^New note/).click();
   await page.getByText(/Couldn’t remember this preference/).waitFor();
   assert.equal(await title.inputValue(), "Untitled");
   assert.equal((await notes()).length, count + 1);
@@ -309,7 +310,7 @@ test("a slow list read merges remote changes with saves, creates and trash in on
   const created = page.waitForResponse(
     (r) => r.url().endsWith("/api/notes") && r.request().method() === "POST",
   );
-  await page.getByTitle("New Note (Cmd+N)").click();
+  await page.getByTitle(/^New note/).click();
   const added = await (await created).json();
   await page.waitForFunction(
     () =>
@@ -623,6 +624,6 @@ test("offline explanations and empty fallback work when saved-search storage is 
   await page.getByText("No results found").waitFor();
   await page
     .getByTestId("search-fallback-message")
-    .filter({ hasText: /Offline/ })
+    .filter({ hasText: /Atlas is offline/ })
     .waitFor();
 });

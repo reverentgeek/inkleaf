@@ -89,7 +89,6 @@ function NoteList({ items }: { items: string[] }) {
 function ExportDialog({ onClose }: { onClose: () => void }) {
   const notes = useAppStore((s) => s.notes);
   const trashNotes = useAppStore((s) => s.trashNotes);
-  const syncStatus = useAppStore((s) => s.syncStatus);
   const [includeTrash, setIncludeTrash] = useState(false);
   const [phase, setPhase] = useState<Phase>({ name: "options" });
   const controller = useRef<AbortController | null>(null);
@@ -242,13 +241,6 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
   const secondary = `${button} text-ink-text-tertiary hover:bg-ink-bg-secondary`;
   const primary = `${button} bg-ink-accent hover:bg-ink-accent-hover text-white disabled:opacity-50`;
 
-  let syncNote: string | null = null;
-  if (!syncStatus || !syncStatus.online)
-    syncNote =
-      "Atlas is offline. The archive uses notes saved on this device, including changes that haven’t synced.";
-  else if (syncStatus.pendingPush > 0)
-    syncNote = `${plural(syncStatus.pendingPush, "change")} ${syncStatus.pendingPush === 1 ? "is" : "are"} waiting to sync. The archive includes them because they’re saved on this device.`;
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div
@@ -272,8 +264,8 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
         {phase.name === "options" && (
           <>
             <p className="mt-2 text-sm text-ink-text-muted">
-              Save {plural(notes.length, "active note")} as Markdown files in
-              a ZIP archive with a manifest of titles, tags and dates.
+              Save your notes as Markdown files in a ZIP archive. Version
+              history, unsaved drafts and settings aren’t included.
             </p>
             <label
               htmlFor={trashId}
@@ -290,14 +282,6 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
                 Include {plural(trashNotes.length, "note")} in Trash
               </span>
             </label>
-            <p className="mt-4 text-xs text-ink-text-muted">
-              This exports current saved note content only. It isn’t a full
-              device backup: revision history, unsaved drafts, embeddings,
-              sync settings, saved searches and preferences are left out.
-            </p>
-            {syncNote && (
-              <p className="mt-2 text-xs text-ink-text-muted">{syncNote}</p>
-            )}
             {overLimit.length > 0 && (
               <div data-over-limit className="mt-2 text-xs text-ink-text-muted">
                 <p>
@@ -406,7 +390,7 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
               {phase.result.job.counts.trash
                 ? ` (${phase.result.job.counts.trash.toLocaleString()} from Trash)`
                 : ""}{" "}
-              to {phase.fileName} · {formatBytes(phase.result.archiveBytes)}
+              to {phase.fileName} ({formatBytes(phase.result.archiveBytes)})
             </p>
             {phase.result.job.overNoteLimit > 0 && (
               <p data-over-limit className="mt-2 text-xs text-ink-text-muted">
@@ -426,13 +410,6 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
                 <p>{plural(phase.result.maybeRefused.length, "note")} in this archive may be left out by an import:</p>
                 <NoteList items={phase.result.maybeRefused.map((n) => `${n.title} ${n.reason}`)} />
               </div>
-            )}
-            {phase.result.job.unsynced > 0 && (
-              <p className="mt-2 text-xs text-ink-text-muted">
-                {plural(phase.result.job.unsynced, "note")} in this archive{" "}
-                {phase.result.job.unsynced === 1 ? "has" : "have"} saved
-                changes that haven’t synced to Atlas yet.
-              </p>
             )}
             <div className="mt-5 flex justify-end">
               <button ref={firstButton} onClick={close} className={primary}>

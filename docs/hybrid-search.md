@@ -65,7 +65,7 @@ With the mode gone, so is `commandPaletteMode` in the Zustand store, and with it
 
 ## Step 2: Command Palette
 
-No tabs. One input, one placeholder that hedges toward both halves of the search:
+No tabs. One input. Its placeholder offers both halves of the search only while Atlas is online:
 
 **`frontend/src/components/search/CommandPalette.tsx`**
 
@@ -74,7 +74,11 @@ No tabs. One input, one placeholder that hedges toward both halves of the search
   autoFocus
   value={query}
   onValueChange={setQuery}
-  placeholder="Search notes, or describe what you're looking for..."
+  placeholder={
+    status?.online
+      ? "Search notes, or describe what you’re looking for…"
+      : "Search notes"
+  }
   ...
 />
 ```
@@ -277,7 +281,7 @@ interface SearchResult {
 }
 ```
 
-Each result shows a three-decimal score. Select **Why?** with the mouse or use Tab and Enter or Space to expand it without opening the note. Hybrid results show verified contributions and the combined score to six decimal places when available. Atlas text and SQLite results explain their respective keyword ranking methods.
+Select **Why?** with the mouse or use Tab and Enter or Space to expand it without opening the note. Hybrid results show verified contributions and the combined score to six decimal places when available. Atlas text and SQLite results explain their respective keyword ranking methods.
 
 The renderer prefers a passage with a marked term when Atlas returns multiple highlights.
 

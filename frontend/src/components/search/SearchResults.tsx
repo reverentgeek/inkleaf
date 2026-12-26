@@ -145,9 +145,6 @@ export default function SearchResults({
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     {renderMatchedBy(r.matchedBy)}
-                    <span className="text-xs tabular-nums text-ink-text-muted">
-                      {r.score.toFixed(3)}
-                    </span>
                   </div>
                 </div>
                 {renderHighlights(r.highlights)}

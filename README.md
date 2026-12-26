@@ -16,7 +16,7 @@ I've been living in Markdown for years. I wanted a personal note app that fully 
 
 ## What it looks like
 
-Here's the editor, the tag sidebar, and the semantic "Related Notes" panel, in both themes (`Cmd+Shift+T` toggles):
+Here's the editor, the tag sidebar, and the semantic "Related" panel, in both themes (`Cmd+Shift+T` toggles):
 
 ![Inkleaf in dark theme](docs/screenshot-dark.png)
 

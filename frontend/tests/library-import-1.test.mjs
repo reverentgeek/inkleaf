@@ -45,7 +45,7 @@ test("linked notes restore into an empty profile, and a second import reuses the
     if (r.url().includes("/api/library/imports") && !r.url().endsWith("/preview")) previewWrites++;
   });
   const dialog = await chooseArchive(page, archive);
-  await dialog.locator("[data-import-summary]").getByText("3 notes: 2 active notes and 1 in Trash").waitFor();
+  await dialog.locator("[data-import-summary]").getByText("3 notes, 1 of them in Trash").waitFor();
   // Trash is opt-in: only active notes are offered until the box is ticked.
   const trashBox = dialog.getByRole("checkbox", { name: "Import 1 note from Trash" });
   assert.equal(await trashBox.isChecked(), false);
@@ -94,7 +94,7 @@ test("linked notes restore into an empty profile, and a second import reuses the
 
   // The same archive again: every note is an unchanged repeat.
   const again = await chooseArchive(page, archive);
-  await again.locator("[data-import-counts]").waitFor();
+  await again.locator("[data-import-summary]").waitFor();
   await again.getByRole("checkbox", { name: "Import 1 note from Trash" }).check();
   assert.equal((await counts(again))["Already in this library, unchanged"], 3);
   assert.equal((await counts(again)).New, 0);

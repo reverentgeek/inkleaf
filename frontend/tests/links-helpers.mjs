@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { fulfillApi } from "./atlas-status.mjs";
 
 Object.assign(process.env, {
   SQLITE_PATH: ":memory:",
@@ -118,7 +119,7 @@ export async function openApp(
       const response = await route.fetch({
         url: harness.base + url.pathname + url.search,
       });
-      return route.fulfill({ response });
+      return fulfillApi(route, response);
     }
     if (url.pathname !== "/" && !url.pathname.startsWith("/assets/"))
       return route.abort();

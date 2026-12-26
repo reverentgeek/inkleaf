@@ -84,7 +84,7 @@ async function chooseArchive(page, buffer) {
     dialog.getByRole("button", { name: "Choose archive…" }).click(),
   ]);
   await chooser.setFiles({ name: "library.zip", mimeType: "application/zip", buffer });
-  await dialog.locator("[data-import-counts]").waitFor();
+  await dialog.locator("[data-import-summary]").waitFor();
   return dialog;
 }
 
@@ -159,8 +159,8 @@ test("cancelling an import stops its running scan, so the next import isn't dela
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await dialog.getByText("Import cancelled. Nothing was imported.").waitFor({ timeout: 1000 });
   await pickArchive(page, quick);
-  await dialog.locator("[data-import-counts]").waitFor({ timeout: 4000 });
-  await dialog.getByText("Can’t be imported: 0").waitFor();
+  await dialog.locator("[data-import-summary]").waitFor({ timeout: 4000 });
+  assert.equal(await dialog.locator("[data-import-rejected]").count(), 0);
   assert.deepEqual(app.inlineChunks, []);
 });
 
@@ -177,7 +177,7 @@ test("a second import tries a scan worker that failed to load again", async (t) 
   const bytes = await exportArchive(page);
   await deleteNote(long._id);
   const dialog = await pickArchive(page, bytes);
-  await dialog.locator("[data-import-counts]").getByText("Can’t be imported: 1").waitFor();
+  await dialog.locator("[data-import-rejected]").getByText("1 note can’t be imported").waitFor();
   // The reason doesn't blame the note, and says that trying again may work.
   await dialog.getByText(/links that couldn’t be checked because the link checker didn’t start/).waitFor();
   assert.equal(await dialog.getByText("in time").count(), 0);
@@ -186,8 +186,8 @@ test("a second import tries a scan worker that failed to load again", async (t) 
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await pickArchive(page, bytes);
   await page.waitForFunction(() => window.__workers.some((w) => w.results > 0));
-  await dialog.locator("[data-import-counts]").waitFor();
-  await dialog.getByText("Can’t be imported: 0").waitFor();
+  await dialog.locator("[data-import-summary]").waitFor();
+  assert.equal(await dialog.locator("[data-import-rejected]").count(), 0);
 });
 
 test("an import doesn't blame a note when the link checker breaks", async (t) => {
@@ -356,7 +356,7 @@ test("without a worker, long notes are not scanned, formatted or imported", asyn
 
   // Import says which note it leaves out. Other linked notes still import.
   const dialog = await chooseArchive(page, bytes);
-  await dialog.locator("[data-import-counts]").getByText("Can’t be imported: 1").waitFor();
+  await dialog.locator("[data-import-rejected]").getByText("1 note can’t be imported").waitFor();
   assert.equal(app.warnings.filter((w) => FALLBACK.test(w)).length, 3, app.warnings.join("\n"));
 });
 
@@ -437,7 +437,7 @@ test("a worker that never loads is given up on in every channel", async (t) => {
   await chooser.setFiles({ name: "library.zip", mimeType: "application/zip", buffer: bytes });
   await page.waitForFunction((n) => window.__workers.length > n, before);
   await page.clock.fastForward(16_000);
-  await dialog.locator("[data-import-counts]").waitFor();
+  await dialog.locator("[data-import-summary]").waitFor();
   assert.equal(app.warnings.filter((w) => FALLBACK.test(w)).length, 3, app.warnings.join("\n"));
   await release();
 });

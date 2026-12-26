@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { fulfillApi } from "./atlas-status.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
@@ -49,7 +50,7 @@ async function serve(page) {
       const response = await route.fetch({
         url: base + url.pathname + url.search,
       });
-      return route.fulfill({ response });
+      return fulfillApi(route, response);
     }
     if (url.pathname !== "/" && !url.pathname.startsWith("/assets/"))
       return route.abort();
@@ -541,7 +542,7 @@ test("Split collapses to the editor in narrow windows and restores on resize", a
       .locator("[data-pane=preview]")
       .evaluate((el) => getComputedStyle(el.closest(".bg-ink-bg-primary")).backgroundColor);
   const darkBg = await previewBg();
-  await page.getByTitle("Toggle theme (Cmd+Shift+T)").click();
+  await page.getByTitle(/^Toggle theme/).click();
   await page.waitForFunction(() => !document.documentElement.classList.contains("dark"));
   assert.notEqual(await previewBg(), darkBg);
   assert.equal(await panes.getAttribute("data-layout"), "split");
@@ -1097,4 +1098,37 @@ test("editor and tag input from before a note switch never land on the next note
   assert.deepEqual(target.tags, ["kept"]);
   const source = all.find((n) => n.title === "Late source");
   assert.ok(source.markdown.startsWith("Initial body typed"), source.markdown);
+});
+
+test("without Atlas, nothing mentions sync and search needs no warning", async (t) => {
+  const status = await (await fetch(base + "/api/sync")).json();
+  assert.equal(status.configured, false, "the test backend has no connection string");
+  const { page, mod } = await openNote(t, "Local only");
+  const sync = page.locator('header button[title*="click to sync now"]');
+  await sync.waitFor();
+  await page.route(/\/api\/sync$/, (route) => route.fulfill({ json: status }));
+  await page.reload();
+  await page.locator(".cm-content").waitFor();
+  await page.getByRole("tab", { name: "Related" }).click();
+  await page.getByText("Related notes need Atlas, which isn’t set up.").waitFor();
+  assert.equal(await sync.count(), 0);
+  await page.keyboard.press(`${mod}+k`);
+  await page.getByPlaceholder("Search notes", { exact: true }).fill("Local only");
+  await page.getByRole("button", { name: /Why this result/ }).first().waitFor();
+  assert.equal(await page.getByTestId("command-palette").getByText(/offline/i).count(), 0);
+});
+
+test("a failed related notes request says so", async (t) => {
+  const { page } = await openNote(t, "Related failure");
+  await page.route(/\/api\/sync$/, (route) =>
+    route.fulfill({
+      json: { configured: true, online: true, syncing: false, lastSyncAt: null, lastError: null, pendingPush: 0, pendingEmbeddings: 0, revision: 0 },
+    }),
+  );
+  await page.route("**/api/semantic/related/**", (route) =>
+    route.fulfill({ status: 500, json: { error: "down" } }),
+  );
+  await page.reload();
+  await page.getByRole("tab", { name: "Related" }).click();
+  await page.getByText("Couldn’t load related notes.").waitFor();
 });

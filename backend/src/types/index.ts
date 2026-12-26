@@ -28,6 +28,8 @@ export interface NoteDTO {
 }
 
 export interface SyncStatus {
+  /** Whether an Atlas connection string is set. */
+  configured: boolean;
   online: boolean;
   syncing: boolean;
   lastSyncAt: string | null;
