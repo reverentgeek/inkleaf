@@ -24,7 +24,7 @@
     "test": "tsc -b && tsc --noEmit -p tsconfig.test.json && tsx --import ../../scripts/test-watchdog.mjs --test tests/*.test.ts"
   },
   "dependencies": {
-    "mdast-util-from-markdown": "^2.0.2",
+    "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm-autolink-literal": "^2.1.2",
     "mdast-util-gfm-footnote": "^2.1.0",
     "mdast-util-gfm-strikethrough": "^2.0.1",
@@ -38,9 +38,9 @@
     "@types/node": "^26.6.12",
     "prettier": "^3.10.3",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.24.0"
   }
 }

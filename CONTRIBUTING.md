@@ -27,7 +27,7 @@ This isn't gatekeeping. It's so you don't spend a weekend on something that turn
 The [README](README.md) has the full walkthrough. The short version:
 
 ```bash
-pnpm install         # needs Node 22.13+ (enforced), Node 24+ preferred
+pnpm install         # needs Node 22.24+ (enforced), Node 24+ preferred
 cp .env.example .env # add your MONGODB_URI
 pnpm create-indexes
 pnpm seed

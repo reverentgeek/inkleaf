@@ -77,7 +77,7 @@ Want the full story? [Saving a note](docs/save-note.md) and [hybrid search](docs
 
 ## What you'll need
 
-- [Node.js](https://nodejs.org/) 22.13 or newer for built-in SQLite and the frontend build tools. CI uses Node 24.
+- [Node.js](https://nodejs.org/) 22.24 or newer for built-in SQLite, the MongoDB driver and the frontend build tools. CI uses Node 24.
 - [pnpm](https://pnpm.io/)
 - A [MongoDB Atlas](https://www.mongodb.com/atlas) cluster running **MongoDB 8.0 or newer**, which is what `$rankFusion` needs. The free M0 tier is plenty for following along. On an older cluster, hybrid search degrades to plain full-text search instead of breaking.
 - [Rust](https://www.rust-lang.org/tools/install), but only for the desktop window. See below.
