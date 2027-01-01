@@ -80,7 +80,7 @@ export default function Sidebar({
         className="w-68 h-full flex flex-col border-r border-ink-line bg-ink-bg"
       >
         {/* Header */}
-        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-ink-line px-2">
+        <div className="box-content flex h-12 shrink-0 items-center gap-2 border-b border-ink-line px-2">
           <IconButton label="Back to notes" onClick={() => onSetView("notes")}>
             <ArrowLeft size={16} />
           </IconButton>
@@ -128,7 +128,7 @@ export default function Sidebar({
         className="w-68 h-full flex flex-col border-r border-ink-line bg-ink-bg"
       >
       {/* Header */}
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-ink-line pl-4 pr-2">
+      <div className="box-content flex h-12 shrink-0 items-center justify-between border-b border-ink-line pl-4 pr-2">
         <div className="flex items-center gap-2">
           <InkleafLogo size={16} />
           <span className="text-sm font-semibold text-ink-text">
