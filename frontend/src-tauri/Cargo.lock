@@ -1334,7 +1334,7 @@ dependencies = [
 
 [[package]]
 name = "inkleaf"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "dirs",
  "open",

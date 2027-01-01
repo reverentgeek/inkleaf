@@ -1,5 +1,24 @@
 # Inkleaf release notes
 
+## 1.10.0 · A calmer interface and a standalone Mac build
+
+- **A cleaner window.** The header and note toolbar are now one bar. Format, version history, import, export, theme and shortcuts are in the **⋯** menu. The editor uses the app's own colors, text is easier to read in both themes, and JetBrains Mono comes with the app.
+- **Simpler link repair.** The link dialog is one list. Choose a note to link it, or choose **Create** to make a new one. If the title is already taken, **Create another** makes that clear first.
+- **A shorter import review.** Each kind of note has one line and one choice, and you can open it to choose note by note. Changed notes come first. The import rules are the same.
+- **Safer confirmations.** Delete confirmations start on **Cancel**, so Return no longer deletes. In Trash, **Restore** is the main button.
+- **No sync messages without Atlas.** If you haven't set up Atlas, Inkleaf no longer shows a sync status or says it's offline.
+- **A standalone Mac app you can build.** On Apple silicon with macOS 13.5 or later, `pnpm build:standalone` makes an app that runs its own backend, so you don't start a server. On first launch it offers to copy your existing library and leaves the original unchanged. This release doesn't include a ready-made download.
+
+**Revision history** is now called **Version history**. What it stores hasn't changed.
+
+### Upgrading from 1.9.1
+
+Inkleaf now needs **Node.js 22.24 or newer**, because of the updated MongoDB driver. It was 22.13. The pnpm version has changed too, and is pinned in `package.json`.
+
+Stop the app and backend, back up the SQLite database with its `-wal` and `-shm` files, update the source and run `pnpm install --frozen-lockfile`. The database format and Atlas indexes haven't changed, so you can go back to 1.9.1 without changing the database.
+
+The standalone app keeps its own copy of your library in `~/Library/Application Support/com.inkleaf.app/`. Notes you edit there don't appear in the original library unless both sync with the same Atlas database.
+
 ## 1.9.1 · Accurate semantic search and clearer startup errors
 
 - **No matches on outdated text.** Editing a note on a device without an embedding key used to leave its old embedding in Atlas, so semantic search and related notes could match text you had already changed. Inkleaf now removes the old embedding when it syncs the change.

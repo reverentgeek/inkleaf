@@ -9,9 +9,10 @@ Inkleaf remains a single-user Markdown notebook. SQLite owns local notes. The de
 | [1.8.0](#180-explain-search-results) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.8.0) | Understand why a note ranked and filter results | Consistent retrieval filters in 1.6.3 |
 | [1.9.0](#190-linked-notes-and-library-export) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.9.0) | Connect notes and move a library safely | History and stable note IDs |
 | [1.9.1](#191-outdated-embeddings-and-startup-errors) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.9.1) | Search current text and see why the backend didn't start | 1.9.0 |
+| [1.10.0](#1100-calmer-interface-and-standalone-mac-build) | [Released](https://github.com/reverentgeek/inkleaf/releases/tag/v1.10.0) | Work in a simpler window and build a Mac app that needs no server | 1.9.1 |
 | [2.0.0](#200-standalone-desktop-installation) | Planned | Install and run without starting a development server | Tested backup and restore |
 
-Versions after 1.9.1 describe the proposed order of work. Dates depend on passing the checks below.
+Versions after 1.10.0 describe the proposed order of work. Dates depend on passing the checks below.
 
 ## 1.6.3 Reliable edits and sync
 
@@ -123,6 +124,25 @@ A single edit reached **Saved locally** in about 420 ms at 10 KB and 100 KB in b
 - Existing outdated embeddings aren't repaired automatically. `pnpm reembed` replaces them.
 
 **Upgrade and rollback.** Follow the [1.9.1 upgrade instructions](../CHANGELOG.md#upgrading-from-190). The SQLite schema and Atlas indexes are unchanged, so 1.9.0 can open the same store.
+
+## 1.10.0 Calmer interface and standalone Mac build
+
+1. Combine the header and note toolbar, and cut repeated text, counts and icons. Give the interface one set of colors, sizes and controls, checked by `frontend/tests/design-tokens.test.mjs`.
+2. Turn the link dialog into one list and give the import review one choice for each kind of note. Keep the rules for duplicate titles, missing targets and changed notes.
+3. Build a macOS app that runs its own backend and copies an existing library on first launch. This is the first part of 2.0.0.
+
+**Release checks**
+
+- [x] Compare the main screens before and after in both themes and in narrow windows.
+- [x] Launch the signed standalone app in the desktop tests. Copy a library, restart the backend after a crash and stop it on quit.
+- [x] Bump the version and verify both workflows on the release commit.
+
+**Known limits**
+
+- This is a source release. The standalone app runs only on Apple silicon, and there is no download.
+- The known limits of 1.9.0 and 1.9.1 still apply.
+
+**Upgrade and rollback.** Follow the [1.10.0 upgrade instructions](../CHANGELOG.md#upgrading-from-191). Node.js 22.24 or newer is required. The SQLite schema and Atlas indexes are unchanged, so 1.9.1 can open the same store.
 
 ## 2.0.0 Standalone desktop installation
 
