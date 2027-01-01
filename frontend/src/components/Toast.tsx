@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
+import { IconButton, TextButton } from "./ui";
 
 const AUTO_DISMISS_MS = 6000;
 
@@ -19,27 +20,22 @@ export default function Toast() {
   if (!toast) return null;
 
   return (
-    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50">
-      <div className="flex items-center gap-3 rounded-lg border border-ink-border-strong bg-ink-bg-primary px-4 py-2.5 shadow-2xl">
-        <span className="text-sm text-ink-text-secondary">{toast.message}</span>
+    <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2">
+      <div className="flex items-center gap-2 rounded-lg border border-ink-line bg-ink-bg py-2 pl-4 pr-2 shadow-float">
+        <span className="text-sm">{toast.message}</span>
         {toast.actionLabel && toast.onAction && (
-          <button
+          <TextButton
             onClick={() => {
               toast.onAction?.();
               dismissToast();
             }}
-            className="text-sm font-medium text-ink-accent-lighter hover:underline"
           >
             {toast.actionLabel}
-          </button>
+          </TextButton>
         )}
-        <button
-          onClick={dismissToast}
-          className="p-0.5 rounded text-ink-text-faint hover:text-ink-text-secondary transition-colors"
-          title="Dismiss"
-        >
+        <IconButton small label="Dismiss" onClick={dismissToast}>
           <X size={14} />
-        </button>
+        </IconButton>
       </div>
     </div>
   );

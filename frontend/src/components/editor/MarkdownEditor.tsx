@@ -13,7 +13,7 @@ import {
   useCodeMirror,
 } from "@uiw/react-codemirror";
 import { markdown } from "@codemirror/lang-markdown";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { editorTheme } from "./editorTheme";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection, EditorState, type Text } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
@@ -322,7 +322,6 @@ function linkCompletionSource(noteId: string) {
     const options: LinkCompletion[] = candidates.map((candidate, i) => ({
       label: candidate.title,
       detail: dateFormat.format(new Date(candidate.note.updatedAt)),
-      type: "text",
       boost: 99 - i,
       candidate,
       apply: (view, completion, from, to) => {
@@ -349,7 +348,6 @@ function linkCompletionSource(noteId: string) {
       options.push({
         label: `Create “${title}”`,
         detail: "New note",
-        type: "keyword",
         boost: -99,
         apply: (view, completion, from, to) => {
           const end =
@@ -403,11 +401,12 @@ function renderCandidate(completion: LinkCompletion): Node | null {
     candidate.excerpt || "Empty note",
     candidate.note.tags.length ? candidate.note.tags.join(", ") : "",
   ].filter(Boolean);
-  extra.textContent = parts.join(" · ");
+  extra.textContent = parts.join(", ");
   return extra;
 }
 
 const linkAutocomplete = autocompletion({
+  icons: false,
   addToOptions: [{ render: renderCandidate, position: 90 }],
   optionClass: (completion) =>
     (completion as LinkCompletion).candidate ? "cm-note-candidate" : "",
@@ -425,39 +424,10 @@ export interface MarkdownEditorHandle {
   focus: () => void;
 }
 
-const baseTheme = EditorView.theme({
-  "&": {
-    height: "100%",
-    fontSize: "15px",
-  },
-  ".cm-scroller": {
-    fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-    padding: "16px",
-  },
-  ".cm-content": {
-    caretColor: "var(--ink-accent-light)",
-  },
-  "&.cm-focused": {
-    outline: "none",
-  },
-  ".cm-tooltip-autocomplete .cm-note-candidate": {
-    whiteSpace: "normal",
-  },
-  ".cm-note-candidate-extra": {
-    fontSize: "11px",
-    opacity: "0.75",
-    paddingLeft: "4px",
-    maxWidth: "28em",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-});
-
 // Kept at a stable reference so @uiw/react-codemirror doesn't reconfigure the
 // editor on every parent re-render (e.g. sync-status polling). Reconfiguration
 // closes the open search panel, which made Cmd+F Find/Replace flash and vanish.
-const editorExtensions = [markdown(), baseTheme, EditorView.lineWrapping];
+const editorExtensions = [markdown(), editorTheme, EditorView.lineWrapping];
 
 // Also stable-by-reference — an inline object here would make
 // @uiw/react-codemirror reconfigure (and drop the search panel) each render.
@@ -506,7 +476,6 @@ function clearFormatError() {
 
 const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   function MarkdownEditor({ noteId, onChange, onLinkAction }, ref) {
-    const storeTheme = useAppStore((s) => s.theme);
     const linkAction = useRef<EditorLinkAction | undefined>(onLinkAction);
     linkAction.current = onLinkAction;
     const edits = useRef<Edit[]>([]);
@@ -545,7 +514,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
     const { view, setContainer } = useCodeMirror({
       onChange,
       extensions,
-      theme: storeTheme === "dark" ? oneDark : "light",
+      theme: "none",
       basicSetup: editorBasicSetup,
     });
     const initialized = useRef<EditorView | null>(null);

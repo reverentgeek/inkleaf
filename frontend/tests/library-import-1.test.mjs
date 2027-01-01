@@ -100,7 +100,7 @@ test("linked notes restore into an empty profile, and a second import reuses the
   assert.equal((await counts(again))["Already in this library, unchanged"], 3);
   assert.equal((await counts(again)).New, 0);
   await again.getByRole("button", { name: "Record as imported" }).click();
-  await again.locator("[data-import-done]").getByText("No new notes imported · reused 3 existing notes.").waitFor();
+  await again.locator("[data-import-done]").getByText("No new notes imported, reused 3 existing notes.").waitFor();
   assert.equal(rows().length, 3);
 });
 

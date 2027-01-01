@@ -31,18 +31,20 @@ export default function TagInput({ tags, onChange }: TagInputProps) {
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1">
       {tags.map((tag) => (
         <span
           key={tag}
-          className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-ink-accent/20 text-ink-accent-lighter"
+          className="flex h-6 items-center rounded-full bg-ink-selected pl-2 text-xs text-ink-accent-text"
         >
           {tag}
           <button
             onClick={() => removeTag(tag)}
-            className="hover:text-ink-accent"
+            aria-label={`Remove tag ${tag}`}
+            title={`Remove tag ${tag}`}
+            className="inline-flex size-6 items-center justify-center rounded-full hover:text-ink-text"
           >
-            <X size={10} />
+            <X size={14} />
           </button>
         </span>
       ))}
@@ -53,7 +55,7 @@ export default function TagInput({ tags, onChange }: TagInputProps) {
         onBlur={() => input && addTag(input)}
         aria-label="Add tag"
         placeholder="Add tag"
-        className="flex-1 min-w-[60px] bg-transparent text-sm text-ink-text-tertiary outline-none placeholder:text-ink-text-placeholder"
+        className="h-6 min-w-16 flex-1 rounded-sm bg-transparent px-1 text-xs text-ink-body outline-none"
       />
     </div>
   );

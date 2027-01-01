@@ -190,7 +190,8 @@ test("favorites survive reload and rename, follow tag filters and never write no
   await favorites(page)
     .getByRole("button", { name: "Remove from favorites", exact: true })
     .click();
-  await page.getByText(/No favorites tagged/).waitFor();
+  // With none left under this filter, the section goes away.
+  await favorites(page).waitFor({ state: "detached" });
   assert.deepEqual((await storedPrefs(page)).favorites, [id]);
   assert.equal((await notes("/" + beta._id)).updatedAt, beta.updatedAt);
 });
@@ -541,7 +542,7 @@ test("Split collapses to the editor in narrow windows and restores on resize", a
   const previewBg = () =>
     page
       .locator("[data-pane=preview]")
-      .evaluate((el) => getComputedStyle(el.closest(".bg-ink-bg-primary")).backgroundColor);
+      .evaluate((el) => getComputedStyle(el.closest(".bg-ink-bg")).backgroundColor);
   const darkBg = await previewBg();
   await chooseAction(page, "Light theme");
   await page.waitForFunction(() => !document.documentElement.classList.contains("dark"));
@@ -808,7 +809,7 @@ test("Split is reachable and operable from the keyboard in a narrow window", asy
   // A visible focus ring for keyboard focus.
   assert.ok(await button("Split").evaluate((el) => el.matches(":focus-visible")));
   assert.notEqual(
-    await button("Split").evaluate((el) => getComputedStyle(el).boxShadow),
+    await button("Split").evaluate((el) => getComputedStyle(el).outlineStyle),
     "none",
   );
   await page.keyboard.press("Space");
@@ -863,8 +864,8 @@ test("the header menu works from the keyboard and offers only what applies", asy
   await page.getByPlaceholder("Note title").fill("Menu host two");
   await page.getByText("Saved locally", { exact: true }).waitFor();
   await more.click();
-  await item("Revision history").click();
-  const dialog = page.getByRole("dialog", { name: "Revision history" });
+  await item("Version history").click();
+  const dialog = page.getByRole("dialog", { name: "Version history" });
   await dialog.getByRole("navigation").getByRole("button").first().click();
   await dialog.getByRole("button", { name: "Current version" }).click();
   await dialog.getByText("Long line").first().waitFor();
@@ -921,7 +922,7 @@ test("Trash stays read-only in Split", async (t) => {
   await card(page, "Split trash").getByTitle("Move to trash").click();
   await page.locator("aside").getByRole("button", { name: /^Trash/ }).click();
   await card(page, "Split trash").click();
-  await page.getByText("In Trash", { exact: false }).waitFor();
+  await page.getByText(/^Deleted /).waitFor();
   await page.locator(".markdown-preview").getByText("Trashed body").waitFor();
   assert.equal(await page.locator(".cm-editor").count(), 0);
   assert.equal(await page.getByRole("button", { name: "Split", exact: true }).count(), 0);

@@ -92,9 +92,9 @@ function searchParams(q: string, filters: SearchFilters) {
 // Only these public status codes can become user-facing diagnostics.
 const fallbackMessages = new Map([
   ["offline", "Atlas is offline. Searching by keyword only."],
-  ["no-provider", "Keyword search · Semantic search isn’t configured"],
-  ["hybrid-unavailable", "Keyword search · Semantic search is unavailable"],
-  ["atlas-unavailable", "Local keyword search · Atlas Search is unavailable"],
+  ["no-provider", "Searching by keyword only. Semantic search isn’t set up."],
+  ["hybrid-unavailable", "Searching by keyword only. Semantic search is unavailable."],
+  ["atlas-unavailable", "Searching this device by keyword only. Atlas Search is unavailable."],
 ]);
 
 export interface Note {

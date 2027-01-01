@@ -2,15 +2,14 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Command } from "cmdk";
 import {
   Search,
-  FileText,
   CloudOff,
   SlidersHorizontal,
-  BookmarkPlus,
   Trash2,
 } from "lucide-react";
 import { useSearch } from "../../hooks/useSearch";
 import { useAppStore } from "../../stores/appStore";
 import type { SearchFilters } from "../../api/client";
+import { Button, IconButton, field } from "../ui";
 import SearchResults from "./SearchResults";
 import {
   readSavedSearches,
@@ -65,6 +64,11 @@ export default function CommandPalette({
     failed,
     fallbackMessage,
   } = useSearch(open && !invalidRange ? query : "", filters);
+  // A suggested title that is already a result would only say it twice. Wait
+  // for the results, so a suggestion never appears and then goes away.
+  const suggestions = isSearching
+    ? []
+    : autocompleteResults.filter((s) => !searchResults.some((r) => r._id === s._id));
   const handleSelect = useCallback(
     (id: string) => {
       onSelectNote(id);
@@ -118,7 +122,7 @@ export default function CommandPalette({
       data-testid="command-palette"
     >
       <div
-        className="fixed inset-0 bg-black/60"
+        className="fixed inset-0 bg-ink-scrim"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -129,67 +133,61 @@ export default function CommandPalette({
             onClose();
           }
         }}
-        className="relative w-full max-w-xl overflow-hidden rounded-xl border border-ink-border-strong bg-ink-bg-primary shadow-2xl"
+        className="relative w-full max-w-xl overflow-hidden rounded-xl border border-ink-line bg-ink-bg shadow-float"
         shouldFilter={false}
       >
-        <div className="flex items-center border-b border-ink-border px-4">
-          <Search size={16} className="shrink-0 text-ink-text-faint" />
+        <div className="flex h-12 items-center border-b border-ink-line pl-4 pr-2">
+          <Search size={16} className="shrink-0 text-ink-quiet" />
           <Command.Input
             ref={input}
             autoFocus
             value={query}
             onValueChange={setQuery}
-            placeholder={
-              status?.online
-                ? "Search notes, or describe what you’re looking for…"
-                : "Search notes"
-            }
-            className="min-w-0 flex-1 px-3 py-3 text-sm text-ink-text-secondary outline-none placeholder:text-ink-text-placeholder"
+            placeholder="Search notes"
+            className="min-w-0 flex-1 px-2 py-3 text-sm text-ink-text outline-none"
           />
           {isSearching && (
             <div
               aria-label="Searching"
-              className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-ink-accent-light border-t-transparent"
+              className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-ink-accent border-t-transparent"
             />
           )}
-          <button
-            type="button"
+          <Button
             data-testid="search-filters-toggle"
             aria-label="Search filters and saved searches"
             title="Filters and saved searches"
             aria-expanded={filtersOpen}
             aria-controls="search-filters"
             onClick={() => setFiltersOpen((v) => !v)}
-            className="ml-2 flex shrink-0 items-center gap-1 rounded px-2 py-1.5 text-xs text-ink-text-muted hover:bg-ink-bg-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-ink-accent-light"
+            className="ml-2"
             onKeyDown={stop}
           >
             <SlidersHorizontal size={14} /> Filters
             {activeCount > 0 && (
-              <span className="rounded-full bg-ink-accent-light px-1.5 text-ink-bg-primary">
+              <span className="rounded-full bg-ink-accent px-2 text-xs text-ink-on-accent">
                 {activeCount}
               </span>
             )}
-          </button>
+          </Button>
         </div>
 
         {filtersOpen && (
           <section
             id="search-filters"
             data-testid="search-filters"
-            className="max-h-[42vh] space-y-3 overflow-y-auto border-b border-ink-border bg-ink-bg-secondary/40 p-3 sm:max-h-[45vh]"
+            className="max-h-[42vh] space-y-3 overflow-y-auto border-b border-ink-line p-4 sm:max-h-[45vh]"
             onKeyDown={stop}
           >
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-[1fr_auto_auto] sm:items-end">
-              <label className="col-span-2 sm:col-span-1 min-w-0 text-xs text-ink-text-muted">
-                Tags{" "}
-                <span className="text-ink-text-faint">(comma separated)</span>
+              <label className="col-span-2 sm:col-span-1 min-w-0 text-xs">
+                Tags
                 <input
                   data-testid="search-filter-tags"
                   value={filters.tags ?? ""}
                   onChange={(e) => update("tags", e.target.value)}
                   list="search-tag-suggestions"
                   placeholder="work, project/alpha"
-                  className="mt-1 w-full rounded-md border border-ink-border bg-ink-bg-primary px-2 py-2 text-sm text-ink-text-secondary outline-none focus:border-ink-accent-light"
+                  className={`${field} mt-1 w-full`}
                 />
                 <datalist id="search-tag-suggestions">
                   {tagSuggestions.map((tag) => (
@@ -197,7 +195,7 @@ export default function CommandPalette({
                   ))}
                 </datalist>
               </label>
-              <label className="text-xs text-ink-text-muted">
+              <label className="text-xs">
                 Modified from
                 <input
                   data-testid="search-filter-from"
@@ -205,10 +203,10 @@ export default function CommandPalette({
                   max="9999-12-30"
                   value={filters.from ?? ""}
                   onChange={(e) => update("from", e.target.value)}
-                  className="mt-1 block min-w-0 w-full rounded-md border border-ink-border-strong dark:[color-scheme:dark] bg-ink-bg-primary px-2 py-2 text-sm text-ink-text-secondary"
+                  className={`${field} mt-1 block w-full`}
                 />
               </label>
-              <label className="text-xs text-ink-text-muted">
+              <label className="text-xs">
                 Through
                 <input
                   data-testid="search-filter-through"
@@ -216,7 +214,7 @@ export default function CommandPalette({
                   max="9999-12-30"
                   value={filters.through ?? ""}
                   onChange={(e) => update("through", e.target.value)}
-                  className="mt-1 block min-w-0 w-full rounded-md border border-ink-border-strong dark:[color-scheme:dark] bg-ink-bg-primary px-2 py-2 text-sm text-ink-text-secondary"
+                  className={`${field} mt-1 block w-full`}
                 />
               </label>
             </div>
@@ -225,20 +223,20 @@ export default function CommandPalette({
                 <p
                   role="alert"
                   data-testid="search-filter-range-warning"
-                  className="mr-auto text-xs text-amber-500"
+                  className="mr-auto text-xs text-ink-warning-text"
                 >
                   “Modified from” must be on or before “Through”.
                 </p>
               )}
-              <button
-                type="button"
-                data-testid="search-filter-clear"
-                onClick={() => setFilters(emptyFilters)}
-                className="rounded px-2 py-1.5 text-xs text-ink-text-muted hover:bg-ink-bg-secondary"
-                onKeyDown={stop}
-              >
-                Clear filters
-              </button>
+              {activeCount > 0 && (
+                <Button
+                  data-testid="search-filter-clear"
+                  onClick={() => setFilters(emptyFilters)}
+                  onKeyDown={stop}
+                >
+                  Clear filters
+                </Button>
+              )}
               {query.trim() && (
                 <>
                   <input
@@ -248,44 +246,41 @@ export default function CommandPalette({
                     value={saveName}
                     onChange={(e) => setSaveName(e.target.value)}
                     placeholder="Name this search"
-                    className="min-w-0 flex-1 rounded border border-ink-border bg-ink-bg-primary px-2 py-1.5 text-xs text-ink-text-secondary"
+                    className={`${field} flex-1`}
                     onKeyDown={(e) => {
                       stop(e);
                       if (e.key === "Enter") saveCurrent();
                     }}
                   />
-                  <button
-                    type="button"
+                  <Button
                     data-testid="saved-query-save"
                     disabled={!saveName.trim() || !query.trim() || invalidRange}
                     onClick={saveCurrent}
-                    className="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-ink-accent-lighter hover:bg-ink-bg-secondary disabled:opacity-40"
                     onKeyDown={stop}
                   >
-                    <BookmarkPlus size={13} />
                     Save
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
             {storageWarning && (
-              <p role="alert" className="text-xs text-amber-500">
+              <p role="alert" className="text-xs text-ink-warning-text">
                 {storageWarning}
               </p>
             )}
             {saved.length > 0 && (
               <div
-                className="flex flex-wrap gap-1.5 border-t border-ink-border pt-2"
+                className="flex flex-wrap gap-1 border-t border-ink-line pt-3"
                 role="group"
                 aria-label="Saved searches"
               >
-                <span className="w-full text-xs font-medium text-ink-text-muted">
+                <span className="w-full text-xs font-semibold text-ink-quiet">
                   Saved searches
                 </span>
                 {saved.map((item) => (
                   <span
                     key={item.id}
-                    className="inline-flex max-w-full items-center rounded-md bg-ink-bg-secondary text-xs"
+                    className="inline-flex h-7 max-w-full items-center rounded-lg bg-ink-raised pr-0.5 text-xs"
                   >
                     <button
                       type="button"
@@ -296,22 +291,21 @@ export default function CommandPalette({
                         setSaveName("");
                         input.current?.focus();
                       }}
-                      className="truncate px-2 py-1.5 text-ink-text-secondary hover:text-ink-accent-lighter"
+                      className="h-7 truncate rounded-lg px-2 hover:text-ink-text"
                       title={`Apply ${item.name}`}
                     >
                       {item.name}
                     </button>
-                    <button
-                      type="button"
+                    <IconButton
+                      small
                       data-testid="saved-query-delete"
-                      aria-label={`Delete ${item.name}`}
+                      label={`Delete ${item.name}`}
                       onClick={() =>
                         persist(saved.filter((s) => s.id !== item.id))
                       }
-                      className="rounded-r p-1.5 text-ink-text-faint hover:text-ink-danger-light"
                     >
-                      <Trash2 size={12} />
-                    </button>
+                      <Trash2 size={14} />
+                    </IconButton>
                   </span>
                 ))}
               </div>
@@ -324,8 +318,8 @@ export default function CommandPalette({
           !localOnly &&
           !fallbackMessage &&
           (!query.trim() || isSearching || failed) && (
-            <div className="flex items-center gap-1.5 border-b border-ink-border px-4 py-1.5 text-xs text-amber-500">
-              <CloudOff size={12} />
+            <div className="flex items-center gap-1 px-4 pt-2 text-xs text-ink-warning-text">
+              <CloudOff size={14} />
               {status.lastError === "Backend unreachable"
                 ? "Local server unavailable. Search may fail."
                 : "Atlas is offline. Searching by keyword only."}
@@ -335,22 +329,21 @@ export default function CommandPalette({
           <div
             role="status"
             data-testid="search-fallback-message"
-            className="border-b border-ink-border px-4 py-1.5 text-xs text-amber-500"
+            className="px-4 pt-2 text-xs text-ink-warning-text"
           >
             {fallbackMessage}
           </div>
         )}
-        {autocompleteResults.length > 0 && (
-          <div className="border-b border-ink-border px-2 py-1">
+        {suggestions.length > 0 && (
+          <div className="px-4 pt-2">
             <div className="flex flex-wrap gap-1">
-              {autocompleteResults.map((r) => (
+              {suggestions.map((r) => (
                 <button
                   key={r._id}
                   onKeyDown={stop}
                   onClick={() => handleSelect(r._id)}
-                  className="flex max-w-full items-center gap-1 rounded bg-ink-bg-secondary px-2 py-1 text-left text-xs text-ink-text-muted hover:bg-ink-bg-elevated hover:text-ink-text-secondary"
+                  className="flex h-6 max-w-full items-center rounded-lg bg-ink-raised px-2 text-xs transition-colors hover:bg-ink-selected hover:text-ink-text"
                 >
-                  <FileText size={10} className="shrink-0" />
                   <span className="truncate">{r.title}</span>
                 </button>
               ))}
@@ -359,14 +352,14 @@ export default function CommandPalette({
         )}
         <Command.List
           aria-disabled={invalidRange}
-          className={`max-h-[min(20rem,50vh)] overflow-y-auto p-2 ${invalidRange ? "pointer-events-none opacity-40" : ""}`}
+          className={`max-h-[min(20rem,50vh)] overflow-y-auto p-2 ${invalidRange ? "pointer-events-none opacity-50" : ""}`}
         >
           {query.trim() &&
             !invalidRange &&
             !isSearching &&
             searchResults.length === 0 && (
-              <Command.Empty className="p-4 text-center text-sm text-ink-text-faint">
-                {failed ? "Search unavailable. Try again." : "No results found"}
+              <Command.Empty className="p-4 text-center text-sm text-ink-quiet">
+                {failed ? "Search unavailable. Try again." : "No results found."}
               </Command.Empty>
             )}
           {!invalidRange && (

@@ -405,8 +405,8 @@ async function openHistory(t, name) {
   const { page, editor } = view;
   await editor.fill("Second saved version");
   await page.getByText("Saved locally", { exact: true }).waitFor();
-  await chooseAction(page, "Revision history");
-  const dialog = page.getByRole("dialog", { name: "Revision history" });
+  await chooseAction(page, "Version history");
+  const dialog = page.getByRole("dialog", { name: "Version history" });
   await dialog.getByRole("button").filter({ hasText: name }).click();
   await dialog.getByText("Initial body", { exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Current version" }).click();
@@ -466,7 +466,7 @@ test("a failed draft blocks replacement and survives restoring a copy", async (t
   );
   await editor.fill("Keep my unfinished draft");
   await page.getByText("Save failed", { exact: true }).waitFor();
-  await chooseAction(page, "Revision history");
+  await chooseAction(page, "Version history");
   await dialog.getByRole("button").filter({ hasText: "History draft" }).click();
   assert.ok(
     await dialog
@@ -514,8 +514,8 @@ test("a keyboard user can inspect hybrid ranks without opening the note", async 
   await page.keyboard.press("Tab");
   assert.ok(await why.evaluate((button) => button === document.activeElement));
   await page.keyboard.press("Enter");
-  await page.getByText("Keyword · rank 2").waitFor();
-  await page.getByText("Semantic · rank 1").waitFor();
+  await page.getByText("Keyword, rank 2").waitFor();
+  await page.getByText("Semantic, rank 1").waitFor();
   await page.getByText((0.4 / 62 + 0.6 / 61).toFixed(6)).waitFor();
   assert.equal(await title.inputValue(), (await notes(path)).title);
   await page.keyboard.press("Space");
@@ -575,7 +575,8 @@ test("saved searches restore tags and local date bounds on results and suggestio
     assert.equal(params.get("tags"), "garden.a");
   }
   await page.getByRole("option", { name: /Treeplan A/ }).waitFor();
-  await page.getByRole("button", { name: "Treeplan A", exact: true }).waitFor();
+  // Its title is suggested too, but a result is never listed twice.
+  assert.equal(await page.getByRole("button", { name: "Treeplan A", exact: true }).count(), 0);
   assert.equal(await page.getByRole("option").count(), 1);
   await page.getByTestId("saved-query-name").fill("Spring garden");
   await page.getByTestId("saved-query-name").press("Enter");

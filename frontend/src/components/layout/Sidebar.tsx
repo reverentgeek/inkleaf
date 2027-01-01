@@ -6,12 +6,12 @@ import {
   X,
   Trash2,
   ArrowLeft,
-  Star,
 } from "lucide-react";
 import InkleafLogo from "../InkleafLogo";
 import NoteList from "../notes/NoteList";
 import TagTree from "../tags/TagTree";
 import ConfirmDialog from "../ConfirmDialog";
+import { IconButton, TextButton } from "../ui";
 import type { Note } from "../../api/client";
 import { mod } from "../../lib/shortcuts";
 
@@ -71,39 +71,29 @@ export default function Sidebar({
     () => filteredNotes.filter((n) => favoriteSet.has(n._id)),
     [filteredNotes, favoriteSet],
   );
-  const hasFavorites = useMemo(
-    () => notes.some((n) => favoriteSet.has(n._id)),
-    [notes, favoriteSet],
-  );
+  const hasTags = useMemo(() => notes.some((n) => n.tags.length > 0), [notes]);
 
   if (sidebarView === "trash") {
     return (
       <aside
         inert={inert}
-        className="w-68 h-full flex flex-col border-r border-ink-border bg-ink-bg-primary"
+        className="w-68 h-full flex flex-col border-r border-ink-line bg-ink-bg"
       >
         {/* Header */}
-        <div className="flex items-center gap-2 pl-3 pr-2.5 py-2.5 border-b border-ink-border">
-          <button
-            onClick={() => onSetView("notes")}
-            className="p-1.5 rounded-lg hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-secondary transition-colors"
-            title="Back to notes"
-          >
+        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-ink-line px-2">
+          <IconButton label="Back to notes" onClick={() => onSetView("notes")}>
             <ArrowLeft size={16} />
-          </button>
-          <span className="text-sm font-semibold text-ink-text-secondary">
+          </IconButton>
+          <span className="text-sm font-semibold text-ink-text">
             Trash
           </span>
-          <span className="text-[11px] tabular-nums text-ink-text-faint">
+          <span className="text-xs tabular-nums text-ink-quiet">
             {trashNotes.length}
           </span>
           {trashNotes.length > 0 && (
-            <button
-              onClick={() => setShowEmptyConfirm(true)}
-              className="ml-auto text-[11px] text-ink-text-faint hover:text-ink-danger-light transition-colors"
-            >
+            <TextButton quiet className="ml-auto" onClick={() => setShowEmptyConfirm(true)}>
               Empty
-            </button>
+            </TextButton>
           )}
         </div>
         <div className="flex-1 overflow-y-auto">
@@ -120,7 +110,7 @@ export default function Sidebar({
         <ConfirmDialog
           open={showEmptyConfirm}
           title="Empty Trash"
-          message={`Permanently delete all ${trashNotes.length} note${trashNotes.length === 1 ? "" : "s"} in the trash? This cannot be undone.`}
+          message={`This deletes ${trashNotes.length.toLocaleString()} note${trashNotes.length === 1 ? "" : "s"} for good. You can’t undo it.`}
           confirmLabel="Empty Trash"
           onConfirm={() => {
             setShowEmptyConfirm(false);
@@ -135,94 +125,75 @@ export default function Sidebar({
   return (
     <aside
         inert={inert}
-        className="w-68 h-full flex flex-col border-r border-ink-border bg-ink-bg-primary"
+        className="w-68 h-full flex flex-col border-r border-ink-line bg-ink-bg"
       >
       {/* Header */}
-      <div className="flex items-center justify-between pl-4 pr-2.5 py-2.5 border-b border-ink-border">
+      <div className="flex h-12 shrink-0 items-center justify-between border-b border-ink-line pl-4 pr-2">
         <div className="flex items-center gap-2">
           <InkleafLogo size={16} />
-          <span className="text-sm font-semibold text-ink-text-secondary">
+          <span className="text-sm font-semibold text-ink-text">
             Inkleaf
           </span>
         </div>
-        <button
-          onClick={onCreateNote}
-          className="p-1.5 rounded-lg hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-secondary transition-colors"
-          title={`New note (${mod}N)`}
-        >
+        <IconButton label="New note" hint={`New note (${mod}N)`} onClick={onCreateNote}>
           <Plus size={16} />
-        </button>
+        </IconButton>
       </div>
 
       {/* Tags section */}
-      <div className="border-b border-ink-border">
-        <button
-          onClick={onToggleTagsSection}
-          aria-expanded={tagsSectionOpen}
-          className="w-full flex items-center gap-1 px-2.5 pt-2 pb-1 text-xs font-semibold text-ink-text-faint hover:text-ink-text-muted transition-colors"
-        >
-          {tagsSectionOpen ? (
-            <ChevronDown size={11} />
-          ) : (
-            <ChevronRight size={11} />
-          )}
-          Tags
-        </button>
-        {tagsSectionOpen && (
-          <div className="max-h-48 overflow-y-auto pb-1">
-            <TagTree
-              notes={notes}
-              activeTag={activeTag}
-              expandedPaths={expandedTagPaths}
-              onSelectTag={onSelectTag}
-              onToggleExpand={onToggleTagExpanded}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Favorites section */}
-      {hasFavorites && (
-        <section aria-label="Favorites" className="border-b border-ink-border">
-          <div className="flex items-center gap-1.5 pl-3 pr-2.5 pt-2 pb-0.5">
-            <Star size={11} className="text-ink-text-faint" aria-hidden />
-            <span className="text-xs font-semibold text-ink-text-faint">
-              Favorites
-            </span>
-          </div>
-          <div className="max-h-40 overflow-y-auto">
-            {favoriteNotes.length > 0 ? (
-              <NoteList
-                notes={favoriteNotes}
-                activeNoteId={activeNoteId}
-                onSelect={onSelectNote}
-                onDelete={onDeleteNote}
-                favoriteIds={favoriteSet}
-                onToggleFavorite={onToggleFavorite}
-                grouped={false}
+      {hasTags && (
+        <div className="shrink-0 border-b border-ink-line">
+          <button
+            onClick={onToggleTagsSection}
+            aria-expanded={tagsSectionOpen}
+            className="mx-2 my-1 flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-semibold text-ink-quiet transition-colors hover:text-ink-text"
+          >
+            Tags
+            {tagsSectionOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+          {tagsSectionOpen && (
+            <div className="max-h-48 overflow-y-auto">
+              <TagTree
+                notes={notes}
+                activeTag={activeTag}
+                expandedPaths={expandedTagPaths}
+                onSelectTag={onSelectTag}
+                onToggleExpand={onToggleTagExpanded}
               />
-            ) : (
-              <p className="px-4 py-2 text-xs text-ink-text-faint">
-                No favorites tagged “{activeTag}”.
-              </p>
-            )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Favorites section. Hidden while a tag filter leaves none. */}
+      {favoriteNotes.length > 0 && (
+        <section aria-label="Favorites" className="shrink-0 border-b border-ink-line">
+          <h2 className="px-4 pb-1 pt-2 text-xs font-semibold text-ink-quiet">Favorites</h2>
+          <div className="max-h-40 overflow-y-auto">
+            <NoteList
+              notes={favoriteNotes}
+              activeNoteId={activeNoteId}
+              onSelect={onSelectNote}
+              onDelete={onDeleteNote}
+              favoriteIds={favoriteSet}
+              onToggleFavorite={onToggleFavorite}
+              grouped={false}
+            />
           </div>
         </section>
       )}
 
-      {/* Notes section */}
-      <div className="flex items-center gap-1.5 pl-3 pr-2.5 pt-2 pb-0.5">
-        <span className="text-xs font-semibold text-ink-text-faint">
-          Notes
-        </span>
-        {activeTag && (
+      {/* Notes section. The tag tree marks the filter while it is open. */}
+      <div className="flex h-8 shrink-0 items-center gap-2 px-4">
+        <h2 className="text-xs font-semibold text-ink-quiet">Notes</h2>
+        {activeTag && !(hasTags && tagsSectionOpen) && (
           <button
             onClick={() => onSelectTag(null)}
-            className="ml-auto flex items-center gap-1 min-w-0 pl-2 pr-1 py-0.5 rounded-full bg-ink-accent/10 text-[11px] text-ink-accent-lighter hover:bg-ink-accent/20 transition-colors"
+            className="-mr-2 ml-auto flex h-6 min-w-0 items-center gap-1 rounded-full bg-ink-selected px-2 text-xs text-ink-accent-text transition-colors hover:text-ink-text"
             title="Clear tag filter"
           >
             <span className="truncate">{activeTag}</span>
-            <X size={10} className="shrink-0" />
+            <X size={14} className="shrink-0" />
           </button>
         )}
       </div>
@@ -242,9 +213,9 @@ export default function Sidebar({
       {/* Trash entry */}
       <button
         onClick={() => onSetView("trash")}
-        className="flex items-center gap-2 px-3 py-2 border-t border-ink-border text-xs text-ink-text-faint hover:text-ink-text-secondary hover:bg-ink-bg-secondary/60 transition-colors"
+        className="flex h-8 shrink-0 items-center gap-2 border-t border-ink-line px-4 text-xs text-ink-quiet transition-colors hover:bg-ink-raised hover:text-ink-text"
       >
-        <Trash2 size={13} />
+        <Trash2 size={14} />
         <span>Trash</span>
         {trashNotes.length > 0 && (
           <span className="ml-auto tabular-nums">{trashNotes.length}</span>

@@ -510,7 +510,7 @@ test("importing a permanently deleted note again doesn't claim to repair its old
   await dialog.getByLabel("Choice for Target").selectOption("skip");
   await broken.waitFor();
   await dialog.getByLabel("Choice for Target").selectOption("import");
-  await finishImport(dialog, "Imported 1 note · reused 1 existing note.");
+  await finishImport(dialog, "Imported 1 note, reused 1 existing note.");
   assert.notEqual(rows().find((r) => r.title === "Target").id, deleted);
 });
 

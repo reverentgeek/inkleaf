@@ -2,112 +2,130 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Light mode (default) */
+/* The design tokens. Name a color by its job, and keep text pairs at 4.5:1 and
+   outlines at 3:1. tests/design-tokens.test.mjs checks both, and the sizes. */
 :root {
-  --ink-bg-primary: #ffffff;
-  --ink-bg-secondary: #f1f5f9;
-  --ink-bg-elevated: #e2e8f0;
-  --ink-bg-hover: #cbd5e1;
+  --ink-bg: #ffffff;
+  --ink-raised: #f1f5f9;
+  --ink-selected: #ddf3ea;
+  --ink-line: #e2e8f0;
+  --ink-edge: #7b8a9e;
 
-  --ink-text-primary: #0f172a;
-  --ink-text-secondary: #1e293b;
-  --ink-text-tertiary: #334155;
-  --ink-text-muted: #64748b;
-  --ink-text-faint: #94a3b8;
-  --ink-text-placeholder: #94a3b8;
+  --ink-text: #0f172a;
+  --ink-body: #334155;
+  --ink-quiet: #526173;
 
-  --ink-accent: #059669;
-  --ink-accent-light: #10b981;
-  --ink-accent-lighter: #047857;
-  --ink-accent-hover: #047857;
+  --ink-accent: #047857;
+  --ink-accent-hover: #065f46;
+  --ink-on-accent: #ffffff;
+  --ink-accent-text: #047857;
+  --ink-mark: #b7ecd6;
 
   --ink-danger: #dc2626;
-  --ink-danger-light: #ef4444;
   --ink-danger-hover: #b91c1c;
+  --ink-on-danger: #ffffff;
+  --ink-danger-text: #b91c1c;
+  --ink-warning-text: #92400e;
 
-  --ink-border: #e2e8f0;
-  --ink-border-strong: #cbd5e1;
-
-  --ink-code-bg: #f1f5f9;
-  --ink-pre-bg: #f6f8fa;
-  --ink-pre-border: #e2e8f0;
-  --ink-blockquote-bg: rgba(241, 245, 249, 0.5);
-  --ink-table-header-bg: rgba(241, 245, 249, 0.5);
-  --ink-table-row-hover: rgba(241, 245, 249, 0.3);
-  --ink-marker: #94a3b8;
-
+  --ink-focus: #059669;
+  --ink-scrim: rgba(15, 23, 42, 0.4);
   --ink-logo-start: #10b981;
   --ink-logo-end: #059669;
+
+  --ink-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+  color-scheme: light;
 }
 
-/* Dark mode */
 .dark {
-  --ink-bg-primary: #0E252B;
-  --ink-bg-secondary: #163232;
-  --ink-bg-elevated: #1E3F3B;
-  --ink-bg-hover: #2D5A50;
+  --ink-bg: #0e252b;
+  --ink-raised: #163232;
+  --ink-selected: #18423c;
+  --ink-line: #1e3f3b;
+  --ink-edge: #5f8c80;
 
-  --ink-text-primary: #f1f5f9;
-  --ink-text-secondary: #e2e8f0;
-  --ink-text-tertiary: #cbd5e1;
-  --ink-text-muted: #94a3b8;
-  --ink-text-faint: #4A7C6F;
-  --ink-text-placeholder: #2D5A50;
+  --ink-text: #f1f5f9;
+  --ink-body: #cbd5e1;
+  --ink-quiet: #93b5ab;
 
   --ink-accent: #10b981;
-  --ink-accent-light: #34d399;
-  --ink-accent-lighter: #6ee7b7;
-  --ink-accent-hover: #059669;
+  --ink-accent-hover: #34d399;
+  --ink-on-accent: #0e252b;
+  --ink-accent-text: #34d399;
+  --ink-mark: #14604e;
 
-  --ink-danger: #ef4444;
-  --ink-danger-light: #f87171;
-  --ink-danger-hover: #dc2626;
+  --ink-danger: #dc2626;
+  --ink-danger-hover: #b91c1c;
+  --ink-on-danger: #ffffff;
+  --ink-danger-text: #f87171;
+  --ink-warning-text: #fbbf24;
 
-  --ink-border: #163232;
-  --ink-border-strong: #1E3F3B;
-
-  --ink-code-bg: #163232;
-  --ink-pre-bg: #22272e;
-  --ink-pre-border: #1E3F3B;
-  --ink-blockquote-bg: rgba(22, 50, 50, 0.5);
-  --ink-table-header-bg: rgba(22, 50, 50, 0.5);
-  --ink-table-row-hover: rgba(22, 50, 50, 0.3);
-  --ink-marker: #4A7C6F;
-
+  --ink-focus: #34d399;
+  --ink-scrim: rgba(0, 0, 0, 0.6);
   --ink-logo-start: #6ee7b7;
   --ink-logo-end: #10b981;
+
+  --ink-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
 }
 
-/* Register CSS variables as Tailwind color utilities */
+/* Register the tokens as Tailwind utilities */
 @theme {
-  --color-ink-bg-primary: var(--ink-bg-primary);
-  --color-ink-bg-secondary: var(--ink-bg-secondary);
-  --color-ink-bg-elevated: var(--ink-bg-elevated);
-  --color-ink-bg-hover: var(--ink-bg-hover);
+  --color-ink-bg: var(--ink-bg);
+  --color-ink-raised: var(--ink-raised);
+  --color-ink-selected: var(--ink-selected);
+  --color-ink-line: var(--ink-line);
+  --color-ink-edge: var(--ink-edge);
 
-  --color-ink-text-primary: var(--ink-text-primary);
-  --color-ink-text-secondary: var(--ink-text-secondary);
-  --color-ink-text-tertiary: var(--ink-text-tertiary);
-  --color-ink-text-muted: var(--ink-text-muted);
-  --color-ink-text-faint: var(--ink-text-faint);
-  --color-ink-text-placeholder: var(--ink-text-placeholder);
+  --color-ink-text: var(--ink-text);
+  --color-ink-body: var(--ink-body);
+  --color-ink-quiet: var(--ink-quiet);
 
   --color-ink-accent: var(--ink-accent);
-  --color-ink-accent-light: var(--ink-accent-light);
-  --color-ink-accent-lighter: var(--ink-accent-lighter);
   --color-ink-accent-hover: var(--ink-accent-hover);
+  --color-ink-on-accent: var(--ink-on-accent);
+  --color-ink-accent-text: var(--ink-accent-text);
+  --color-ink-mark: var(--ink-mark);
 
   --color-ink-danger: var(--ink-danger);
-  --color-ink-danger-light: var(--ink-danger-light);
   --color-ink-danger-hover: var(--ink-danger-hover);
+  --color-ink-on-danger: var(--ink-on-danger);
+  --color-ink-danger-text: var(--ink-danger-text);
+  --color-ink-warning-text: var(--ink-warning-text);
 
-  --color-ink-border: var(--ink-border);
-  --color-ink-border-strong: var(--ink-border-strong);
+  --color-ink-focus: var(--ink-focus);
+  --color-ink-scrim: var(--ink-scrim);
+
+  /* Rows in the sidebar and lists, between text-xs and text-sm. */
+  --text-row: 13px;
+  --text-row--line-height: 18px;
+  --shadow-float: var(--ink-shadow);
+  --font-mono: "JetBrains Mono Variable", ui-monospace, Menlo, monospace;
 }
 
 @layer base {
   body {
-    @apply bg-ink-bg-primary text-ink-text-primary antialiased;
+    @apply bg-ink-bg text-ink-body antialiased;
+  }
+
+  /* One focus ring for every control. */
+  :focus-visible {
+    outline: 2px solid var(--ink-focus);
+    outline-offset: 1px;
+  }
+
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  ::placeholder {
+    color: var(--ink-quiet);
+    opacity: 1;
+  }
+
+  input[type="checkbox"],
+  progress {
+    accent-color: var(--ink-accent);
   }
 
   ::-webkit-scrollbar {
@@ -115,14 +133,14 @@
   }
 
   ::-webkit-scrollbar-track {
-    @apply bg-ink-bg-primary;
+    @apply bg-ink-bg;
   }
 
   ::-webkit-scrollbar-thumb {
-    @apply bg-ink-bg-elevated rounded-full;
+    @apply bg-ink-line rounded-full;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    @apply bg-ink-bg-hover;
+    @apply bg-ink-edge;
   }
 }

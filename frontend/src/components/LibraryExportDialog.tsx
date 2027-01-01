@@ -19,6 +19,7 @@ import {
   exportLibraryArchive,
   type LibraryExportResult,
 } from "../lib/libraryExport";
+import { Button, Dialog, DialogButtons } from "./ui";
 
 interface LibraryExportDialogProps {
   open: boolean;
@@ -74,7 +75,7 @@ const LIST_LIMIT = 20;
 function NoteList({ items }: { items: string[] }) {
   return (
     <>
-      <ul className="mt-1 max-h-40 overflow-y-auto list-disc pl-5 break-words">
+      <ul className="mt-1 max-h-40 overflow-y-auto list-disc pl-4 break-words">
         {items.slice(0, LIST_LIMIT).map((item, i) => (
           <li key={i}>{item}</li>
         ))}
@@ -93,7 +94,6 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
   const [phase, setPhase] = useState<Phase>({ name: "options" });
   const controller = useRef<AbortController | null>(null);
   const firstButton = useRef<HTMLButtonElement>(null);
-  const titleId = useId();
   const trashId = useId();
 
   useEffect(() => {
@@ -236,209 +236,188 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
       ),
     [notes, trashNotes, includeTrash],
   );
-  const button =
-    "px-4 py-2 rounded-lg text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ink-accent";
-  const secondary = `${button} text-ink-text-tertiary hover:bg-ink-bg-secondary`;
-  const primary = `${button} bg-ink-accent hover:bg-ink-accent-hover text-white disabled:opacity-50`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div
-        className="fixed inset-0 bg-black/60"
-        onClick={busy ? undefined : close}
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        data-library-export
-        className="relative bg-ink-bg-primary border border-ink-border-strong rounded-xl shadow-2xl p-6 max-w-md w-full mx-4"
-      >
-        <h3
-          id={titleId}
-          className="text-lg font-semibold text-ink-text-primary"
-        >
-          Export library
-        </h3>
-
-        {phase.name === "options" && (
-          <>
-            <p className="mt-2 text-sm text-ink-text-muted">
-              Save your notes as Markdown files in a ZIP archive. Version
-              history, unsaved drafts and settings aren’t included.
-            </p>
-            <label
-              htmlFor={trashId}
-              className="mt-4 flex items-start gap-2 text-sm text-ink-text-secondary"
-            >
-              <input
-                id={trashId}
-                type="checkbox"
-                className="mt-0.5"
-                checked={includeTrash}
-                onChange={(e) => setIncludeTrash(e.target.checked)}
-              />
-              <span>
-                Include {plural(trashNotes.length, "note")} in Trash
-              </span>
-            </label>
-            {overLimit.length > 0 && (
-              <div data-over-limit className="mt-2 text-xs text-ink-text-muted">
-                <p>
-                  {overLimit.length === 1
-                    ? "This note is"
-                    : `${overLimit.length.toLocaleString()} notes are`}{" "}
-                  larger than the {MAX_NOTE_BYTES / 1024 / 1024} MB note limit. The archive
-                  includes {overLimit.length === 1 ? "it" : "them"} in full, but Import
-                  library will leave {overLimit.length === 1 ? "it" : "them"} out.
-                </p>
-                <NoteList items={overLimit.map((n) => n.title || "Untitled")} />
-              </div>
-            )}
-            <div className="mt-5 flex justify-end gap-3">
-              <button onClick={close} className={secondary}>
-                Cancel
-              </button>
-              <button
-                ref={firstButton}
-                onClick={() => void start()}
-                className={primary}
-              >
-                Export {plural(total, "note")}
-              </button>
-            </div>
-          </>
-        )}
-
-        {phase.name === "flushing" && (
-          <p role="status" className="mt-3 text-sm text-ink-text-muted">
-            Saving pending edits…
+    <Dialog
+      title="Export library"
+      data-library-export
+      width="max-w-md"
+      onDismiss={busy ? undefined : close}
+    >
+      {phase.name === "options" && (
+        <>
+          <p className="mt-2 text-sm text-ink-body">
+            Save your notes as Markdown files in a ZIP archive. Version
+            history, unsaved drafts and settings aren’t included.
           </p>
-        )}
-
-        {phase.name === "drafts" && (
-          <>
-            <p className="mt-2 text-sm text-ink-text-muted">
-              {phase.drafts.length === 1
-                ? "This note has changes that aren’t saved."
-                : `${phase.drafts.length} notes have changes that aren’t saved.`}{" "}
-              The archive can include only their last saved versions.
-            </p>
-            <ul
-              aria-label="Notes with unsaved changes"
-              className="mt-3 max-h-40 overflow-y-auto space-y-1 text-sm"
-            >
-              {phase.drafts.map((d) => (
-                <li
-                  key={d.note._id}
-                  className="flex justify-between gap-3 text-ink-text-secondary"
-                >
-                  <span className="truncate">{d.note.title || "Untitled"}</span>
-                  <span className="shrink-0 text-ink-text-muted">
-                    {draftLabels[d.state]}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <div className="mt-5 flex justify-end gap-3">
-              <button
-                ref={firstButton}
-                onClick={() => setPhase({ name: "options" })}
-                className={secondary}
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => void runExport(new AbortController())}
-                className={primary}
-              >
-                Export saved versions
-              </button>
-            </div>
-          </>
-        )}
-
-        {phase.name === "exporting" && (
-          <>
-            <p role="status" className="mt-3 text-sm text-ink-text-muted">
-              {phase.job
-                ? `Exporting ${phase.done.toLocaleString()} of ${plural(phase.total, "note")}…`
-                : "Preparing a snapshot of saved notes…"}
-            </p>
-            <progress
-              className="mt-3 w-full"
-              aria-label="Export progress"
-              max={phase.total || 1}
-              value={phase.done}
+          <label
+            htmlFor={trashId}
+            className="mt-4 flex min-h-6 items-center gap-2 text-sm"
+          >
+            <input
+              id={trashId}
+              type="checkbox"
+              checked={includeTrash}
+              onChange={(e) => setIncludeTrash(e.target.checked)}
             />
-            <div className="mt-5 flex justify-end">
-              <button
-                ref={firstButton}
-                onClick={() => controller.current?.abort()}
-                className={secondary}
-              >
-                Cancel export
-              </button>
-            </div>
-          </>
-        )}
-
-        {phase.name === "done" && (
-          <>
-            <p role="status" className="mt-3 text-sm text-ink-text-secondary">
-              Exported {plural(phase.result.manifest.notes.length, "note")}
-              {phase.result.job.counts.trash
-                ? ` (${phase.result.job.counts.trash.toLocaleString()} from Trash)`
-                : ""}{" "}
-              to {phase.fileName} ({formatBytes(phase.result.archiveBytes)})
-            </p>
-            {phase.result.job.overNoteLimit > 0 && (
-              <p data-over-limit className="mt-2 text-xs text-ink-text-muted">
-                {plural(phase.result.job.overNoteLimit, "note")} in this archive{" "}
-                {phase.result.job.overNoteLimit === 1 ? "is" : "are"} larger than the{" "}
-                {MAX_NOTE_BYTES / 1024 / 1024} MB note limit and can’t be imported again.
+            <span>
+              Include {plural(trashNotes.length, "note")} in Trash
+            </span>
+          </label>
+          {overLimit.length > 0 && (
+            <div data-over-limit className="mt-2 text-xs text-ink-quiet">
+              <p>
+                {overLimit.length === 1
+                  ? "This note is"
+                  : `${overLimit.length.toLocaleString()} notes are`}{" "}
+                larger than the {MAX_NOTE_BYTES / 1024 / 1024} MB note limit. The archive
+                includes {overLimit.length === 1 ? "it" : "them"} in full, but Import
+                library will leave {overLimit.length === 1 ? "it" : "them"} out.
               </p>
-            )}
-            {phase.result.refused.length > 0 && (
-              <div data-export-refused className="mt-2 text-xs text-ink-text-muted">
-                <p>{plural(phase.result.refused.length, "note")} in this archive can’t be imported again:</p>
-                <NoteList items={phase.result.refused.map((n) => `${n.title} ${n.reason}`)} />
-              </div>
-            )}
-            {phase.result.maybeRefused.length > 0 && (
-              <div data-export-maybe-refused className="mt-2 text-xs text-ink-text-muted">
-                <p>{plural(phase.result.maybeRefused.length, "note")} in this archive may be left out by an import:</p>
-                <NoteList items={phase.result.maybeRefused.map((n) => `${n.title} ${n.reason}`)} />
-              </div>
-            )}
-            <div className="mt-5 flex justify-end">
-              <button ref={firstButton} onClick={close} className={primary}>
-                Done
-              </button>
+              <NoteList items={overLimit.map((n) => n.title || "Untitled")} />
             </div>
-          </>
-        )}
+          )}
+          <DialogButtons>
+            <Button onClick={close}>
+              Cancel
+            </Button>
+            <Button
+              look="main"
+              ref={firstButton}
+              onClick={() => void start()}
+            >
+              Export {plural(total, "note")}
+            </Button>
+          </DialogButtons>
+        </>
+      )}
 
-        {phase.name === "error" && (
-          <>
-            <p role="alert" className="mt-3 text-sm text-ink-danger">
-              {phase.message}
-            </p>
-            <div className="mt-5 flex justify-end gap-3">
-              <button onClick={close} className={secondary}>
-                Close
-              </button>
-              <button
-                ref={firstButton}
-                onClick={() => setPhase({ name: "options" })}
-                className={primary}
+      {phase.name === "flushing" && (
+        <p role="status" className="mt-3 text-sm text-ink-body">
+          Saving pending edits…
+        </p>
+      )}
+
+      {phase.name === "drafts" && (
+        <>
+          <p className="mt-2 text-sm text-ink-body">
+            {phase.drafts.length === 1
+              ? "This note has changes that aren’t saved."
+              : `${phase.drafts.length} notes have changes that aren’t saved.`}{" "}
+            The archive can include only their last saved versions.
+          </p>
+          <ul
+            aria-label="Notes with unsaved changes"
+            className="mt-3 max-h-40 overflow-y-auto space-y-1 text-sm"
+          >
+            {phase.drafts.map((d) => (
+              <li
+                key={d.note._id}
+                className="flex justify-between gap-3 text-ink-body"
               >
-                Try again
-              </button>
+                <span className="truncate">{d.note.title || "Untitled"}</span>
+                <span className="shrink-0 text-ink-quiet">
+                  {draftLabels[d.state]}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <DialogButtons>
+            <Button
+              ref={firstButton}
+              onClick={() => setPhase({ name: "options" })}
+            >
+              Cancel
+            </Button>
+            <Button
+              look="main"
+              onClick={() => void runExport(new AbortController())}
+            >
+              Export saved versions
+            </Button>
+          </DialogButtons>
+        </>
+      )}
+
+      {phase.name === "exporting" && (
+        <>
+          <p role="status" className="mt-3 text-sm text-ink-body">
+            {phase.job
+              ? `Exporting ${phase.done.toLocaleString()} of ${plural(phase.total, "note")}…`
+              : "Preparing a snapshot of saved notes…"}
+          </p>
+          <progress
+            className="mt-3 w-full"
+            aria-label="Export progress"
+            max={phase.total || 1}
+            value={phase.done}
+          />
+          <DialogButtons>
+            <Button
+              ref={firstButton}
+              onClick={() => controller.current?.abort()}
+            >
+              Cancel export
+            </Button>
+          </DialogButtons>
+        </>
+      )}
+
+      {phase.name === "done" && (
+        <>
+          <p role="status" className="mt-3 text-sm text-ink-body">
+            Exported {plural(phase.result.manifest.notes.length, "note")}
+            {phase.result.job.counts.trash
+              ? ` (${phase.result.job.counts.trash.toLocaleString()} from Trash)`
+              : ""}{" "}
+            to {phase.fileName} ({formatBytes(phase.result.archiveBytes)})
+          </p>
+          {phase.result.job.overNoteLimit > 0 && (
+            <p data-over-limit className="mt-2 text-xs text-ink-quiet">
+              {plural(phase.result.job.overNoteLimit, "note")} in this archive{" "}
+              {phase.result.job.overNoteLimit === 1 ? "is" : "are"} larger than the{" "}
+              {MAX_NOTE_BYTES / 1024 / 1024} MB note limit and can’t be imported again.
+            </p>
+          )}
+          {phase.result.refused.length > 0 && (
+            <div data-export-refused className="mt-2 text-xs text-ink-quiet">
+              <p>{plural(phase.result.refused.length, "note")} in this archive can’t be imported again:</p>
+              <NoteList items={phase.result.refused.map((n) => `${n.title} ${n.reason}`)} />
             </div>
-          </>
-        )}
-      </div>
-    </div>
+          )}
+          {phase.result.maybeRefused.length > 0 && (
+            <div data-export-maybe-refused className="mt-2 text-xs text-ink-quiet">
+              <p>{plural(phase.result.maybeRefused.length, "note")} in this archive may be left out by an import:</p>
+              <NoteList items={phase.result.maybeRefused.map((n) => `${n.title} ${n.reason}`)} />
+            </div>
+          )}
+          <DialogButtons>
+            <Button look="main" ref={firstButton} onClick={close}>
+              Done
+            </Button>
+          </DialogButtons>
+        </>
+      )}
+
+      {phase.name === "error" && (
+        <>
+          <p role="alert" className="mt-3 text-sm text-ink-danger-text">
+            {phase.message}
+          </p>
+          <DialogButtons>
+            <Button onClick={close}>
+              Close
+            </Button>
+            <Button
+              look="main"
+              ref={firstButton}
+              onClick={() => setPhase({ name: "options" })}
+            >
+              Try again
+            </Button>
+          </DialogButtons>
+        </>
+      )}
+    </Dialog>
   );
 }

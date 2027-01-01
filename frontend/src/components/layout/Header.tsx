@@ -20,6 +20,7 @@ import SyncStatusIndicator from "../SyncStatusIndicator";
 import { useAppStore } from "../../stores/appStore";
 import { useImportExport } from "../../hooks/useImportExport";
 import { mod, shift } from "../../lib/shortcuts";
+import { IconButton } from "../ui";
 
 interface HeaderProps {
   sidebarOpen: boolean;
@@ -44,6 +45,9 @@ export default function Header({
   noteActions,
 }: HeaderProps) {
   const { theme, toggleTheme } = useAppStore();
+  // Only the desktop app's own menu handles these two. In a browser they
+  // belong to the browser.
+  const desktop = isTauri();
   const {
     importFile,
     exportActiveNote,
@@ -83,15 +87,15 @@ export default function Header({
 
   return (
     <>
-    <header className="@container relative z-20 border-b border-ink-border bg-ink-bg-primary">
-      <div className="flex items-center gap-2 px-4 py-2">
-        <button
+    <header className="@container relative z-20 border-b border-ink-line bg-ink-bg">
+      <div className="flex items-center h-12 gap-2 px-4">
+        <IconButton
           onClick={onToggleSidebar}
-          title={`Toggle sidebar (${mod}\\)`}
-          className="p-1.5 rounded hover:bg-ink-bg-secondary text-ink-text-muted hover:text-ink-text-tertiary transition-colors"
+          label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+          hint={`${sidebarOpen ? "Hide" : "Show"} sidebar (${mod}\\)`}
         >
           {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
-        </button>
+        </IconButton>
         {children}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <SyncStatusIndicator />
@@ -100,11 +104,11 @@ export default function Header({
             items={[
               ...noteActions,
               noteActions.length ? null : [],
-              { label: "Import Markdown file…", icon: FileInput, shortcut: `${mod}O`, onSelect: importFile },
+              { label: "Import Markdown file…", icon: FileInput, shortcut: desktop ? `${mod}O` : undefined, onSelect: importFile },
               {
                 label: "Export this note…",
                 icon: FileOutput,
-                shortcut: `${mod}S`,
+                shortcut: desktop ? `${mod}S` : undefined,
                 disabled: !canExport,
                 onSelect: exportActiveNote,
               },
@@ -129,7 +133,7 @@ export default function Header({
             onClick={onOpenSearch}
             aria-label="Search"
             title={`Search (${mod}K)`}
-            className="flex items-center gap-2 rounded-lg bg-ink-bg-secondary p-1.5 text-sm text-ink-text-muted transition-colors hover:bg-ink-bg-elevated @min-[640px]:px-3"
+            className="flex items-center gap-2 h-8 rounded-lg bg-ink-raised px-2 text-sm text-ink-quiet transition-colors hover:text-ink-text @min-[640px]:px-3"
           >
             <Search size={16} />
             <span className="hidden @min-[640px]:inline">Search</span>

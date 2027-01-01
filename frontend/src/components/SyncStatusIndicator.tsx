@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { Cloud, CloudOff, RefreshCw } from "lucide-react";
 import { api } from "../api/client";
 import { useAppStore } from "../stores/appStore";
+import { IconButton } from "./ui";
 
 // Header pill showing Atlas connectivity + pending offline changes.
 // Click forces an immediate sync.
@@ -38,31 +39,32 @@ export default function SyncStatusIndicator() {
               : `${pending} change${pending === 1 ? "" : "s"}`
           } will sync when it reconnects`;
 
-  return (
-    <button
+  const button = (
+    <IconButton
       onClick={handleClick}
-      title={`${title} (click to sync now)`}
-      className={`relative items-center gap-1.5 p-1.5 rounded hover:bg-ink-bg-secondary transition-colors ${
-        // In a narrow header, show only what needs attention.
-        status.online && !pending ? "hidden @min-[640px]:flex" : "flex"
-      } ${
-        status.online
-          ? "text-ink-text-muted hover:text-ink-text-tertiary"
-          : "text-amber-500"
-      }`}
+      label={title}
+      hint={`${title} (click to sync now)`}
     >
-      {status.syncing ? (
-        <RefreshCw size={16} className="animate-spin" />
-      ) : status.online ? (
-        <Cloud size={16} />
-      ) : (
-        <CloudOff size={16} />
-      )}
-      {pending > 0 && (
-        <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-500 text-white text-[9px] font-semibold flex items-center justify-center">
-          {pending > 99 ? "99+" : pending}
-        </span>
-      )}
-    </button>
+      <span
+        className={`inline-flex items-center gap-1 ${status.online ? "" : "text-ink-warning-text"}`}
+      >
+        {status.syncing ? (
+          <RefreshCw size={16} className="animate-spin" />
+        ) : status.online ? (
+          <Cloud size={16} />
+        ) : (
+          <CloudOff size={16} />
+        )}
+        {pending > 0 && (
+          <span className="text-xs font-medium tabular-nums">{pending > 99 ? "99+" : pending}</span>
+        )}
+      </span>
+    </IconButton>
+  );
+  // In a narrow header, show only what needs attention.
+  return status.online && !pending ? (
+    <span className="hidden @min-[640px]:inline-flex">{button}</span>
+  ) : (
+    button
   );
 }

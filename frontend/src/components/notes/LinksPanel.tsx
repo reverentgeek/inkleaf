@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ChevronRight, CornerUpLeft, ArrowUpRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
+import { TextButton } from "../ui";
 import { useAppStore } from "../../stores/appStore";
 import { api, type LinkContext, type NoteLinksResponse } from "../../api/client";
 import {
@@ -170,9 +171,9 @@ function useSavedLinks(noteId: string) {
 function Excerpt({ context }: { context: LinkContext | null }) {
   if (!context) return null;
   return (
-    <span className="block truncate text-[11px] text-ink-text-muted">
+    <span className="block truncate text-xs text-ink-quiet">
       {context.before}
-      <mark className="rounded-sm bg-ink-accent/20 px-0.5 text-ink-text-secondary">
+      <mark className="rounded-sm bg-ink-mark px-0.5 text-ink-text">
         {context.text}
       </mark>
       {context.after}
@@ -270,106 +271,112 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
   const indexing =
     response && (response.index.state === "pending" || saved.pending > 0);
 
-  return (
-    <div className="h-full flex flex-col" data-testid="links-panel">
-      <div className="flex-1 overflow-y-auto p-2 text-sm">
-        <section aria-labelledby="links-attention" className="mb-3">
-          <h3
-            id="links-attention"
-            className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-ink-text-faint"
-          >
-            <AlertTriangle size={11} />
-            Needs attention
-            <span className="ml-auto font-normal">
-              {attention.length - leftUnresolved.length + (tooLarge ? 1 : 0)}
-            </span>
-          </h3>
-          {tooLarge && (
-            <p className="px-2 py-1 text-xs text-ink-text-muted" data-testid="links-too-large">
-              Too large to index. Links from this note don’t appear as backlinks
-              in other notes until it gets smaller.
-            </p>
-          )}
-          {scan.status === "too-large" && (
-            <p className="px-2 py-1 text-xs text-ink-text-muted">
-              Too large to check links while editing.
-            </p>
-          )}
-          {scan.status === "error" && (
-            <p className="px-2 py-1 text-xs text-ink-text-muted">
-              Couldn’t check the links in this note.
-            </p>
-          )}
-          {scan.status === "ready" && visibleAttention.length === 0 && !tooLarge && (
-            <p className="px-2 py-1 text-xs text-ink-text-faint">Nothing to fix.</p>
-          )}
-          {leftUnresolved.length > 0 && (
-            <PanelButton
-              aria-pressed={showDismissed}
-              onClick={() => setShowDismissed((v) => !v)}
-            >
-              {showDismissed
-                ? "Hide links left unresolved"
-                : `Show ${leftUnresolved.length} left unresolved`}
-            </PanelButton>
-          )}
-          <ul>
-            {visibleAttention.slice(0, shown.attention).map((t) => (
-              <li key={keyOf(t)} data-testid="attention-item">
-                <button
-                  aria-haspopup="dialog"
-                  title={
-                    t.problem === "malformed" || !t.context
-                      ? t.literal
-                      : `${t.context.before}${t.context.text}${t.context.after}`
-                  }
-                  onClick={() =>
-                    setLinkRequest({
-                      token: asToken(t),
-                      problem: t.problem,
-                      dismissKey: keyOf(t),
-                    })
-                  }
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-ink-bg-secondary/50 outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-ink-text-secondary">
-                      {t.label || t.title || "Link"}
-                    </span>
-                    <span className="block text-[11px] text-ink-text-muted">
-                      {problemLabel[t.problem]}
-                    </span>
-                  </span>
-                  <ChevronRight size={14} className="shrink-0 text-ink-text-faint" />
-                </button>
-              </li>
-            ))}
-          </ul>
-          {visibleAttention.length > shown.attention && (
-            <PanelButton
-              onClick={() =>
-                setShown((v) => ({ ...v, attention: v.attention + LIST_PAGE * 5 }))
-              }
-            >
-              Show more ({visibleAttention.length - shown.attention})
-            </PanelButton>
-          )}
-        </section>
+  const toFix = attention.length - leftUnresolved.length + (tooLarge ? 1 : 0);
+  const needsAttention =
+    attention.length > 0 ||
+    tooLarge ||
+    scan.status === "too-large" ||
+    scan.status === "error";
 
-        <section aria-labelledby="links-outgoing" className="mb-3">
+  return (
+    <div
+      className="h-full flex flex-col"
+      data-testid="links-panel"
+      data-scan={scan.status}
+    >
+      <div className="flex-1 overflow-y-auto px-2 pb-2">
+        {/* Hidden when there is nothing to fix. */}
+        {needsAttention && (
+          <section aria-labelledby="links-attention" className="mb-4">
+            <h3
+              id="links-attention"
+              className="flex h-6 items-center px-2 text-xs font-semibold text-ink-quiet"
+            >
+              Needs attention
+              {toFix > 0 && <span className="ml-auto font-normal">{toFix}</span>}
+            </h3>
+            {tooLarge && (
+              <p className="px-2 py-1 text-xs text-ink-quiet" data-testid="links-too-large">
+                Too large to index. Links from this note don’t appear as backlinks
+                in other notes until it gets smaller.
+              </p>
+            )}
+            {scan.status === "too-large" && (
+              <p className="px-2 py-1 text-xs text-ink-quiet">
+                Too large to check links while editing.
+              </p>
+            )}
+            {scan.status === "error" && (
+              <p className="px-2 py-1 text-xs text-ink-quiet">
+                Couldn’t check the links in this note.
+              </p>
+            )}
+            {leftUnresolved.length > 0 && (
+              <TextButton
+                aria-pressed={showDismissed}
+                onClick={() => setShowDismissed((v) => !v)}
+              >
+                {showDismissed
+                  ? "Hide links left unresolved"
+                  : `Show ${leftUnresolved.length} left unresolved`}
+              </TextButton>
+            )}
+            <ul>
+              {visibleAttention.slice(0, shown.attention).map((t) => (
+                <li key={keyOf(t)} data-testid="attention-item">
+                  <button
+                    aria-haspopup="dialog"
+                    title={
+                      t.problem === "malformed" || !t.context
+                        ? t.literal
+                        : `${t.context.before}${t.context.text}${t.context.after}`
+                    }
+                    onClick={() =>
+                      setLinkRequest({
+                        token: asToken(t),
+                        problem: t.problem,
+                        dismissKey: keyOf(t),
+                      })
+                    }
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-ink-raised"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-row font-medium text-ink-text">
+                        {t.label || t.title || "Link"}
+                      </span>
+                      <span className="block text-xs text-ink-quiet">
+                        {problemLabel[t.problem]}
+                      </span>
+                    </span>
+                    <ChevronRight size={14} className="shrink-0 text-ink-quiet" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {visibleAttention.length > shown.attention && (
+              <TextButton
+                onClick={() =>
+                  setShown((v) => ({ ...v, attention: v.attention + LIST_PAGE * 5 }))
+                }
+              >
+                Show more ({visibleAttention.length - shown.attention})
+              </TextButton>
+            )}
+          </section>
+        )}
+
+        <section aria-labelledby="links-outgoing" className="mb-4">
           <h3
             id="links-outgoing"
-            className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-ink-text-faint"
+            className="flex h-6 items-center px-2 text-xs font-semibold text-ink-quiet"
           >
-            <ArrowUpRight size={11} />
             Outgoing
-            <span className="ml-auto font-normal">{outgoing.length}</span>
           </h3>
           {scan.status === "scanning" && outgoing.length === 0 && (
-            <p className="px-2 py-1 text-xs text-ink-text-faint">Checking links…</p>
+            <p className="px-2 py-1 text-xs text-ink-quiet">Checking links…</p>
           )}
           {scan.status === "ready" && outgoing.length === 0 && attention.length === 0 && (
-            <p className="px-2 py-1 text-xs text-ink-text-faint">
+            <p className="px-2 py-1 text-xs text-ink-quiet">
               No links yet. Type [[ in the editor to link a note.
             </p>
           )}
@@ -377,9 +384,9 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
             {outgoing.slice(0, shown.outgoing).map((t) => {
               const active = t.state === "active";
               return (
-                <li key={`${t.ordinal}:${t.start}`} className="flex items-start gap-1">
+                <li key={`${t.ordinal}:${t.start}`} className="flex items-center gap-1">
                   <button
-                    className="min-w-0 flex-1 rounded-lg px-2 py-1 text-left hover:bg-ink-bg-secondary/50 outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
+                    className="min-w-0 flex-1 rounded-lg px-2 py-1 text-left enabled:hover:bg-ink-raised"
                     aria-label={`Open “${t.title || "Untitled"}” (link text “${t.label}”)`}
                     disabled={!active}
                     onClick={() => {
@@ -388,37 +395,38 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
                       followLink(t.targetId);
                     }}
                   >
-                    <span className="block truncate text-ink-accent-light">{t.label}</span>
+                    <span className="block truncate text-row font-medium text-ink-accent-text">{t.label}</span>
                     {active && t.title !== t.label && (
-                      <span className="block truncate text-[11px] text-ink-text-muted">
+                      <span className="block truncate text-xs text-ink-quiet">
                         → {t.title || "Untitled"}
                       </span>
                     )}
                     {!active && (
-                      <span className="block text-[11px] text-ink-text-muted">
+                      <span className="block text-xs text-ink-quiet">
                         Loading…
                       </span>
                     )}
                   </button>
-                  <PanelButton
+                  <TextButton
+                    className="mr-1"
                     title="Show in the note"
                     aria-label={`Show “${t.label}” in the note`}
                     onClick={() => revealToken(asToken(t))}
                   >
                     Show
-                  </PanelButton>
+                  </TextButton>
                 </li>
               );
             })}
           </ul>
           {outgoing.length > shown.outgoing && (
-            <PanelButton
+            <TextButton
               onClick={() =>
                 setShown((v) => ({ ...v, outgoing: v.outgoing + LIST_PAGE * 5 }))
               }
             >
               Show more ({outgoing.length - shown.outgoing})
-            </PanelButton>
+            </TextButton>
           )}
         </section>
 
@@ -426,9 +434,8 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
           <h3
             id="links-backlinks"
             title="Based on saved notes"
-            className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-ink-text-faint"
+            className="flex h-6 items-center px-2 text-xs font-semibold text-ink-quiet"
           >
-            <CornerUpLeft size={11} />
             Backlinks
             {indexing && (
               <span role="status" className="ml-auto font-normal">
@@ -440,24 +447,24 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
             </span>
           </h3>
           {saved.error === "not-found" && (
-            <p className="px-2 py-1 text-xs text-ink-text-faint">
+            <p className="px-2 py-1 text-xs text-ink-quiet">
               Backlinks appear once this note is saved.
             </p>
           )}
           {saved.error === "failed" && !response && (
-            <p className="px-2 py-1 text-xs text-ink-text-faint">
+            <p className="px-2 py-1 text-xs text-ink-quiet">
               Couldn’t load backlinks. Check the local server.
             </p>
           )}
           {response && response.backlinks.length === 0 && (
-            <p className="px-2 py-1 text-xs text-ink-text-faint">No notes link here.</p>
+            <p className="px-2 py-1 text-xs text-ink-quiet">No notes link here.</p>
           )}
           <ul>
             {response?.backlinks.map((group) => (
               <li key={group.sourceId} className="mb-1" data-testid="backlink-group">
                 <div className="flex items-center gap-2 px-2 pt-1">
                   <button
-                    className="min-w-0 truncate text-left text-ink-text-secondary hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 rounded"
+                    className="min-w-0 truncate rounded-sm text-left text-row font-medium text-ink-text hover:underline"
                     onClick={() => {
                       onFollow?.();
                       setActiveNoteId(group.sourceId);
@@ -465,18 +472,20 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
                   >
                     {group.title || "Untitled"}
                   </button>
-                  <span
-                    className="ml-auto shrink-0 rounded bg-ink-bg-secondary px-1.5 text-[10px] text-ink-text-muted"
-                    aria-label={`${group.count} ${group.count === 1 ? "link" : "links"}`}
-                  >
-                    {group.count}
-                  </span>
+                  {group.count > 1 && (
+                    <span
+                      className="ml-auto shrink-0 text-xs text-ink-quiet"
+                      aria-label={`${group.count} links`}
+                    >
+                      {group.count}
+                    </span>
+                  )}
                 </div>
                 <ul>
                   {group.occurrences.map((o) => (
                     <li key={o.ordinal}>
                       <button
-                        className="w-full rounded px-2 py-0.5 text-left hover:bg-ink-bg-secondary/50 outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
+                        className="w-full rounded-lg px-2 py-1 text-left hover:bg-ink-raised"
                         aria-label={`Show “${o.label}” in “${group.title || "Untitled"}”`}
                         onClick={() => {
                           onFollow?.();
@@ -498,7 +507,7 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
                     </li>
                   ))}
                   {group.count > group.occurrences.length && (
-                    <li className="px-2 text-[11px] text-ink-text-faint">
+                    <li className="px-2 text-xs text-ink-quiet">
                       and {group.count - group.occurrences.length} more
                     </li>
                   )}
@@ -507,19 +516,10 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
             ))}
           </ul>
           {saved.canLoadMore && (
-            <PanelButton onClick={saved.loadMore}>Show more backlinks</PanelButton>
+            <TextButton onClick={saved.loadMore}>Show more backlinks</TextButton>
           )}
         </section>
       </div>
     </div>
-  );
-}
-
-function PanelButton(props: React.ButtonHTMLAttributes<HTMLButtonElement>) {
-  return (
-    <button
-      {...props}
-      className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-ink-accent-light hover:bg-ink-bg-secondary outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
-    />
   );
 }

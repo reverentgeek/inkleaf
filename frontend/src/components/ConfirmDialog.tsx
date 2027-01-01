@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { Button, Dialog, DialogButtons } from "./ui";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -17,10 +18,11 @@ export default function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
+  // Every use of this dialog destroys something, so Return must not confirm.
   useEffect(() => {
-    if (open) confirmRef.current?.focus();
+    if (open) cancelRef.current?.focus();
   }, [open]);
 
   useEffect(() => {
@@ -35,27 +37,16 @@ export default function ConfirmDialog({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="fixed inset-0 bg-black/60" onClick={onCancel} />
-      <div className="relative bg-ink-bg-primary border border-ink-border-strong rounded-xl shadow-2xl p-6 max-w-sm w-full mx-4">
-        <h3 className="text-lg font-semibold text-ink-text-primary">{title}</h3>
-        <p className="mt-2 text-sm text-ink-text-muted">{message}</p>
-        <div className="mt-5 flex justify-end gap-3">
-          <button
-            onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-sm text-ink-text-tertiary hover:bg-ink-bg-secondary transition-colors"
-          >
-            Cancel
-          </button>
-          <button
-            ref={confirmRef}
-            onClick={onConfirm}
-            className="px-4 py-2 rounded-lg text-sm bg-ink-danger hover:bg-ink-danger-hover text-white transition-colors"
-          >
-            {confirmLabel}
-          </button>
-        </div>
-      </div>
-    </div>
+    <Dialog role="alertdialog" title={title} onDismiss={onCancel}>
+      <p className="mt-2 text-sm text-ink-body">{message}</p>
+      <DialogButtons>
+        <Button ref={cancelRef} onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button look="danger" onClick={onConfirm}>
+          {confirmLabel}
+        </Button>
+      </DialogButtons>
+    </Dialog>
   );
 }

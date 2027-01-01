@@ -21,6 +21,7 @@ import {
   type ImportProgress,
 } from "../lib/libraryImport";
 import { ChoiceList, PlainList, labelNotes } from "./LibraryImportLists";
+import { Button, Dialog, DialogButtons } from "./ui";
 
 interface LibraryImportDialogProps {
   open: boolean;
@@ -98,7 +99,6 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
   const controller = useRef<AbortController | null>(null);
   const firstButton = useRef<HTMLButtonElement>(null);
   const mounted = useRef(true);
-  const titleId = useId();
   const trashId = useId();
 
   useEffect(() => {
@@ -283,10 +283,6 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
     }
   }, [review, plan, begin, isCurrent, finish, refreshPreview, fail]);
 
-  const button =
-    "px-4 py-2 rounded-lg text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ink-accent";
-  const secondary = `${button} text-ink-text-tertiary hover:bg-ink-bg-secondary disabled:opacity-50`;
-  const primary = `${button} bg-ink-accent hover:bg-ink-accent-hover text-white disabled:opacity-50`;
   const setChoice = useCallback(
     (id: string, choice: ImportChoice) =>
       setChoices((previous) => new Map(previous).set(id, choice)),
@@ -303,193 +299,184 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="fixed inset-0 bg-black/60" onClick={busy ? undefined : close} />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        data-library-import
-        className="relative bg-ink-bg-primary border border-ink-border-strong rounded-xl shadow-2xl p-6 max-w-xl w-full mx-4 max-h-[90vh] overflow-y-auto"
-      >
-        <h3 id={titleId} className="text-lg font-semibold text-ink-text-primary">
-          Import library
-        </h3>
+    <Dialog
+      title="Import library"
+      data-library-import
+      width="max-w-xl"
+      onDismiss={busy ? undefined : close}
+    >
+      {notice && (
+        <p role="status" data-import-notice className="mt-2 text-sm text-ink-body">
+          {notice}
+        </p>
+      )}
 
-        {notice && (
-          <p role="status" data-import-notice className="mt-2 text-sm text-ink-text-secondary">
-            {notice}
+      {phase.name === "start" && (
+        <>
+          <p className="mt-2 text-sm text-ink-body">
+            Add notes from an Inkleaf library archive (.zip). Existing notes
+            are never changed or deleted.
           </p>
-        )}
+          <DialogButtons>
+            <Button onClick={close}>
+              Cancel
+            </Button>
+            <Button look="main" ref={firstButton} onClick={() => void choose()}>
+              Choose archive…
+            </Button>
+          </DialogButtons>
+        </>
+      )}
 
-        {phase.name === "start" && (
-          <>
-            <p className="mt-2 text-sm text-ink-text-muted">
-              Add notes from an Inkleaf library archive (.zip). Existing notes
-              are never changed or deleted.
-            </p>
-            <div className="mt-5 flex justify-end gap-3">
-              <button onClick={close} className={secondary}>
+      {(phase.name === "opening" || phase.name === "checking") && (
+        <>
+          <p role="status" className="mt-3 text-sm text-ink-body">
+            {phase.name === "opening" ? "Opening an archive…" : "Comparing with this library…"}
+          </p>
+          <DialogButtons>
+            <Button ref={firstButton} onClick={() => controller.current?.abort()}>
+              Cancel
+            </Button>
+          </DialogButtons>
+        </>
+      )}
+
+      {phase.name === "reading" && (
+        <>
+          <p role="status" className="mt-3 text-sm text-ink-body">
+            {phase.total
+              ? `Checking ${phase.done.toLocaleString()} of ${plural(phase.total, "note")}…`
+              : "Reading the archive…"}
+          </p>
+          <progress className="mt-3 w-full" aria-label="Reading progress" max={phase.total || 1} value={phase.done} />
+          <DialogButtons>
+            <Button ref={firstButton} onClick={() => controller.current?.abort()}>
+              Cancel
+            </Button>
+          </DialogButtons>
+        </>
+      )}
+
+      {phase.name === "review" && review && plan && (
+        <Review
+          analysis={review.analysis}
+          preview={review.preview}
+          plan={plan}
+          choices={choices}
+          includeTrash={includeTrash}
+          trashId={trashId}
+          setIncludeTrash={setIncludeTrash}
+          setChoice={setChoice}
+          setAll={setAll}
+          syncConfigured={syncStatus?.configured !== false}
+          syncOnline={!!syncStatus?.online}
+          footer={
+            <DialogButtons>
+              <Button ref={firstButton} onClick={close}>
                 Cancel
-              </button>
-              <button ref={firstButton} onClick={() => void choose()} className={primary}>
-                Choose archive…
-              </button>
-            </div>
-          </>
-        )}
+              </Button>
+              <Button
+                look="main"
+                onClick={() => void confirm()}
+                disabled={plan.undecided.length > 0 || plan.entries.length === 0}
+                data-import-confirm
+              >
+                {plan.counts.active + plan.counts.trash > 0
+                  ? `Import ${plural(plan.counts.active + plan.counts.trash, "note")}`
+                  : plan.entries.length > 0
+                    ? "Record as imported"
+                    : "Nothing to import"}
+              </Button>
+            </DialogButtons>
+          }
+        />
+      )}
 
-        {(phase.name === "opening" || phase.name === "checking") && (
-          <>
-            <p role="status" className="mt-3 text-sm text-ink-text-muted">
-              {phase.name === "opening" ? "Opening an archive…" : "Comparing with this library…"}
-            </p>
-            <div className="mt-5 flex justify-end">
-              <button ref={firstButton} onClick={() => controller.current?.abort()} className={secondary}>
-                Cancel
-              </button>
-            </div>
-          </>
-        )}
-
-        {phase.name === "reading" && (
-          <>
-            <p role="status" className="mt-3 text-sm text-ink-text-muted">
-              {phase.total
-                ? `Checking ${phase.done.toLocaleString()} of ${plural(phase.total, "note")}…`
-                : "Reading the archive…"}
-            </p>
-            <progress className="mt-3 w-full" aria-label="Reading progress" max={phase.total || 1} value={phase.done} />
-            <div className="mt-5 flex justify-end">
-              <button ref={firstButton} onClick={() => controller.current?.abort()} className={secondary}>
-                Cancel
-              </button>
-            </div>
-          </>
-        )}
-
-        {phase.name === "review" && review && plan && (
-          <Review
-            analysis={review.analysis}
-            preview={review.preview}
-            plan={plan}
-            choices={choices}
-            includeTrash={includeTrash}
-            trashId={trashId}
-            setIncludeTrash={setIncludeTrash}
-            setChoice={setChoice}
-            setAll={setAll}
-            syncConfigured={syncStatus?.configured !== false}
-            syncOnline={!!syncStatus?.online}
-            footer={
-              <div className="mt-5 flex justify-end gap-3">
-                <button ref={firstButton} onClick={close} className={secondary}>
-                  Cancel
-                </button>
-                <button
-                  onClick={() => void confirm()}
-                  disabled={plan.undecided.length > 0 || plan.entries.length === 0}
-                  className={primary}
-                  data-import-confirm
-                >
-                  {plan.counts.active + plan.counts.trash > 0
-                    ? `Import ${plural(plan.counts.active + plan.counts.trash, "note")}`
-                    : plan.entries.length > 0
-                      ? "Record as imported"
-                      : "Nothing to import"}
-                </button>
-              </div>
-            }
+      {phase.name === "importing" && (
+        <>
+          <p role="status" className="mt-3 text-sm text-ink-body">
+            {phase.progress.stage === "committing"
+              ? "Saving the imported notes…"
+              : `Uploading ${formatBytes(phase.progress.sentBytes)} of ${formatBytes(phase.progress.totalBytes)}…`}
+          </p>
+          <progress
+            className="mt-3 w-full"
+            aria-label="Import progress"
+            max={phase.progress.totalBytes || 1}
+            value={phase.progress.sentBytes}
           />
-        )}
+          <DialogButtons>
+            <Button
+              ref={firstButton}
+              onClick={() => controller.current?.abort()}
+              disabled={!phase.cancellable}
+            >
+              Cancel import
+            </Button>
+          </DialogButtons>
+        </>
+      )}
 
-        {phase.name === "importing" && (
-          <>
-            <p role="status" className="mt-3 text-sm text-ink-text-muted">
-              {phase.progress.stage === "committing"
-                ? "Saving the imported notes…"
-                : `Uploading ${formatBytes(phase.progress.sentBytes)} of ${formatBytes(phase.progress.totalBytes)}…`}
+      {phase.name === "done" && (
+        <>
+          <p role="status" data-import-done className="mt-3 text-sm text-ink-body">
+            {phase.receipt.counts.imported
+              ? `Imported ${plural(phase.receipt.counts.imported, "note")}`
+              : "No new notes imported"}
+            {phase.receipt.counts.trash ? ` (${phase.receipt.counts.trash.toLocaleString()} in Trash)` : ""}
+            {phase.receipt.counts.reused
+              ? `, reused ${plural(phase.receipt.counts.reused, "existing note")}`
+              : ""}
+            .
+          </p>
+          {phase.receipt.counts.placeholders > 0 && (
+            <p className="mt-2 text-xs text-ink-quiet">
+              Links to {plural(phase.receipt.counts.placeholders, "note")} not in this
+              import stay unresolved. You can repair them from the Links panel.
             </p>
-            <progress
-              className="mt-3 w-full"
-              aria-label="Import progress"
-              max={phase.progress.totalBytes || 1}
-              value={phase.progress.sentBytes}
-            />
-            <div className="mt-5 flex justify-end">
-              <button
-                ref={firstButton}
-                onClick={() => controller.current?.abort()}
-                disabled={!phase.cancellable}
-                className={secondary}
+          )}
+          <DialogButtons>
+            <Button look="main" ref={firstButton} onClick={close}>
+              Done
+            </Button>
+          </DialogButtons>
+        </>
+      )}
+
+      {phase.name === "error" && (
+        <>
+          <p role="alert" className="mt-3 text-sm text-ink-danger-text">
+            {phase.message}
+          </p>
+          {phase.details.length > 0 && (
+            <div data-import-issues>
+              <PlainList
+                items={phase.details.map((text, i) => ({ id: String(i), text }))}
+                name="problems"
+                className="mt-2 max-h-40 space-y-1"
               >
-                Cancel import
-              </button>
+                {(issue) => issue.text}
+              </PlainList>
             </div>
-          </>
-        )}
-
-        {phase.name === "done" && (
-          <>
-            <p role="status" data-import-done className="mt-3 text-sm text-ink-text-secondary">
-              {phase.receipt.counts.imported
-                ? `Imported ${plural(phase.receipt.counts.imported, "note")}`
-                : "No new notes imported"}
-              {phase.receipt.counts.trash ? ` (${phase.receipt.counts.trash.toLocaleString()} in Trash)` : ""}
-              {phase.receipt.counts.reused
-                ? ` · reused ${plural(phase.receipt.counts.reused, "existing note")}`
-                : ""}
-              .
-            </p>
-            {phase.receipt.counts.placeholders > 0 && (
-              <p className="mt-2 text-xs text-ink-text-muted">
-                Links to {plural(phase.receipt.counts.placeholders, "note")} not in this
-                import stay unresolved. You can repair them from the Links panel.
-              </p>
-            )}
-            <div className="mt-5 flex justify-end">
-              <button ref={firstButton} onClick={close} className={primary}>
-                Done
-              </button>
-            </div>
-          </>
-        )}
-
-        {phase.name === "error" && (
-          <>
-            <p role="alert" className="mt-3 text-sm text-ink-danger">
-              {phase.message}
-            </p>
-            {phase.details.length > 0 && (
-              <div data-import-issues>
-                <PlainList
-                  items={phase.details.map((text, i) => ({ id: String(i), text }))}
-                  name="problems"
-                  className="mt-2 max-h-40 space-y-1"
-                >
-                  {(issue) => issue.text}
-                </PlainList>
-              </div>
-            )}
-            <div className="mt-5 flex justify-end gap-3">
-              <button onClick={close} className={secondary}>
-                Close
-              </button>
-              <button
-                ref={firstButton}
-                onClick={() => {
-                  setNotice(null);
-                  setPhase({ name: "start" });
-                }}
-                className={primary}
-              >
-                Try again
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
+          )}
+          <DialogButtons>
+            <Button onClick={close}>
+              Close
+            </Button>
+            <Button
+              look="main"
+              ref={firstButton}
+              onClick={() => {
+                setNotice(null);
+                setPhase({ name: "start" });
+              }}
+            >
+              Try again
+            </Button>
+          </DialogButtons>
+        </>
+      )}
+    </Dialog>
   );
 }
 
@@ -552,20 +539,20 @@ function Review({
 
   return (
     <>
-      <p data-import-summary className="mt-2 text-sm text-ink-text-muted">
+      <p data-import-summary className="mt-2 text-sm text-ink-body">
         {analysis.fileName} holds {plural(held.length, "note")}
         {heldTrash > 0 && `, ${heldTrash.toLocaleString()} of them in Trash`}.
       </p>
 
       {fills > 0 && (
-        <p data-import-fills className="mt-2 text-xs text-ink-text-muted">
+        <p data-import-fills className="mt-2 text-xs text-ink-quiet">
           An earlier import kept {fills === 1 ? "an ID" : "IDs"} for {fills.toLocaleString()} of these
           new notes. Any link that still uses {fills === 1 ? "it" : "one"} will work after this import.
         </p>
       )}
 
       {trashCount > 0 && (
-        <label htmlFor={trashId} className="mt-3 flex items-start gap-2 text-sm text-ink-text-secondary">
+        <label htmlFor={trashId} className="mt-3 flex min-h-6 items-center gap-2 text-sm">
           <input
             id={trashId}
             type="checkbox"
@@ -579,7 +566,7 @@ function Review({
 
       {fresh.length > 0 && (
         <details className="mt-4" data-import-new>
-          <summary className="text-sm text-ink-text-secondary cursor-pointer">
+          <summary className="text-sm text-ink-body cursor-pointer">
             {plural(fresh.length, "new note")}: {describe([
               [tally(fresh, "import"), "to import"],
               [tally(fresh, "skip"), "left out"],
@@ -591,7 +578,7 @@ function Review({
 
       {divergent.length > 0 && (
         <section className="mt-4" aria-label="Changed notes" data-import-divergent>
-          <p className="text-sm text-ink-text-secondary">
+          <p className="text-sm text-ink-body">
             {divergent.length === 1
               ? "This note differs from the version in this library. Choose what to do with it."
               : `These ${divergent.length.toLocaleString()} notes differ from the versions in this library. Choose what to do with each.`}
@@ -602,7 +589,7 @@ function Review({
 
       {exact.length > 0 && (
         <details className="mt-4" data-import-exact>
-          <summary className="text-sm text-ink-text-secondary cursor-pointer">
+          <summary className="text-sm text-ink-body cursor-pointer">
             {plural(exact.length, "note")} already here and unchanged: {describe([
               [tally(exact, "reuse"), "to reuse"],
               [tally(exact, "import"), "to copy"],
@@ -610,7 +597,7 @@ function Review({
             ])}
           </summary>
           {copiesHere > 0 && (
-            <p className="mt-1 text-xs text-ink-text-muted">
+            <p className="mt-1 text-xs text-ink-quiet">
               Reuse keeps an untouched copy from an earlier import for{" "}
               {plural(copiesHere, "note")}, even if the original here has changed.
             </p>
@@ -620,7 +607,7 @@ function Review({
       )}
 
       {plan.reuseWarnings.length > 0 && (
-        <div className="mt-3 text-xs text-ink-text-muted" data-import-reuse-warnings>
+        <div className="mt-3 text-xs text-ink-quiet" data-import-reuse-warnings>
           <p>
             {plan.reuseWarnings.length === 1
               ? "1 reused note keeps its links. At least one leads"
@@ -637,7 +624,7 @@ function Review({
       )}
 
       {plan.reuseBroken.length > 0 && (
-        <div className="mt-3 text-xs text-ink-text-muted" data-import-reuse-broken>
+        <div className="mt-3 text-xs text-ink-quiet" data-import-reuse-broken>
           <p>
             {plan.reuseBroken.length === 1
               ? "1 reused note keeps a link that leads nowhere."
@@ -656,7 +643,7 @@ function Review({
 
       {sameTitleImported.length > 0 && (
         <details className="mt-3" data-import-same-title>
-          <summary className="text-xs text-ink-text-muted cursor-pointer">
+          <summary className="text-xs text-ink-quiet cursor-pointer">
             {plural(sameTitleImported.length, "new note")} {sameTitleImported.length === 1 ? "shares" : "share"} a
             title with a different note here.
           </summary>
@@ -668,7 +655,7 @@ function Review({
 
       {plan.unresolved.length > 0 && (
         <details className="mt-3" data-import-unresolved>
-          <summary className="text-xs text-ink-text-muted cursor-pointer">
+          <summary className="text-xs text-ink-quiet cursor-pointer">
             {plural(plan.unresolved.length, "note")} {plan.unresolved.length === 1 ? "links" : "link"} to notes that
             won’t be imported. Those links stay unresolved.
           </summary>
@@ -680,7 +667,7 @@ function Review({
 
       {rejected.length > 0 && (
         <div className="mt-3" data-import-rejected>
-          <p className="text-xs text-ink-text-muted">
+          <p className="text-xs text-ink-quiet">
             {plural(rejected.length, "note")} can’t be imported and will be left out:
           </p>
           <PlainList items={rejected} name="notes that can’t be imported">
@@ -690,16 +677,16 @@ function Review({
       )}
 
       {syncConfigured && (
-        <p className="mt-4 text-xs text-ink-text-muted" data-import-disclosure>
+        <p className="mt-4 text-xs text-ink-quiet" data-import-disclosure>
           Imported notes sync to Atlas{syncOnline ? "" : " when it’s available"}. If an embedding
           provider is configured, embeddings for them may be billed.
         </p>
       )}
-      <p role="status" data-import-selection className="mt-2 text-sm text-ink-text-secondary">
+      <p role="status" data-import-selection className="mt-2 text-sm text-ink-body">
         {describeSelection(plan)}
       </p>
       {plan.undecided.length > 0 && (
-        <p role="status" className="mt-2 text-xs text-ink-danger">
+        <p role="status" className="mt-2 text-xs text-ink-danger-text">
           Choose Import as copy or Skip for {plural(plan.undecided.length, "changed note")}.
         </p>
       )}

@@ -1,5 +1,7 @@
-import { useEffect } from "react";
+import { Fragment, useEffect } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { mod, modClick, shift } from "../lib/shortcuts";
+import { Dialog } from "./ui";
 
 interface KeyboardShortcutsDialogProps {
   open: boolean;
@@ -13,17 +15,22 @@ const shortcuts = [
   { keys: `${mod}${shift}E`, description: "Preview mode" },
   { keys: `${mod}${shift}T`, description: "Toggle theme" },
   { keys: `${mod}\\`, description: "Toggle sidebar" },
-  { keys: "↑ ↓", description: "Previous / next note in list" },
-  { keys: `${mod}${shift}F`, description: "Format markdown" },
+  { keys: "↑ ↓", description: "Previous or next note in the list" },
+  { keys: `${mod}${shift}F`, description: "Format" },
   { keys: "[[", description: "Link a note (in the editor)" },
   {
     keys: modClick,
     description: "Open a note link in the editor",
   },
-  { keys: `${mod}O`, description: "Import Markdown file" },
-  { keys: `${mod}S`, description: "Export note as Markdown" },
+  // The desktop app's own menu handles these. In a browser they belong to it.
+  ...(isTauri()
+    ? [
+        { keys: `${mod}O`, description: "Import Markdown file" },
+        { keys: `${mod}S`, description: "Export this note" },
+      ]
+    : []),
   { keys: `${mod}/`, description: "Keyboard shortcuts" },
-  { keys: "Esc", description: "Close dialog / palette" },
+  { keys: "Esc", description: "Close a dialog or search" },
 ];
 
 export default function KeyboardShortcutsDialog({
@@ -42,28 +49,17 @@ export default function KeyboardShortcutsDialog({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="fixed inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative bg-ink-bg-primary border border-ink-border-strong rounded-xl shadow-2xl p-6 max-w-sm w-full mx-4">
-        <h3 className="text-lg font-semibold text-ink-text-primary">
-          Keyboard Shortcuts
-        </h3>
-        <div className="mt-4 space-y-2">
-          {shortcuts.map((s) => (
-            <div
-              key={s.keys}
-              className="flex items-center justify-between py-1"
-            >
-              <span className="text-sm text-ink-text-muted">
-                {s.description}
-              </span>
-              <kbd className="text-xs text-ink-text-faint bg-ink-bg-secondary px-2 py-1 rounded font-mono">
-                {s.keys}
-              </kbd>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
+    <Dialog title="Keyboard shortcuts" onDismiss={onClose}>
+      <dl className="mt-4 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
+        {shortcuts.map((s) => (
+          <Fragment key={s.keys}>
+            <dt>{s.description}</dt>
+            <dd className="text-right">
+              <kbd className="font-sans text-xs text-ink-quiet">{s.keys}</kbd>
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
+    </Dialog>
   );
 }

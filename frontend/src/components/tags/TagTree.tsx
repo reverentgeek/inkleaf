@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ChevronRight, ChevronDown, Tag, Hash } from "lucide-react";
+import { ChevronRight, ChevronDown, Hash } from "lucide-react";
 import type { Note } from "../../api/client";
 
 interface TagNode {
@@ -82,33 +82,8 @@ export default function TagTree({
 }: TagTreeProps) {
   const tree = useMemo(() => buildTree(notes), [notes]);
 
-  if (tree.length === 0) {
-    return (
-      <div className="px-3 py-2 text-xs text-ink-text-faint">
-        No tags yet
-      </div>
-    );
-  }
-
   return (
-    <div className="py-1">
-      {/* All Notes */}
-      <button
-        onClick={() => onSelectTag(null)}
-        className={`w-full flex items-center gap-2 px-3 py-1 text-[13px] transition-colors ${
-          activeTag === null
-            ? "text-ink-accent-lighter bg-ink-accent/10"
-            : "text-ink-text-muted hover:text-ink-text-secondary hover:bg-ink-bg-secondary"
-        }`}
-      >
-        <Tag size={12} />
-        <span>All Notes</span>
-        <span className="ml-auto text-[11px] tabular-nums text-ink-text-faint">
-          {notes.length}
-        </span>
-      </button>
-
-      {/* Tag tree */}
+    <div className="flex flex-col px-2 pb-2">
       {tree.map((node) => (
         <TagNodeRow
           key={node.fullPath}
@@ -166,15 +141,15 @@ function TagNodeRow({
             handleSelect();
           }
         }}
-        title={isActive ? "Clear filter" : node.fullPath}
-        className={`flex items-center gap-1 py-0.5 pr-3 text-[13px] cursor-pointer transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink-accent/60 ${
+        title={isActive ? "Show all notes" : node.fullPath}
+        className={`flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-lg pr-2 text-row transition-colors ${
           isActive
-            ? "text-ink-accent-lighter bg-ink-accent/10"
+            ? "bg-ink-selected text-ink-accent-text"
             : hidesActiveTag
-              ? "text-ink-accent-lighter hover:bg-ink-bg-secondary"
-              : "text-ink-text-muted hover:text-ink-text-secondary hover:bg-ink-bg-secondary"
+              ? "text-ink-accent-text hover:bg-ink-raised"
+              : "text-ink-body hover:bg-ink-raised"
         }`}
-        style={{ paddingLeft: `${depth * 12 + 12}px` }}
+        style={{ paddingLeft: `${depth * 12}px` }}
       >
         {/* Expand/collapse toggle */}
         {hasChildren ? (
@@ -185,17 +160,17 @@ function TagNodeRow({
             }}
             aria-expanded={isExpanded}
             aria-label={isExpanded ? "Collapse" : "Expand"}
-            className="p-0.5 rounded hover:bg-ink-bg-elevated shrink-0"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-ink-quiet hover:text-ink-text"
           >
             {isExpanded ? (
-              <ChevronDown size={12} />
+              <ChevronDown size={14} />
             ) : (
-              <ChevronRight size={12} />
+              <ChevronRight size={14} />
             )}
           </button>
         ) : (
-          <span className="w-[20px] shrink-0 flex justify-center">
-            <Hash size={11} className="text-ink-text-faint" />
+          <span className="flex w-6 shrink-0 justify-center">
+            <Hash size={14} className="text-ink-quiet" />
           </span>
         )}
 
@@ -203,7 +178,7 @@ function TagNodeRow({
         <span className="flex-1 text-left truncate">{node.name}</span>
 
         {/* Count */}
-        <span className="text-[11px] tabular-nums text-ink-text-faint shrink-0">
+        <span className="shrink-0 text-xs tabular-nums text-ink-quiet">
           {node.noteCount}
         </span>
       </div>

@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import NoteCard from "./NoteCard";
 import type { Note } from "../../api/client";
+import { TextButton } from "../ui";
 
 interface NoteListProps {
   notes: Note[];
@@ -67,17 +68,14 @@ export default function NoteList({
 
   if (notes.length === 0) {
     return (
-      <div className="px-4 py-6 text-center text-xs text-ink-text-faint">
+      <div className="px-4 py-6 text-center text-xs text-ink-quiet">
         {activeTag ? (
           <>
             <p>No notes tagged “{activeTag}”.</p>
             {onClearFilter && (
-              <button
-                onClick={onClearFilter}
-                className="mt-2 text-ink-accent-lighter hover:underline"
-              >
+              <TextButton onClick={onClearFilter} className="mt-1">
                 Show all notes
-              </button>
+              </TextButton>
             )}
           </>
         ) : (
@@ -93,16 +91,16 @@ export default function NoteList({
     <div
       ref={containerRef}
       onKeyDown={handleKeyDown}
-      className="flex flex-col gap-px px-1.5 py-1"
+      className="flex flex-col gap-0.5 px-2 pb-2"
     >
       {notes.map((note) => {
         const label = groupLabel(note.updatedAt);
         const showLabel = grouped && label !== prevLabel;
         prevLabel = label;
         return (
-          <div key={note._id} className="flex flex-col gap-px">
+          <div key={note._id} className="flex flex-col gap-0.5">
             {showLabel && (
-              <div className="px-1.5 pt-2 pb-0.5 text-[11px] font-medium text-ink-text-faint">
+              <div className="px-2 pt-2 text-xs text-ink-quiet">
                 {label}
               </div>
             )}
@@ -112,6 +110,7 @@ export default function NoteList({
               onClick={() => onSelect(note._id)}
               onDelete={() => onDelete(note._id)}
               trashMode={trashMode}
+              showStar={grouped}
               onRestore={onRestore ? () => onRestore(note._id) : undefined}
               isFavorite={favoriteIds?.has(note._id) ?? false}
               onToggleFavorite={
