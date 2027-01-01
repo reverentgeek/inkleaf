@@ -216,6 +216,9 @@ export async function repair(page, item, action) {
     await page.getByRole("dialog").getByRole("button", { name: action, exact: true }).click();
 }
 
+/** The row that creates a note from the title in the link dialog. */
+export const createRow = (dialog) => dialog.getByRole("option", { name: /^Create / });
+
 export const linkTo = (label, id) => `[${label}](inkleaf:note/${id})`;
 
 /** Edits the editor as another input source would, outside the dialog. */

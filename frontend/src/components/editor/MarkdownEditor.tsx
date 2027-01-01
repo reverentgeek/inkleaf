@@ -42,6 +42,7 @@ import {
 } from "../../lib/workerClient";
 import {
   activeNotes,
+  candidateDetail,
   createAndLink,
   exactMatches,
   linkCandidates,
@@ -397,11 +398,7 @@ function renderCandidate(completion: LinkCompletion): Node | null {
   // Same-title notes: show what tells them apart.
   const extra = document.createElement("div");
   extra.className = "cm-note-candidate-extra";
-  const parts = [
-    candidate.excerpt || "Empty note",
-    candidate.note.tags.length ? candidate.note.tags.join(", ") : "",
-  ].filter(Boolean);
-  extra.textContent = parts.join(", ");
+  extra.textContent = candidateDetail(candidate);
   return extra;
 }
 

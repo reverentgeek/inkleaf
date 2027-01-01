@@ -365,7 +365,12 @@ export default function LinksPanel({ noteId, markdown, onFollow }: Props) {
           </section>
         )}
 
-        <section aria-labelledby="links-outgoing" className="mb-4">
+        <section
+          aria-labelledby="links-outgoing"
+          className="mb-4"
+          // Every link is listed above, so there is nothing to say here.
+          hidden={scan.status === "ready" && outgoing.length === 0 && attention.length > 0}
+        >
           <h3
             id="links-outgoing"
             className="flex h-6 items-center px-2 text-xs font-semibold text-ink-quiet"

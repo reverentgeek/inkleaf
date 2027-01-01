@@ -679,13 +679,10 @@ export default function Layout() {
                   : "In Trash"}
               </span>
               <div className="ml-auto flex items-center gap-2">
-                <Button onClick={() => handleRestoreActive(currentNote._id)}>
+                <Button onClick={() => setShowPurgeConfirm(true)}>Delete forever</Button>
+                <Button look="main" onClick={() => handleRestoreActive(currentNote._id)}>
                   <RotateCcw size={14} />
                   Restore
-                </Button>
-                <Button look="danger" onClick={() => setShowPurgeConfirm(true)}>
-                  <Trash2 size={14} />
-                  Delete forever
                 </Button>
               </div>
             </div>

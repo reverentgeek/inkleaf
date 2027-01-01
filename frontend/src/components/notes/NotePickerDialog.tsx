@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
-import { Button, IconButton, TextButton, field } from "../ui";
+import { Plus, X } from "lucide-react";
+import { IconButton, TextButton, field, keepTabInside } from "../ui";
 import { normalizeTitle } from "@inkleaf/note-links";
 import { useAppStore } from "../../stores/appStore";
 import {
   activeNotes,
   bindToken,
+  candidateDetail,
   createAndLink,
   linkCandidates,
   targetInfo,
@@ -18,12 +19,14 @@ import type { Note } from "../../api/client";
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 const problemText: Record<string, string> = {
-  unbound: "This title isn’t linked to a note yet.",
-  missing:
-    "The linked note is missing. It may arrive with the next sync. Choose a note only if you want to point this link somewhere else.",
-  trashed: "The linked note is in Trash.",
+  missing: "The linked note is missing. It may arrive with the next sync.",
   malformed: "This note link is broken and can’t be followed.",
 };
+
+const takenText = (count: number) =>
+  count === 1
+    ? "A note with this title already exists."
+    : `${count} notes with this title already exist.`;
 
 interface Props {
   request: LinkRequest;
@@ -32,9 +35,14 @@ interface Props {
   onShow?: () => void;
 }
 
+// Rows that aren't a note to link. Note IDs are hex, so they can't collide.
+const TRASHED = "trashed";
+const CREATE = "create";
+
 // Chooses a note for one link token: bind an unbound title, repair a broken
-// or missing link, or create a note and link it. Nothing changes until the
-// author picks an option. A missing target is never replaced implicitly.
+// or missing link, or create a note and link it. Every choice is a row in one
+// list. Nothing changes until the author picks one. A missing target is never
+// replaced implicitly.
 export default function NotePickerDialog({ request, onClose, onShow }: Props) {
   const { token, problem, dismissKey } = request;
   const notes = useAppStore((s) => s.notes);
@@ -48,8 +56,8 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
   const setLinkDismissed = useAppStore((s) => s.setLinkDismissed);
   const initial = token.label || trashedTitle || "";
   const [query, setQuery] = useState(initial);
-  const [creating, setCreating] = useState(!!request.create);
-  const [duplicates, setDuplicates] = useState<Note[] | null>(null);
+  // A title the author was told is taken, when the list doesn't show it.
+  const [taken, setTaken] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [useTitleLabel, setUseTitleLabel] = useState(false);
   const candidates = useMemo(
@@ -64,18 +72,58 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
       ),
     [query, notes, drafts, token.targetId],
   );
-  // A unique exact match can be confirmed in one action. A missing target
-  // always needs an explicit choice.
+  const title = query.trim();
   const exact = candidates.filter(
     (c) => normalizeTitle(c.note.title) === normalizeTitle(query),
   );
-  const preselect = problem !== "missing" && exact.length === 1 ? 0 : -1;
-  const [active, setActive] = useState(preselect);
-  useEffect(() => setActive(preselect), [preselect, query]);
+  // The row says "another", so choosing it confirms a second note.
+  const another = exact.length > 0 || (!!title && taken === title);
+  const rows = [
+    ...(problem === "trashed" && token.targetId ? [TRASHED] : []),
+    ...candidates.map((c) => c.note._id),
+    ...(title ? [CREATE] : []),
+  ];
+  // A unique exact match can be confirmed in one action, and so can creating
+  // the note an unlinked title names. Text typed to search marks "Create" only
+  // when nothing matches it. A missing target always needs an explicit choice,
+  // and so does a title the author asked to create that turned out to exist.
+  let preselect: string | null = null;
+  if (problem !== "missing" && !(request.create && exact.length)) {
+    if (exact.length === 1) preselect = exact[0].note._id;
+    else if (
+      problem === "unbound" &&
+      title &&
+      !exact.length &&
+      (query === initial || !candidates.length)
+    )
+      preselect = CREATE;
+  }
+  // By row and not by position, so a sync can't move the mark to another note.
+  // A mark counts only for the text it was made for: Return pressed right after
+  // typing must not act on a row from before.
+  const [mark, setMark] = useState({ row: preselect, query, preselect });
+  const marked = mark.query === query && mark.preselect === preselect ? mark.row : preselect;
+  const setMarked = (row: string | null) => setMark({ row, query, preselect });
+  const active = marked === null ? -1 : rows.indexOf(marked);
 
   const listId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  // Keep the marked row in view, above the row that stays at the bottom.
+  const byKey = useRef(false);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!byKey.current || !list) return;
+    byKey.current = false;
+    const item = list.children[active] as HTMLElement | undefined;
+    if (!item || marked === CREATE) return;
+    const below = title ? (list.lastElementChild as HTMLElement).offsetHeight : 0;
+    const box = list.getBoundingClientRect();
+    const at = item.getBoundingClientRect();
+    if (at.top < box.top) list.scrollTop -= box.top - at.top;
+    else if (at.bottom > box.bottom - below) list.scrollTop += at.bottom - box.bottom + below;
+  }, [active, marked, title]);
   const returnFocus = useRef<Element | null>(
     typeof document !== "undefined" ? document.activeElement : null,
   );
@@ -121,18 +169,19 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
     if (!tracked.stopped) onClose();
   };
 
-  const create = async (allowDuplicate: boolean) => {
-    const title = query.trim();
-    if (!title || busy || checkingRef.current) return;
+  const create = async () => {
+    if (!title || busyRef.current || checkingRef.current) return;
     setBusy(true);
     const outcome = await createAndLink(token, title, {
       label: useTitleLabel || !token.label ? title : token.label,
-      allowDuplicate,
+      allowDuplicate: another,
       chosen: link.current ?? undefined,
     });
     setBusy(false);
     if (outcome.status === "duplicates") {
-      setDuplicates(outcome.matches);
+      setTaken(title);
+      setNotice(takenText(outcome.matches.length));
+      inputRef.current?.focus();
       return;
     }
     if (outcome.status === "draft-saving") {
@@ -144,7 +193,9 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
     if (outcome.status === "created" || outcome.status === "uncertain") onClose();
     else inputRef.current?.focus();
   };
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(
+    request.create && exact.length ? takenText(exact.length) : null,
+  );
   // While a note is being created the dialog stays open: closing it would
   // look like cancelling a request that may still commit.
   const dismiss = () => {
@@ -161,21 +212,19 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
       dismiss();
       return;
     }
-    if (e.key === "Tab" && dialogRef.current) {
-      const items = [
-        ...dialogRef.current.querySelectorAll<HTMLElement>(
-          "button:not([disabled]), input:not([disabled])",
-        ),
-      ];
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
+    keepTabInside(e, dialogRef.current);
+  };
+
+  const pick = (row: string) => {
+    if (busyRef.current) return;
+    if (row === CREATE) void create();
+    else if (row === TRASHED) {
+      const state = useAppStore.getState();
+      state.setSidebarView("trash");
+      state.setActiveNoteId(token.targetId);
+    } else {
+      const note = candidates.find((c) => c.note._id === row)?.note;
+      if (note) void choose(note);
     }
   };
 
@@ -183,23 +232,38 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
     if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((i) => Math.min(candidates.length - 1, i + 1));
+      byKey.current = true;
+      setMarked(rows[Math.min(rows.length - 1, active + 1)] ?? null);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActive((i) => Math.max(-1, i - 1));
+      byKey.current = true;
+      setMarked(rows[active - 1] ?? null);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (active >= 0 && candidates[active]) void choose(candidates[active].note);
+      if (active >= 0) pick(rows[active]);
     }
   };
 
   const heading =
     problem === "unbound" || !problem ? `Link “${token.label}”` : "Repair link";
+  // Only worth offering when a row would change the text.
   const titleDiffers =
-    token.label &&
-    active >= 0 &&
-    candidates[active] &&
-    candidates[active].title !== token.label;
+    !!token.label &&
+    ((!!title && title !== token.label) || candidates.some((c) => c.title !== token.label));
+
+  const row = (key: string) => ({
+    id: `${listId}-${key}`,
+    role: "option",
+    "aria-selected": key === marked,
+    "aria-disabled": busy || undefined,
+    onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
+    onMouseMove: () => setMarked(key),
+    onClick: () => pick(key),
+  });
+  const look = (key: string) =>
+    `rounded-lg px-2 py-1 ${busy ? "opacity-50" : "cursor-pointer"} ${
+      key === marked ? "bg-ink-selected" : ""
+    }`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]">
@@ -211,46 +275,13 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
         aria-label={heading}
         aria-busy={busy}
         onKeyDown={onKeyDown}
-        className="relative w-full max-w-lg mx-4 rounded-xl border border-ink-line bg-ink-bg shadow-float"
+        className="relative w-full max-w-md mx-4 rounded-xl border border-ink-line bg-ink-bg shadow-float"
       >
         <div className="flex items-start gap-2 px-4 pt-4">
           <div className="min-w-0 flex-1">
             <h3 className="text-lg font-semibold text-ink-text">{heading}</h3>
-            {problem && (
-              <p className="mt-1 text-xs text-ink-body">
-                {problem === "trashed" && trashedTitle
-                  ? `“${trashedTitle}” is in Trash. Restore it, or choose another note.`
-                  : problemText[problem]}
-              </p>
-            )}
-            {token.kind === "malformed" && (
-              <code className="mt-2 block truncate rounded-sm bg-ink-raised px-2 py-1 text-xs">
-                {token.literal}
-              </code>
-            )}
-            {(onShow || problem === "trashed") && (
-              <div className="-ml-1 mt-1 flex gap-2">
-                {problem === "trashed" && token.targetId && (
-                  <TextButton
-                    disabled={busy}
-                    onClick={() => {
-                      const state = useAppStore.getState();
-                      state.setSidebarView("trash");
-                      state.setActiveNoteId(token.targetId);
-                    }}
-                  >
-                    Open in Trash
-                  </TextButton>
-                )}
-                {onShow && (
-                  <TextButton
-                    disabled={busy}
-                    onClick={onShow}
-                  >
-                    Show in note
-                  </TextButton>
-                )}
-              </div>
+            {problem && problemText[problem] && (
+              <p className="mt-1 text-xs text-ink-body">{problemText[problem]}</p>
             )}
           </div>
           <IconButton small onClick={dismiss} disabled={busy} label="Cancel">
@@ -258,168 +289,103 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
           </IconButton>
         </div>
 
-        {duplicates ? (
-          <div className="px-4 py-4 text-sm" role="alert">
-            <p>
-              {duplicates.length === 1
-                ? "A note with this title already exists."
-                : `${duplicates.length} notes with this title already exist.`}{" "}
-              Link to one of them, or create another note?
-            </p>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {duplicates.map((note) => (
-                <Button
-                  key={note._id}
-                  onClick={() => void choose(note)}
-                  className="max-w-full"
-                >
-                  Link “{note.title || "Untitled"}” ({dateFormat.format(new Date(note.updatedAt))})
-                </Button>
-              ))}
-              <Button look="main" onClick={() => void create(true)} disabled={busy}>
-                Create another
-              </Button>
-              <Button onClick={() => setDuplicates(null)}>Back</Button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="px-4 pt-3">
-              <input
-                ref={inputRef}
-                role="combobox"
-                aria-label={creating ? "New note title" : "Find a note"}
-                aria-expanded={!creating}
-                aria-controls={listId}
-                aria-autocomplete="list"
-                aria-activedescendant={
-                  !creating && active >= 0 ? `${listId}-${active}` : undefined
-                }
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={creating ? (e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void create(false);
-                  }
-                } : onInputKeyDown}
-                placeholder={creating ? "Title of the new note" : "Search note titles"}
-                className={`${field} w-full`}
-              />
-            </div>
-            {notice && (
-              <p role="status" className="px-4 pt-2 text-xs text-ink-quiet">
-                {notice}
-              </p>
-            )}
-            {busy && (
-              <p role="status" className="px-4 pt-2 text-xs text-ink-quiet">
-                Creating “{query.trim()}”…
-              </p>
-            )}
-            {!creating && (
-              <ul
-                id={listId}
-                role="listbox"
-                aria-label="Notes"
-                className="mx-2 mt-2 max-h-72 overflow-y-auto"
-              >
-                {candidates.length === 0 && (
-                  <li className="px-2 py-2 text-xs text-ink-quiet">
-                    No notes with a matching title.
-                  </li>
-                )}
-                {candidates.map((c, i) => (
-                  <li
-                    key={c.note._id}
-                    id={`${listId}-${i}`}
-                    role="option"
-                    aria-selected={i === active}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onMouseMove={() => setActive(i)}
-                    onClick={() => void choose(c.note)}
-                    className={`cursor-pointer rounded-lg px-2 py-1 ${
-                      i === active ? "bg-ink-selected" : ""
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-row font-medium text-ink-text">
-                        {c.title}
-                      </span>
-                      <span className="ml-auto shrink-0 text-xs text-ink-quiet">
-                        {dateFormat.format(new Date(c.note.updatedAt))}
-                      </span>
-                    </div>
-                    {(c.duplicate || c.note.tags.length > 0) && (
-                      <div className="truncate text-xs text-ink-quiet">
-                        {[c.duplicate ? c.excerpt || "Empty note" : "", c.note.tags.join(", ")]
-                          .filter(Boolean)
-                          .join(", ")}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {token.label && (
-              <label className="flex min-h-6 items-center gap-2 px-4 pt-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={useTitleLabel}
-                  onChange={(e) => setUseTitleLabel(e.target.checked)}
-                />
-                {titleDiffers
-                  ? `Change the link text to “${candidates[active].title}”`
-                  : "Use the note’s title as the link text"}
-              </label>
-            )}
-            <div className="flex flex-wrap items-center gap-2 p-4">
-              {creating ? (
-                <>
-                  <Button
-                    look="main"
-                    onClick={() => void create(false)}
-                    disabled={busy || !query.trim()}
-                  >
-                    {busy ? "Creating…" : "Create and link"}
-                  </Button>
-                  <Button onClick={() => setCreating(false)}>Choose existing</Button>
-                </>
-              ) : (
-                <>
-                  <Button
-                    look="main"
-                    onClick={() => active >= 0 && candidates[active] && void choose(candidates[active].note)}
-                    disabled={active < 0}
-                  >
-                    Link selected note
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      setCreating(true);
-                      inputRef.current?.focus();
-                      inputRef.current?.select();
-                    }}
-                  >
-                    Create and link…
-                  </Button>
-                </>
-              )}
-              {dismissKey && (
-                <Button
-                  onClick={() => {
-                    setLinkDismissed(dismissKey, !leftUnresolved);
-                    onClose();
-                  }}
-                  disabled={busy}
-                  className="ml-auto"
-                >
-                  {leftUnresolved ? "Mark as needing attention" : "Leave unresolved"}
-                </Button>
-              )}
-            </div>
-          </>
+        {token.kind === "malformed" && (
+          <code className="mx-4 mt-2 block truncate rounded-sm bg-ink-raised px-2 py-1 text-xs">
+            {token.literal}
+          </code>
         )}
+        <div className="px-4 pt-3">
+          <input
+            ref={inputRef}
+            role="combobox"
+            aria-label="Find a note"
+            aria-expanded
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={active >= 0 ? `${listId}-${marked}` : undefined}
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (!checkingRef.current) setNotice(null);
+            }}
+            onKeyDown={onInputKeyDown}
+            placeholder="Title of a note"
+            className={`${field} w-full`}
+          />
+        </div>
+        {(busy || notice) && (
+          <p role="status" className="px-4 pt-2 text-xs text-ink-quiet">
+            {busy ? `Creating “${title}”…` : notice}
+          </p>
+        )}
+        <ul
+          ref={listRef}
+          id={listId}
+          role="listbox"
+          aria-label="Notes"
+          className="mx-2 mt-2 max-h-72 overflow-y-auto"
+        >
+          {rows[0] === TRASHED && (
+            <li {...row(TRASHED)} className={look(TRASHED)}>
+              <div className="truncate text-row font-medium text-ink-text">
+                {trashedTitle || "Untitled"}
+              </div>
+              <div className="text-xs text-ink-quiet">In Trash. Open it to restore.</div>
+            </li>
+          )}
+          {candidates.map((c) => (
+            <li key={c.note._id} {...row(c.note._id)} className={look(c.note._id)}>
+              <div className="flex items-center gap-2">
+                <span className="truncate text-row font-medium text-ink-text">{c.title}</span>
+                <span className="ml-auto shrink-0 text-xs text-ink-quiet">
+                  {dateFormat.format(new Date(c.note.updatedAt))}
+                </span>
+              </div>
+              <div className="truncate text-xs text-ink-quiet empty:hidden">{candidateDetail(c)}</div>
+            </li>
+          ))}
+          {title && (
+            // Stays in view below a long list.
+            <li {...row(CREATE)} className="sticky bottom-0 bg-ink-bg">
+              <div className={`flex items-center gap-2 text-row font-medium text-ink-text ${look(CREATE)}`}>
+                <Plus size={14} className="shrink-0 text-ink-quiet" />
+                <span className="truncate">
+                  {another ? "Create another" : "Create"} “{title}”
+                </span>
+              </div>
+            </li>
+          )}
+        </ul>
+        {titleDiffers && (
+          <label className="flex min-h-6 items-center gap-2 px-4 pt-2 text-xs">
+            <input
+              type="checkbox"
+              checked={useTitleLabel}
+              onChange={(e) => setUseTitleLabel(e.target.checked)}
+            />
+            Use the note’s title as the link text
+          </label>
+        )}
+        <div className="flex flex-wrap justify-between gap-2 px-3 pb-3 pt-2">
+          {onShow && (
+            <TextButton quiet disabled={busy} onClick={onShow}>
+              Show in note
+            </TextButton>
+          )}
+          {dismissKey && (
+            <TextButton
+              quiet
+              className="ml-auto"
+              disabled={busy}
+              onClick={() => {
+                setLinkDismissed(dismissKey, !leftUnresolved);
+                onClose();
+              }}
+            >
+              {leftUnresolved ? "Mark as needing attention" : "Leave unresolved"}
+            </TextButton>
+          )}
+        </div>
       </div>
     </div>
   );

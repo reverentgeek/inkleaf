@@ -28,7 +28,7 @@ export type LinkProblem = "unbound" | "missing" | "trashed" | "malformed";
 export interface LinkRequest {
   token: LinkToken;
   problem: LinkProblem | null;
-  /** Start in "Create and link" with this title prefilled. */
+  /** The author chose Create in the `[[` list, but it needs another look. */
   create?: boolean;
   /** Where "Leave unresolved" is remembered. Only the Links panel knows it. */
   dismissKey?: string;

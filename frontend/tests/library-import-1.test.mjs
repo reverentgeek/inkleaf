@@ -27,6 +27,7 @@ import {
   insertNotes,
   archiveOf,
   finishImport,
+  chooseAll,
   openList,
   selection,
   titles,
@@ -61,7 +62,7 @@ test("linked notes restore into an empty profile, and a second import reuses the
     "Notes with links to notes not imported": 0,
     "Can’t be imported": 0,
   });
-  await dialog.locator("[data-import-disclosure]").getByText("may be billed").waitFor();
+  await dialog.locator("[data-import-disclosure]").getByText("may cost money").waitFor();
   // Preview wrote nothing and opened no job.
   assert.equal(rows().length, 0);
   assert.equal(previewWrites, 0);
@@ -159,7 +160,7 @@ test("a different archive after a failed import starts from a clean review", asy
   );
   const dialog = await chooseArchive(page, firstArchive);
   await dialog.getByRole("checkbox").check();
-  await dialog.getByRole("button", { name: "Import all as copies" }).click();
+  await chooseAll(dialog, "changed notes", "import");
   await dialog.getByRole("button", { name: "Import 2 notes" }).click();
   await dialog.getByRole("alert").getByText("The local server hit a problem, so nothing was imported. Try again.").waitFor();
   failing = false;
@@ -167,9 +168,9 @@ test("a different archive after a failed import starts from a clean review", asy
   // Even the same archive starts over: no earlier choice or Trash tick.
   await dialog.getByRole("button", { name: "Try again" }).click();
   await chooseAnother(page, dialog, firstArchive);
-  await dialog.getByText("Choose Import as copy or Skip for 1 changed note").waitFor();
+  await dialog.getByRole("button", { name: "Choose for 1 note" }).waitFor();
   assert.equal(await dialog.getByRole("checkbox").isChecked(), false);
-  await dialog.getByRole("button", { name: "Import all as copies" }).click();
+  await chooseAll(dialog, "changed notes", "import");
   failing = true;
   await dialog.getByRole("button", { name: "Import 1 note" }).click();
   await dialog.getByRole("alert").getByText("The local server hit a problem, so nothing was imported. Try again.").waitFor();
@@ -298,13 +299,13 @@ test("every list pages through a library of 10,000 notes", async (t) => {
   getSqlite().exec("UPDATE notes SET markdown = 'edited', updated_at = updated_at + 1 WHERE created_at <= 5000");
   dialog = await chooseArchive(page, archive);
   const divergent = dialog.locator("[data-import-divergent]");
-  await divergent.getByRole("button", { name: "Skip all changed notes" }).click();
+  await chooseAll(dialog, "changed notes", "skip");
   await divergent.getByRole("button", { name: /^Show more/ }).click();
   assert.equal(await divergent.getByRole("listitem").count(), 600);
   await dialog.getByLabel("Choice for Note 300", { exact: true }).selectOption("import");
   await openList(dialog, "exact");
   const exact = dialog.locator("[data-import-exact]");
-  await exact.getByRole("button", { name: "Skip all unchanged notes" }).click();
+  await chooseAll(dialog, "unchanged notes", "skip");
   await exact.getByRole("button", { name: /^Show more/ }).click();
   await dialog.getByLabel("Choice for Note 5400", { exact: true }).selectOption("reuse");
   assert.equal(await selection(dialog), "Importing 3 notes (1 as a copy), reusing 1 and leaving out 9,996.");
@@ -320,6 +321,7 @@ test("a new note that fills a placeholder clears the broken link warning", async
   await openList(dialog, "new");
   const broken = dialog.locator("[data-import-reuse-broken]");
   assert.equal(await broken.count(), 0);
+  await openList(dialog, "facts");
   await dialog.locator("[data-import-fills]").waitFor();
   await dialog.getByLabel("Choice for Target").selectOption("skip");
   await broken.getByText("Source").waitFor();
@@ -340,7 +342,7 @@ test("notes with the same title have distinct rows and names", async (t) => {
   const dialog = await chooseArchive(page, archive);
   await openList(dialog, "new");
   const list = dialog.locator("[data-import-new]");
-  const names = await list.getByRole("combobox").evaluateAll((all) => all.map((el) => el.getAttribute("aria-label")));
+  const names = await list.getByRole("listitem").getByRole("combobox").evaluateAll((all) => all.map((el) => el.getAttribute("aria-label")));
   assert.equal(new Set(names.map((n) => n.toLowerCase().replace(/\s+/g, " "))).size, 6, names.join("\n"));
   const shown = await list.getByRole("listitem").evaluateAll((all) =>
     all.map((el) => [...el.querySelectorAll("span")].map((s) => s.textContent.trim().toLowerCase()).join(" ")),

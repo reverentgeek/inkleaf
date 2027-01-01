@@ -20,7 +20,7 @@ import {
   type ImportPreview,
   type ImportProgress,
 } from "../lib/libraryImport";
-import { ChoiceList, PlainList, labelNotes } from "./LibraryImportLists";
+import { ChoiceGroup, Group, PlainList, labelNotes } from "./LibraryImportLists";
 import { Button, Dialog, DialogButtons } from "./ui";
 
 interface LibraryImportDialogProps {
@@ -45,14 +45,6 @@ function plural(count: number, one: string, many = one + "s") {
 function formatBytes(bytes: number) {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/** Non-zero counts, such as "3 to import, 1 left out". */
-function describe(parts: Array<[number, string]>) {
-  return parts
-    .filter(([count]) => count > 0)
-    .map(([count, what]) => `${count.toLocaleString()} ${what}`)
-    .join(", ") || "not decided yet";
 }
 
 /** What the import button will do, in one sentence. */
@@ -381,7 +373,9 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
                 disabled={plan.undecided.length > 0 || plan.entries.length === 0}
                 data-import-confirm
               >
-                {plan.counts.active + plan.counts.trash > 0
+                {plan.undecided.length > 0
+                  ? `Choose for ${plural(plan.undecided.length, "note")}`
+                  : plan.counts.active + plan.counts.trash > 0
                   ? `Import ${plural(plan.counts.active + plan.counts.trash, "note")}`
                   : plan.entries.length > 0
                     ? "Record as imported"
@@ -529,13 +523,18 @@ function Review({
     (e) => e.action === "import" && e.result.placeholder !== null && e.candidate.deletedAt === null,
   ).length;
   const choiceOf = (id: string) => choices.get(id) ?? defaultChoice(preview.results.get(id)!);
-  const tally = (notes: typeof candidates, choice: ImportChoice) =>
-    notes.filter((c) => choiceOf(c.id) === choice).length;
   const sameTitleImported = sameTitle.filter((c) => choiceOf(c.id) === "import");
   const copiesHere = exact.filter((c) => preview.results.get(c.id)!.match === "receipt").length;
   const label = (title: string) => title || "Untitled";
   const labels = useMemo(() => labelNotes(candidates), [candidates]);
   const lists = { labels, choiceOf, setChoice, setAll };
+  const facts = [rejected, plan.reuseWarnings, plan.reuseBroken, plan.unresolved, sameTitleImported].filter(
+    (list) => list.length > 0,
+  ).length + (fills > 0 ? 1 : 0);
+  // Open by itself for notes left out or links that go wrong in notes kept.
+  const [showFacts, setShowFacts] = useState<boolean | null>(null);
+  const factsOpen =
+    showFacts ?? rejected.length + plan.reuseWarnings.length + plan.reuseBroken.length > 0;
 
   return (
     <>
@@ -544,152 +543,146 @@ function Review({
         {heldTrash > 0 && `, ${heldTrash.toLocaleString()} of them in Trash`}.
       </p>
 
-      {fills > 0 && (
-        <p data-import-fills className="mt-2 text-xs text-ink-quiet">
-          An earlier import kept {fills === 1 ? "an ID" : "IDs"} for {fills.toLocaleString()} of these
-          new notes. Any link that still uses {fills === 1 ? "it" : "one"} will work after this import.
-        </p>
+      {divergent.length > 0 && (
+        <ChoiceGroup
+          data-import-divergent
+          notes={divergent}
+          status="divergent"
+          name="changed notes"
+          title={`${plural(divergent.length, "note")} ${divergent.length === 1 ? "differs" : "differ"} from yours`}
+          note={`Your ${divergent.length === 1 ? "note stays as it is" : "notes stay as they are"}.`}
+          startOpen
+          {...lists}
+        />
+      )}
+      {fresh.length > 0 && (
+        <ChoiceGroup
+          data-import-new
+          notes={fresh}
+          status="new"
+          name="new notes"
+          title={plural(fresh.length, "new note")}
+          {...lists}
+        />
+      )}
+      {exact.length > 0 && (
+        <ChoiceGroup
+          data-import-exact
+          notes={exact}
+          status="exact"
+          name="unchanged notes"
+          title={`${plural(exact.length, "note")} you already have`}
+          note={
+            copiesHere > 0
+              ? `Reuse keeps an untouched copy from an earlier import for ${plural(copiesHere, "note")}, even if the original here has changed.`
+              : undefined
+          }
+          {...lists}
+        />
+      )}
+
+      {facts > 0 && (
+        <Group
+          data-import-facts
+          title={plural(facts, "thing to know", "things to know")}
+          open={factsOpen}
+          onToggle={() => setShowFacts(!factsOpen)}
+        >
+          <div className="space-y-2 text-xs text-ink-body">
+            {rejected.length > 0 && (
+              <div data-import-rejected>
+                <p>{plural(rejected.length, "note")} can’t be imported and will be left out:</p>
+                <PlainList items={rejected} name="notes that can’t be imported">
+                  {(r) => `${label(r.title)} ${r.reason}`}
+                </PlainList>
+              </div>
+            )}
+            {plan.reuseWarnings.length > 0 && (
+              <div data-import-reuse-warnings>
+                <p>
+                  {plan.reuseWarnings.length === 1
+                    ? "1 reused note keeps its links. At least one leads"
+                    : `${plural(plan.reuseWarnings.length, "reused note")} keep their links. At least one in each leads`}{" "}
+                  to another version of a linked note than the one this import adds or reuses:
+                </p>
+                <PlainList
+                  items={plan.reuseWarnings.map((id) => ({ id }))}
+                  name="reused notes that link to another version"
+                >
+                  {(w) => labels.get(w.id)!.name}
+                </PlainList>
+              </div>
+            )}
+            {plan.reuseBroken.length > 0 && (
+              <div data-import-reuse-broken>
+                <p>
+                  {plan.reuseBroken.length === 1
+                    ? "1 reused note keeps a link that leads nowhere."
+                    : `${plural(plan.reuseBroken.length, "reused note")} keep links that lead nowhere.`}{" "}
+                  This import doesn’t change {plan.reuseBroken.length === 1 ? "it" : "them"}, even if it
+                  adds the linked note:
+                </p>
+                <PlainList
+                  items={plan.reuseBroken.map((id) => ({ id }))}
+                  name="reused notes with links that lead nowhere"
+                >
+                  {(w) => labels.get(w.id)!.name}
+                </PlainList>
+              </div>
+            )}
+            {plan.unresolved.length > 0 && (
+              <div data-import-unresolved>
+                <p>
+                  {plural(plan.unresolved.length, "note")} {plan.unresolved.length === 1 ? "links" : "link"} to
+                  notes that won’t be imported. Those links stay unresolved:
+                </p>
+                <PlainList items={plan.unresolved} name="notes with unresolved links">
+                  {(u) => `${labels.get(u.id)!.name}: ${plural(u.missing, "missing note")}`}
+                </PlainList>
+              </div>
+            )}
+            {sameTitleImported.length > 0 && (
+              <div data-import-same-title>
+                <p>
+                  {plural(sameTitleImported.length, "new note")}{" "}
+                  {sameTitleImported.length === 1 ? "shares" : "share"} a title with a different note here:
+                </p>
+                <PlainList items={sameTitleImported} name="notes sharing a title">
+                  {(c) => labels.get(c.id)!.name}
+                </PlainList>
+              </div>
+            )}
+            {fills > 0 && (
+              <p data-import-fills>
+                An earlier import kept {fills === 1 ? "an ID" : "IDs"} for {fills.toLocaleString()} of these
+                new notes. Any link that still uses {fills === 1 ? "it" : "one"} will work after this import.
+              </p>
+            )}
+          </div>
+        </Group>
       )}
 
       {trashCount > 0 && (
-        <label htmlFor={trashId} className="mt-3 flex min-h-6 items-center gap-2 text-sm">
+        <label htmlFor={trashId} className="mt-4 flex min-h-6 items-center gap-2 text-sm">
           <input
             id={trashId}
             type="checkbox"
-            className="mt-0.5"
             checked={includeTrash}
             onChange={(e) => setIncludeTrash(e.target.checked)}
           />
-          <span>Import {plural(trashCount, "note")} from Trash (they stay in Trash)</span>
+          <span title="They stay in Trash">Also import {plural(trashCount, "note")} from Trash</span>
         </label>
       )}
 
-      {fresh.length > 0 && (
-        <details className="mt-4" data-import-new>
-          <summary className="text-sm text-ink-body cursor-pointer">
-            {plural(fresh.length, "new note")}: {describe([
-              [tally(fresh, "import"), "to import"],
-              [tally(fresh, "skip"), "left out"],
-            ])}
-          </summary>
-          <ChoiceList notes={fresh} status="new" name="new notes" {...lists} />
-        </details>
-      )}
-
-      {divergent.length > 0 && (
-        <section className="mt-4" aria-label="Changed notes" data-import-divergent>
-          <p className="text-sm text-ink-body">
-            {divergent.length === 1
-              ? "This note differs from the version in this library. Choose what to do with it."
-              : `These ${divergent.length.toLocaleString()} notes differ from the versions in this library. Choose what to do with each.`}
-          </p>
-          <ChoiceList notes={divergent} status="divergent" name="changed notes" {...lists} />
-        </section>
-      )}
-
-      {exact.length > 0 && (
-        <details className="mt-4" data-import-exact>
-          <summary className="text-sm text-ink-body cursor-pointer">
-            {plural(exact.length, "note")} already here and unchanged: {describe([
-              [tally(exact, "reuse"), "to reuse"],
-              [tally(exact, "import"), "to copy"],
-              [tally(exact, "skip"), "left out"],
-            ])}
-          </summary>
-          {copiesHere > 0 && (
-            <p className="mt-1 text-xs text-ink-quiet">
-              Reuse keeps an untouched copy from an earlier import for{" "}
-              {plural(copiesHere, "note")}, even if the original here has changed.
-            </p>
-          )}
-          <ChoiceList notes={exact} status="exact" name="unchanged notes" {...lists} />
-        </details>
-      )}
-
-      {plan.reuseWarnings.length > 0 && (
-        <div className="mt-3 text-xs text-ink-quiet" data-import-reuse-warnings>
-          <p>
-            {plan.reuseWarnings.length === 1
-              ? "1 reused note keeps its links. At least one leads"
-              : `${plural(plan.reuseWarnings.length, "reused note")} keep their links. At least one in each leads`}{" "}
-            to another version of a linked note than the one this import adds or reuses:
-          </p>
-          <PlainList
-            items={plan.reuseWarnings.map((id) => ({ id }))}
-            name="reused notes that link to another version"
-          >
-            {(w) => labels.get(w.id)!.name}
-          </PlainList>
-        </div>
-      )}
-
-      {plan.reuseBroken.length > 0 && (
-        <div className="mt-3 text-xs text-ink-quiet" data-import-reuse-broken>
-          <p>
-            {plan.reuseBroken.length === 1
-              ? "1 reused note keeps a link that leads nowhere."
-              : `${plural(plan.reuseBroken.length, "reused note")} keep links that lead nowhere.`}{" "}
-            This import doesn’t change {plan.reuseBroken.length === 1 ? "it" : "them"}, even if it adds the
-            linked note:
-          </p>
-          <PlainList
-            items={plan.reuseBroken.map((id) => ({ id }))}
-            name="reused notes with links that lead nowhere"
-          >
-            {(w) => labels.get(w.id)!.name}
-          </PlainList>
-        </div>
-      )}
-
-      {sameTitleImported.length > 0 && (
-        <details className="mt-3" data-import-same-title>
-          <summary className="text-xs text-ink-quiet cursor-pointer">
-            {plural(sameTitleImported.length, "new note")} {sameTitleImported.length === 1 ? "shares" : "share"} a
-            title with a different note here.
-          </summary>
-          <PlainList items={sameTitleImported} name="notes sharing a title">
-            {(c) => labels.get(c.id)!.name}
-          </PlainList>
-        </details>
-      )}
-
-      {plan.unresolved.length > 0 && (
-        <details className="mt-3" data-import-unresolved>
-          <summary className="text-xs text-ink-quiet cursor-pointer">
-            {plural(plan.unresolved.length, "note")} {plan.unresolved.length === 1 ? "links" : "link"} to notes that
-            won’t be imported. Those links stay unresolved.
-          </summary>
-          <PlainList items={plan.unresolved} name="notes with unresolved links">
-            {(u) => `${labels.get(u.id)!.name}: ${plural(u.missing, "missing note")}`}
-          </PlainList>
-        </details>
-      )}
-
-      {rejected.length > 0 && (
-        <div className="mt-3" data-import-rejected>
-          <p className="text-xs text-ink-quiet">
-            {plural(rejected.length, "note")} can’t be imported and will be left out:
-          </p>
-          <PlainList items={rejected} name="notes that can’t be imported">
-            {(r) => `${label(r.title)} ${r.reason}`}
-          </PlainList>
-        </div>
-      )}
-
       {syncConfigured && (
-        <p className="mt-4 text-xs text-ink-quiet" data-import-disclosure>
-          Imported notes sync to Atlas{syncOnline ? "" : " when it’s available"}. If an embedding
-          provider is configured, embeddings for them may be billed.
+        <p className="mt-3 text-xs text-ink-quiet" data-import-disclosure>
+          Imported notes sync to Atlas{syncOnline ? "" : " when it’s available"}. Embedding them may cost money.
         </p>
       )}
-      <p role="status" data-import-selection className="mt-2 text-sm text-ink-body">
+      {/* The groups and the button show this. Say it when a choice changes it. */}
+      <p role="status" data-import-selection className="sr-only">
         {describeSelection(plan)}
       </p>
-      {plan.undecided.length > 0 && (
-        <p role="status" className="mt-2 text-xs text-ink-danger-text">
-          Choose Import as copy or Skip for {plural(plan.undecided.length, "changed note")}.
-        </p>
-      )}
       {footer}
     </>
   );

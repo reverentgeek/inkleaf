@@ -28,6 +28,7 @@ import {
   insertNotes,
   archiveOf,
   finishImport,
+  chooseAll,
   openList,
   selection,
   titles,
@@ -52,7 +53,7 @@ test("a conflicting destination edit needs a choice, and a stale preview is refr
   assert.equal((await counts(dialog))["Changed here or in the archive"], 1);
   const confirm = dialog.locator("[data-import-confirm]");
   assert.equal(await confirm.isDisabled(), true, "a divergent note needs a choice");
-  await dialog.getByText("Choose Import as copy or Skip for 1 changed note").waitFor();
+  await dialog.getByRole("button", { name: "Choose for 1 note" }).waitFor();
   await dialog.getByLabel("Choice for Pears").selectOption("import");
   // Orchard is reused, but still links to the local Pears, not the copy.
   await dialog.locator("[data-import-reuse-warnings]").getByText("Orchard").waitFor();
@@ -65,7 +66,7 @@ test("a conflicting destination edit needs a choice, and a stale preview is refr
   await dialog.getByLabel("Choice for Orchard").waitFor();
   assert.equal(rows().length, 2, "nothing imported on a stale preview");
   assert.equal(activeImportJobs(), 0);
-  await dialog.getByRole("button", { name: "Import all as copies" }).click();
+  await chooseAll(dialog, "changed notes", "import");
   await dialog.getByRole("button", { name: "Import 2 notes" }).click();
   await dialog.locator("[data-import-done]").getByText("Imported 2 notes.").waitFor();
   assert.equal(rows().length, 4);
@@ -218,7 +219,7 @@ test("a reused note is flagged when its target maps elsewhere, and new notes fil
   // Reimport with a copy of the target: Source is reused, and its link still
   // leads to the first Target. Skipping Target makes no other copy.
   dialog = await chooseArchive(page, archive);
-  await dialog.locator("[data-import-exact]").locator("summary").click();
+  await openList(dialog, "exact");
   assert.equal(await dialog.locator("[data-import-reuse-warnings]").count(), 0);
   await dialog.getByLabel("Choice for Target").selectOption("import");
   await dialog.locator("[data-import-reuse-warnings]").getByText("Source").waitFor();
@@ -252,6 +253,7 @@ test("a reused note is flagged when its target maps elsewhere, and new notes fil
   await dialog.getByRole("button", { name: "Done" }).click();
   const [, placeholder] = rows()[0].markdown.match(/inkleaf:note\/([0-9a-f]{24})/);
   dialog = await chooseArchive(page, targetArchive);
+  await openList(dialog, "facts");
   await dialog.locator("[data-import-fills]").getByText("An earlier import kept an ID for 1 of these new notes. Any link that still uses it will work").waitFor();
   await dialog.getByRole("button", { name: "Import 1 note" }).click();
   await dialog.locator("[data-import-done]").waitFor();
@@ -491,6 +493,7 @@ test("importing a permanently deleted note again doesn't claim to repair its old
   const both = await archiveOf(page, [[1, "Source", `To ${link("T", hex(2))}\n`], [2, "Target"]]);
   await finishImport(await chooseArchive(page, source), "Imported 1 note.");
   let dialog = await chooseArchive(page, target);
+  await openList(dialog, "facts");
   await dialog.locator("[data-import-fills]").waitFor();
   await finishImport(dialog, "Imported 1 note.");
   const deleted = rows().find((r) => r.title === "Target").id;
@@ -533,12 +536,13 @@ test("any new note can be left out, and links to it are reported", async (t) => 
   assert.equal(await confirm.innerText(), "Import 2 notes");
   assert.equal(await selection(dialog), "Importing 2 notes and leaving out 2.");
   assert.equal((await counts(dialog))["Notes with links to notes not imported"], 1);
+  await openList(dialog, "facts");
   await dialog.locator("[data-import-unresolved]").getByText("1 note links to notes that won’t be imported").waitFor();
   // Trash joins the same list once it's ticked.
   await dialog.getByRole("checkbox", { name: "Import 1 note from Trash" }).check();
   await dialog.getByLabel("Choice for Binned").waitFor();
   assert.equal(await selection(dialog), "Importing 3 notes (1 in Trash) and leaving out 1.");
-  await dialog.getByRole("button", { name: "Skip all new notes" }).click();
+  await chooseAll(dialog, "new notes", "skip");
   assert.equal(await selection(dialog), "Every note is left out.");
   assert.equal(await confirm.isDisabled(), true);
   assert.equal(await confirm.innerText(), "Nothing to import");
@@ -580,10 +584,29 @@ test("only new notes being imported are listed as sharing a title", async (t) =>
   insertNotes([[11, "One", "other"], [12, "Two", "other"]]);
   const dialog = await chooseArchive(page, archive);
   await openList(dialog, "new");
+  await openList(dialog, "facts");
   await dialog.locator("[data-import-same-title]").getByText("2 new notes share").waitFor();
   await dialog.getByLabel("Choice for One").selectOption("skip");
-  await openList(dialog, "same-title");
   assert.deepEqual(await dialog.locator("[data-import-same-title]").getByRole("listitem").allInnerTexts(), ["Two"]);
   await dialog.getByLabel("Choice for Two").selectOption("skip");
   await dialog.locator("[data-import-same-title]").waitFor({ state: "detached" });
+});
+
+test("one choice covers a kind of note, and a line says when its notes differ", async (t) => {
+  const page = await openApp(t);
+  const archive = await archiveOf(page, [[1, "One"], [2, "Two"], [3, "Three"]]);
+  const dialog = await chooseArchive(page, archive);
+  const line = dialog.locator("[data-import-new] button[aria-expanded]");
+  const all = dialog.getByLabel("Choice for all new notes");
+  assert.equal(await line.innerText(), "3 new notes");
+  assert.equal(await all.inputValue(), "import");
+  assert.equal(await dialog.getByLabel("Choice for Two").isVisible(), false);
+  await openList(dialog, "new");
+  await dialog.getByLabel("Choice for Two").selectOption("skip");
+  assert.match(await line.innerText(), /3 new notes\s+2 to import, 1 left out/);
+  assert.equal(await all.locator("option:checked").innerText(), "Mixed");
+  await all.selectOption("skip");
+  assert.equal(await dialog.getByLabel("Choice for One").inputValue(), "skip");
+  assert.equal(await line.innerText(), "3 new notes");
+  await dialog.getByRole("button", { name: "Nothing to import" }).waitFor();
 });
