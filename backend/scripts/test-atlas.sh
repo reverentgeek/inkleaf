@@ -12,7 +12,7 @@ if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-image='mongodb/mongodb-atlas-local:8.2.11@sha256:bb4d49b8828884bc523cab1f4e39ed6fa3615e56d30439410ba1446677c12ffa'
+image='mongodb/mongodb-atlas-local:8.3.18@sha256:2cb953a3840dc65ae051e7ef17d3614f70edd23cc6907f1c2e2e88ac22441c92'
 container=$(docker run --detach --rm --publish 127.0.0.1::27017 "$image")
 trap 'docker rm --force "$container" >/dev/null' EXIT
 trap 'exit 130' INT TERM
