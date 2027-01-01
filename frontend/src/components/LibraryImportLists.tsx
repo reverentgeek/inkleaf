@@ -1,7 +1,8 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import type { ImportMatchStatus } from "@inkleaf/library-archive";
 import { normalizeTitle } from "@inkleaf/note-links";
 import type { ImportCandidate, ImportChoice } from "../lib/libraryImport";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { TextButton } from "./ui";
 
 // An archive can hold 10,000 notes. Render a page at a time, as the Links
@@ -92,7 +93,7 @@ const OPTIONS: Record<ImportMatchStatus, Array<[ImportChoice, string]>> = {
     ["skip", "Skip"],
   ],
   exact: [
-    ["reuse", "Reuse unchanged"],
+    ["reuse", "Reuse"],
     ["import", "Import as copy"],
     ["skip", "Skip"],
   ],
@@ -140,6 +141,12 @@ export function labelNotes(notes: ImportCandidate[]): Map<string, NoteLabel> {
   );
 }
 
+/** Every choice has the same width, and stands out until it's made. */
+const select = (needed: boolean) =>
+  `h-6 w-32 shrink-0 rounded-sm border bg-ink-bg px-1 text-xs text-ink-text ${
+    needed ? "border-ink-warning-text" : "border-ink-edge"
+  }`;
+
 // Memoized: one choice must not render every row again.
 const ChoiceRow = memo(function ChoiceRow({
   note,
@@ -157,8 +164,8 @@ const ChoiceRow = memo(function ChoiceRow({
   const title = note.title.trim() || "Untitled";
   const detailId = `import-note-${note.id}`;
   return (
-    <li className="flex items-center gap-3 pr-1">
-      <span className="flex-1 truncate" title={title}>
+    <li className="flex items-center gap-3">
+      <span className="min-w-0 flex-1 truncate" title={title}>
         {title}
       </span>
       <span id={detailId} className="shrink-0 text-xs text-ink-quiet">
@@ -167,7 +174,7 @@ const ChoiceRow = memo(function ChoiceRow({
       <select
         aria-label={`Choice for ${label.name}`}
         aria-describedby={label.name === title ? detailId : undefined}
-        className="h-6 shrink-0 rounded-sm border border-ink-edge bg-ink-bg px-1 text-xs text-ink-text"
+        className={select(choice === null)}
         value={choice ?? ""}
         onChange={(e) => setChoice(note.id, e.target.value as ImportChoice)}
       >
@@ -186,66 +193,134 @@ const ChoiceRow = memo(function ChoiceRow({
   );
 });
 
-const BULK: Record<ImportMatchStatus, Array<[ImportChoice, string]>> = {
-  new: [
-    ["import", "Import all"],
-    ["skip", "Skip all"],
-  ],
-  divergent: [
-    ["import", "Import all as copies"],
-    ["skip", "Skip all"],
-  ],
-  exact: [
-    ["reuse", "Reuse all"],
-    ["import", "Import all as copies"],
-    ["skip", "Skip all"],
-  ],
-};
+/** A line that opens, with an optional control at its end. */
+export function Group({
+  title,
+  detail,
+  open,
+  onToggle,
+  control,
+  children,
+  ...data
+}: Omit<React.ComponentProps<"section">, "title" | "onToggle"> & {
+  title: string;
+  detail?: string;
+  open: boolean;
+  onToggle: () => void;
+  control?: React.ReactElement;
+}) {
+  const bodyId = useId();
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <section {...data} aria-label={title} className="mt-2">
+      <div className="flex min-h-8 items-center gap-3">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={onToggle}
+          className="flex min-h-6 min-w-0 flex-1 flex-wrap items-center gap-x-2 rounded-sm text-left text-sm"
+        >
+          <Chevron size={14} className="shrink-0 text-ink-quiet" />
+          <span className="font-semibold text-ink-text">{title}</span>
+          {detail && <span className="text-xs text-ink-quiet">{detail}</span>}
+        </button>
+        {control}
+      </div>
+      <div id={bodyId} hidden={!open} className="ml-6">
+        {children}
+      </div>
+    </section>
+  );
+}
 
-/** Every note of one category with its own choice, and choices for all. */
-export function ChoiceList({
+/** One kind of note: one choice for all of them, and one for each inside. */
+export function ChoiceGroup({
   notes,
   status,
   name,
+  title,
+  note,
+  startOpen = false,
   labels,
   choiceOf,
   setChoice,
   setAll,
-}: {
+  ...data
+}: Omit<React.ComponentProps<"section">, "title"> & {
   notes: ImportCandidate[];
   status: ImportMatchStatus;
   /** Such as "new notes". */
   name: string;
+  title: string;
+  /** What to know before choosing. */
+  note?: string;
+  startOpen?: boolean;
   labels: Map<string, NoteLabel>;
   choiceOf: (id: string) => ImportChoice | null;
   setChoice: (id: string, choice: ImportChoice) => void;
   setAll: (ids: string[], choice: ImportChoice) => void;
 }) {
+  const [open, setOpen] = useState(startOpen);
+  const tally = new Map<ImportChoice | null, number>();
+  for (const n of notes) {
+    const choice = choiceOf(n.id);
+    tally.set(choice, (tally.get(choice) ?? 0) + 1);
+  }
+  const needed = tally.has(null);
+  const shared = tally.size === 1 ? [...tally.keys()][0] : undefined;
+  const count = (choice: ImportChoice | null, what: string) =>
+    tally.has(choice) ? [`${tally.get(choice)!.toLocaleString()} ${what}`] : [];
+  // One shared choice already says it all.
+  const detail =
+    tally.size > 1
+      ? [
+          ...count(null, "to choose"),
+          ...count("reuse", "to reuse"),
+          ...count("import", status === "new" ? "to import" : "to copy"),
+          ...count("skip", "left out"),
+        ].join(", ")
+      : undefined;
   return (
-    <>
-      <div className="-ml-1 flex gap-2">
-        {BULK[status].map(([choice, label]) => (
-          <TextButton
-            key={choice}
-            aria-label={`${label} ${name}`}
-            onClick={() => setAll(notes.map((n) => n.id), choice)}
-          >
-            {label}
-          </TextButton>
-        ))}
-      </div>
-      <PagedList items={notes} name={name} className="mt-2 max-h-40 overflow-y-auto space-y-1 text-sm">
-        {(note) => (
+    <Group
+      {...data}
+      title={title}
+      detail={detail}
+      open={open}
+      onToggle={() => setOpen(!open)}
+      control={
+        <select
+          aria-label={`Choice for all ${name}`}
+          className={select(needed)}
+          value={shared ?? ""}
+          onChange={(e) => setAll(notes.map((n) => n.id), e.target.value as ImportChoice)}
+        >
+          {!shared && (
+            <option value="" disabled>
+              {needed ? "Choose…" : "Mixed"}
+            </option>
+          )}
+          {OPTIONS[status].map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      }
+    >
+      {note && <p className="text-xs text-ink-quiet">{note}</p>}
+      <PagedList items={notes} name={name} className="mt-1 max-h-40 space-y-1 overflow-y-auto text-sm">
+        {(n) => (
           <ChoiceRow
-            key={note.id}
-            note={note}
-            label={labels.get(note.id)!}
+            key={n.id}
+            note={n}
+            label={labels.get(n.id)!}
             status={status}
-            choice={choiceOf(note.id)}
+            choice={choiceOf(n.id)}
             setChoice={setChoice}
           />
         )}
       </PagedList>
-    </>
+    </Group>
   );
 }

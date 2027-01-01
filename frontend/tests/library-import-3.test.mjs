@@ -25,6 +25,7 @@ import {
   hex,
   archiveOf,
   finishImport,
+  chooseAll,
   openList,
   selection,
   titles,
@@ -46,6 +47,7 @@ test("an omitted trashed target becomes a placeholder, never an unrelated local 
   const dialog = await chooseArchive(page, archive);
   // Trash stays out by default.
   assert.equal(await dialog.getByRole("checkbox", { name: "Import 1 note from Trash" }).isChecked(), false);
+  await openList(dialog, "facts");
   await dialog.locator("[data-import-unresolved]").getByText("1 note links to notes that won’t be imported").waitFor();
   await dialog.getByRole("button", { name: "Import 1 note" }).click();
   await dialog.locator("[data-import-done]").getByText("Imported 1 note.").waitFor();
@@ -290,7 +292,7 @@ test("an untouched copy is offered for reuse when the original was edited", asyn
   await openList(dialog, "exact");
   const choice = dialog.getByLabel("Choice for Plan");
   assert.equal(await choice.inputValue(), "reuse");
-  assert.deepEqual(await choice.locator("option").allInnerTexts(), ["Reuse unchanged", "Import as copy", "Skip"]);
+  assert.deepEqual(await choice.locator("option").allInnerTexts(), ["Reuse", "Import as copy", "Skip"]);
   await finishImport(dialog, "No new notes imported, reused 1 existing note.");
   assert.equal(rows().length, 2);
 });
@@ -302,7 +304,7 @@ test("choices survive a stale preview only while they still mean the same", asyn
   const dialog = await chooseArchive(page, archive);
   await openList(dialog, "new");
   await dialog.getByLabel("Choice for Left out").selectOption("skip");
-  await dialog.getByRole("button", { name: "Import all new notes" }).click();
+  await chooseAll(dialog, "new notes", "import");
   await dialog.getByLabel("Choice for Left out").selectOption("skip");
   await dialog.getByLabel("Choice for Skipped").selectOption("skip");
   // Another window imports two of the notes first.
@@ -416,6 +418,7 @@ test("a repair promised in the preview is withdrawn if the ID is taken before co
   const [, placeholder] = rows()[0].markdown.match(/inkleaf:note\/([0-9a-f]{24})/);
   const dialog = await chooseArchive(page, archive);
   const fills = dialog.locator("[data-import-fills]");
+  await openList(dialog, "facts");
   await fills.waitFor();
   // Another process takes the ID and deletes that note.
   getSqlite()

@@ -9,6 +9,7 @@ import {
   nothingToFix,
   openApp,
   pullRemote,
+  createRow,
   repair,
   selectNote,
   settle,
@@ -56,10 +57,11 @@ test("Create and link works offline and a lost reply is replayed, not repeated",
   assert.match(await attention(page).first().innerText(), /Not linked/);
 
   const bodies = await loseFirstCreateReply(page, source._id);
-  await repair(page, attention(page), "Create and link…");
+  await repair(page, attention(page));
   const dialog = page.getByRole("dialog", { name: "Link “Seedlings”" });
-  await dialog.getByRole("combobox", { name: "New note title" }).waitFor();
-  await dialog.getByRole("button", { name: "Create and link" }).click();
+  // Nothing has this title, so Return creates it.
+  await createRow(dialog).and(dialog.getByRole("option", { selected: true })).waitFor();
+  await page.keyboard.press("Enter");
   await dialog.waitFor({ state: "detached" });
 
   const [created] = await byTitle("Seedlings");
@@ -118,9 +120,9 @@ test("edits typed while a note is created are kept, and failures change nothing"
   await page.route(`**/api/notes/${source._id}/links/create`, (route) =>
     route.fulfill({ status: 400, json: { error: "no", code: "NOT_A_LINK" } }),
   );
-  await repair(page, attention(page), "Create and link…");
+  await repair(page, attention(page));
   let dialog = page.getByRole("dialog", { name: "Link “Compost”" });
-  await dialog.getByRole("button", { name: "Create and link" }).click();
+  await createRow(dialog).click();
   await page.getByText("Couldn’t create the note. Nothing was changed.").waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
@@ -138,10 +140,10 @@ test("edits typed while a note is created are kept, and failures change nothing"
     await held;
     await route.fulfill({ response });
   });
-  await repair(page, attention(page), "Create and link…");
+  await repair(page, attention(page));
   dialog = page.getByRole("dialog", { name: "Link “Compost”" });
-  await dialog.getByRole("button", { name: "Create and link" }).click();
-  await dialog.getByRole("button", { name: "Creating…" }).waitFor();
+  await createRow(dialog).click();
+  await dialog.getByRole("status").getByText(/^Creating “/).waitFor();
   // The request can't be cancelled, so the dialog can't be dismissed.
   await page.keyboard.press("Escape");
   await page.mouse.click(5, 5);
@@ -184,9 +186,9 @@ test("a create whose replies are all lost is replayed before the next save", asy
       await route.fetch({ url: `${harness.base}/api/notes/${source._id}/links/create` });
     await route.abort("connectionreset");
   });
-  await repair(page, attention(page), "Create and link…");
+  await repair(page, attention(page));
   const dialog = page.getByRole("dialog", { name: "Link “Medlars”" });
-  await dialog.getByRole("button", { name: "Create and link" }).click();
+  await createRow(dialog).click();
   await page.getByText("The new note may have been created, but the reply was lost.").waitFor();
   await dialog.waitFor({ state: "detached" });
   assert.equal((await byTitle("Medlars")).length, 1, "the server committed");
@@ -228,9 +230,9 @@ async function dropCreates(page, sourceId) {
 
 async function uncertainCreate(page, sourceId, title) {
   const network = await dropCreates(page, sourceId);
-  await repair(page, attention(page), "Create and link…");
+  await repair(page, attention(page));
   const dialog = page.getByRole("dialog", { name: `Link “${title}”` });
-  await dialog.getByRole("button", { name: "Create and link" }).click();
+  await createRow(dialog).click();
   await page.getByText("The new note may have been created, but the reply was lost.").waitFor();
   await dialog.waitFor({ state: "detached" });
   assert.equal((await byTitle(title)).length, 0, "nothing reached the server");
@@ -251,7 +253,7 @@ test("an automatic replay never creates a note the author unlinked", async (t) =
   // no receipt, so nothing is created, and the save goes ahead.
   network.open();
   await editInEditor(page, 0, -1, "Grow nothing.");
-  await page.getByText("The note wasn’t created. Choose Create and link again.").waitFor();
+  await page.getByText("The note wasn’t created. Select the link to try again.").waitFor();
   await page.getByText("Saved locally", { exact: true }).waitFor();
   await settle(700);
   assert.equal((await notes("/notes/" + source._id)).markdown, "Grow nothing.");
@@ -362,7 +364,7 @@ test("trash and permanent deletion leave repairable links and never rebind by ti
   await item.getByText("In Trash", { exact: true }).waitFor();
   await repair(page, item);
   const trashed = page.getByRole("dialog", { name: "Repair link" });
-  await trashed.getByRole("button", { name: "Open in Trash" }).click();
+  await trashed.getByRole("option", { name: /In Trash/ }).click();
   await trashed.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Delete forever" }).last().waitFor();
   await page.locator("aside").getByRole("button").first().click();
@@ -382,7 +384,6 @@ test("trash and permanent deletion leave repairable links and never rebind by ti
   await dialog.waitFor();
   // Nothing is selected: redirecting a missing ID needs an explicit choice.
   assert.equal(await dialog.getByRole("option", { selected: true }).count(), 0);
-  assert.equal(await dialog.getByRole("button", { name: "Link selected note" }).isDisabled(), true);
   await page.keyboard.press("Enter");
   assert.equal(await dialog.isVisible(), true);
   // Only the panel can remember a link as left unresolved.
@@ -398,6 +399,36 @@ test("trash and permanent deletion leave repairable links and never rebind by ti
   await page.keyboard.press("Enter");
   await dialog.waitFor({ state: "detached" });
   assert.equal(await editorText(page), `See ${linkTo("Ledger", lookalike._id)}.`);
+});
+
+test("Return creates a note only from the link's own title or when nothing matches", async (t) => {
+  await notes("/notes", "POST", { title: "Walnut harvest", markdown: "x" });
+  await notes("/notes", "POST", { title: "Walnut", markdown: "First" });
+  await notes("/notes", "POST", { title: "Walnut", markdown: "Second" });
+  await notes("/notes", "POST", { title: "Nut host", markdown: "See [[Hazelnut]]." });
+  const { page } = await openApp(t, harness);
+  await selectNote(page, "Nut host");
+  await repair(page, attention(page).first());
+  const dialog = page.getByRole("dialog", { name: "Link “Hazelnut”" });
+  const marked = dialog.getByRole("option", { selected: true });
+  await marked.getByText("Create “Hazelnut”").waitFor();
+  const input = dialog.getByRole("combobox", { name: "Find a note" });
+  // Typing to search: matches are listed, and nothing is marked.
+  await input.fill("Waln");
+  await dialog.getByRole("option", { name: /^Walnut harvest/ }).waitFor();
+  assert.equal(await marked.count(), 0);
+  await page.keyboard.press("Enter");
+  assert.equal(await dialog.isVisible(), true);
+  // Two notes have this title, so the author picks one or creates another.
+  await input.fill("Walnut");
+  await dialog.getByRole("option", { name: "Create another “Walnut”" }).waitFor();
+  assert.equal(await marked.count(), 0);
+  assert.equal((await byTitle("Walnut")).length, 2);
+  await page.keyboard.press("ArrowUp");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await dialog.waitFor({ state: "detached" });
+  assert.equal((await byTitle("Walnut")).length, 3);
 });
 
 test("malformed links are listed for repair with their source text", async (t) => {

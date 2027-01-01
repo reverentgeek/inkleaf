@@ -50,7 +50,7 @@ The 8 MiB limit is conservative. It leaves room under the 16 MiB BSON document l
 
 ## Create and link
 
-Choosing **Create and link** for a `[[Title]]` reference (from the picker, the Links panel or the editor's `[[` list) asks before creating a second note with an existing title. It then saves the source the usual way, again if typing continues. If a draft still cannot be saved, nothing is sent.
+Choosing **Create “Title”** for a `[[Title]]` reference (in the link dialog or the editor's `[[` list) creates the note and links it. If a note already has that title, the dialog lists it and the row reads **Create another**. Inkleaf first saves the source the usual way, again if typing continues. If a draft still cannot be saved, nothing is sent.
 
 `POST /api/notes/:id/links/create` sends a fresh operation ID, the source's `expectedUpdatedAt`, the token's range and literal text, and the new title. In one SQLite transaction the server checks the version and the token, inserts the new note, rewrites the token as `[Label](inkleaf:note/<new id>)` with the same revision rules as an edit, and stores a receipt keyed by the operation ID. Any failure rolls all of it back.
 

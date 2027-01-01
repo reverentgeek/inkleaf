@@ -152,6 +152,13 @@ export function linkCandidates(
   }));
 }
 
+/** What tells a note from others: its text if the title repeats, and its tags. */
+export function candidateDetail({ note, duplicate, excerpt }: LinkCandidate) {
+  const text = duplicate ? excerpt || "Empty note" : "";
+  const tags = note.tags.join(", ");
+  return text && tags ? `${text.replace(/[.,;:]+$/, "")}, ${tags}` : text || tags;
+}
+
 export function exactMatches(title: string, notes: Note[]) {
   return matchTitle(title, notes).matches;
 }
@@ -462,7 +469,7 @@ async function replayCreate(pending: PendingCreate, explicit: boolean) {
       // as sent. Nothing was created.
       setBeforeSave(sourceId, null);
       pending.link.stop();
-      toast("The note wasn’t created. Choose Create and link again.");
+      toast("The note wasn’t created. Select the link to try again.");
     } else if (explicit) {
       useAppStore.getState().showToast({
         message: "Still no reply. The new note may have been created.",

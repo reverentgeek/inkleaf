@@ -119,15 +119,14 @@ export async function counts(dialog) {
     const count = (part, text) => {
       const found = el.querySelector(`[data-import-${part}] ${text}`);
       if (!found) return 0;
-      // "This note differs…" stands for one.
-      return Number(found.textContent.match(/[\d,]+/)?.[0].replace(/,/g, "") ?? 1);
+      return Number(found.textContent.match(/[\d,]+/)[0].replace(/,/g, ""));
     };
     return {
-      New: count("new", "summary"),
-      "Already in this library, unchanged": count("exact", "summary"),
-      "Changed here or in the archive": count("divergent", "p"),
-      "Same title as a different note here": count("same-title", "summary"),
-      "Notes with links to notes not imported": count("unresolved", "summary"),
+      New: count("new", "button"),
+      "Already in this library, unchanged": count("exact", "button"),
+      "Changed here or in the archive": count("divergent", "button"),
+      "Same title as a different note here": count("same-title", "p"),
+      "Notes with links to notes not imported": count("unresolved", "p"),
       "Can’t be imported": count("rejected", "p"),
     };
   });
@@ -250,7 +249,15 @@ export async function finishImport(dialog, text) {
   await dialog.getByRole("button", { name: "Done" }).click();
 }
 
-export const openList = (dialog, name) => dialog.locator(`[data-import-${name}] > summary`).click();
+/** Opens one line of the review. "facts" holds the things to know. */
+export async function openList(dialog, name) {
+  const line = dialog.locator(`[data-import-${name}] button[aria-expanded]`);
+  if ((await line.getAttribute("aria-expanded")) === "false") await line.click();
+}
+
+/** Sets one choice for every note of a kind, such as "new notes". */
+export const chooseAll = (dialog, kind, choice) =>
+  dialog.getByLabel(`Choice for all ${kind}`).selectOption(choice);
 
 export const selection = (dialog) => dialog.locator("[data-import-selection]").innerText();
 

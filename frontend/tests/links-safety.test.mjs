@@ -8,6 +8,7 @@ import {
   indexed,
   linkTo,
   openApp,
+  createRow,
   repair,
   selectNote,
   settle,
@@ -48,11 +49,8 @@ test("a replayed create never saves over what another writer changed since", asy
     if (++requests === 1) await route.fetch({ url: harness.base + path });
     await route.abort("connectionreset");
   });
-  await repair(page, attention(page), "Create and link…");
-  await page
-    .getByRole("dialog", { name: "Link “Damson”" })
-    .getByRole("button", { name: "Create and link" })
-    .click();
+  await repair(page, attention(page));
+  await createRow(page.getByRole("dialog", { name: "Link “Damson”" })).click();
   await page.getByText("The new note may have been created, but the reply was lost.").waitFor();
 
   // Another writer, such as a sync pull, then changes the title and body.
@@ -148,10 +146,10 @@ test("a create leaves the other link alone when the chosen one is deleted", asyn
     await held;
     await route.fulfill({ response });
   });
-  await repair(page, attention(page).nth(1), "Create and link…");
+  await repair(page, attention(page).nth(1));
   const dialog = page.getByRole("dialog", { name: "Link “Bullace”" });
-  await dialog.getByRole("button", { name: "Create and link" }).click();
-  await dialog.getByRole("button", { name: "Creating…" }).waitFor();
+  await createRow(dialog).click();
+  await dialog.getByRole("status").getByText(/^Creating “/).waitFor();
   const at = body.lastIndexOf(chosen);
   await editInEditor(page, at, at + chosen.length, "It");
   release();
@@ -224,8 +222,8 @@ async function loseCreateAndReopen(page, source, title) {
     if (++requests === 1) await route.fetch({ url: harness.base + path });
     await route.abort("connectionreset");
   });
-  await repair(page, attention(page).first(), "Create and link…");
-  await page.getByRole("dialog").getByRole("button", { name: "Create and link" }).click();
+  await repair(page, attention(page).first());
+  await createRow(page.getByRole("dialog")).click();
   await page.getByText("the reply was lost.").waitFor();
   await selectNote(page, "Elsewhere");
   await selectNote(page, title);
@@ -304,9 +302,9 @@ test("creating a link in a note with Windows line endings adds no lines", async 
   });
   const { page } = await openApp(t, harness);
   await selectNote(page, "Windows note");
-  await repair(page, attention(page).first(), "Create and link…");
+  await repair(page, attention(page).first());
   const dialog = page.getByRole("dialog", { name: "Link “Fig”" });
-  await dialog.getByRole("button", { name: "Create and link" }).click();
+  await createRow(dialog).click();
   await dialog.waitFor({ state: "detached" });
   const [created] = await byTitle("Fig");
   const linked = `One ${linkTo("Fig", created._id)}.\nTwo.\nThree.`;

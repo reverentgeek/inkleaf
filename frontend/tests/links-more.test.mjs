@@ -11,6 +11,7 @@ import {
   nothingToFix,
   openApp,
   opened,
+  createRow,
   repair,
   selectNote,
   settle,
@@ -220,9 +221,11 @@ test("inline Create offers the duplicate prompt when the title exists", async (t
     .locator(".cm-tooltip-autocomplete li", { hasText: "Create “chestnut”" })
     .click();
   const dialog = page.getByRole("dialog", { name: "Link “chestnut”" });
-  await dialog.getByRole("button", { name: "Create and link" }).click();
   await dialog.getByText("A note with this title already exists.").waitFor();
-  await dialog.getByRole("button", { name: /^Link “Chestnut”/ }).click();
+  // Nothing is marked: linking or creating another takes a choice.
+  assert.equal(await dialog.getByRole("option", { selected: true }).count(), 0);
+  await dialog.getByRole("option", { name: "Create another “chestnut”" }).waitFor();
+  await dialog.getByRole("option", { name: /^Chestnut/ }).click();
   await dialog.waitFor({ state: "detached" });
   const [chestnut] = (await notes("/notes")).filter((n) => n.title === "Chestnut");
   assert.equal(await editorText(page), `Plant ${linkTo("chestnut", chestnut._id)}`);
