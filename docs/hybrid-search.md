@@ -65,7 +65,7 @@ With the mode gone, so is `commandPaletteMode` in the Zustand store, and with it
 
 ## Step 2: Command Palette
 
-No tabs. One input. Its placeholder offers both halves of the search only while Atlas is online:
+No tabs. One input. Its placeholder stays the same whether or not semantic search is available, because the app learns that only from a search's result:
 
 **`frontend/src/components/search/CommandPalette.tsx`**
 
@@ -74,11 +74,7 @@ No tabs. One input. Its placeholder offers both halves of the search only while 
   autoFocus
   value={query}
   onValueChange={setQuery}
-  placeholder={
-    status?.online
-      ? "Search notes, or describe what you’re looking for…"
-      : "Search notes"
-  }
+  placeholder="Search notes"
   ...
 />
 ```

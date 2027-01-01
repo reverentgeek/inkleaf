@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Trash2, RotateCcw, Star } from "lucide-react";
 import type { Note } from "../../api/client";
 import ConfirmDialog from "../ConfirmDialog";
+import { IconButton } from "../ui";
 
 interface NoteCardProps {
   note: Note;
@@ -14,6 +15,8 @@ interface NoteCardProps {
   onRestore?: () => void;
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
+  // Mark a favorite. The Favorites list leaves it out.
+  showStar?: boolean;
 }
 
 // First body line of the note with Markdown syntax stripped; skips lines
@@ -62,6 +65,7 @@ export default function NoteCard({
   onRestore,
   isFavorite = false,
   onToggleFavorite,
+  showStar = true,
 }: NoteCardProps) {
   const [showConfirm, setShowConfirm] = useState(false);
 
@@ -97,97 +101,71 @@ export default function NoteCard({
         data-note-row
         onClick={onClick}
         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onClick(); }}
-        className={`relative group w-full text-left pl-3 pr-2 py-1.5 rounded-md cursor-pointer transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
-          isActive ? "bg-ink-accent/10" : "hover:bg-ink-bg-secondary/60"
+        className={`group relative w-full cursor-pointer rounded-lg px-2 py-1 text-left transition-colors ${
+          isActive ? "bg-ink-selected" : "hover:bg-ink-raised"
         }`}
       >
-        <span
-          aria-hidden
-          className={`absolute left-0 top-2 bottom-2 w-0.5 rounded-full transition-colors ${
-            isActive ? "bg-ink-accent" : "bg-transparent"
-          }`}
-        />
-        <div className="flex items-baseline gap-2">
-          <span
-            className={`flex-1 min-w-0 truncate text-[13px] font-medium ${
-              isActive ? "text-ink-text-primary" : "text-ink-text-secondary"
-            }`}
-          >
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-row font-medium text-ink-text">
             {note.title || "Untitled"}
           </span>
-          {isFavorite && !trashMode && (
-            <Star
-              aria-hidden
-              size={11}
-              className="shrink-0 self-center fill-current text-ink-accent-light"
-            />
-          )}
-          {/* Date swaps out for hover actions — same slot, no layout shift */}
-          <span className="relative shrink-0 flex items-baseline justify-end min-w-10">
-            <span className="text-[11px] tabular-nums text-ink-text-faint transition-opacity group-hover:opacity-0">
+          {/* The date and star swap for the row's actions in the same slot, so
+              nothing moves. */}
+          <span className="relative flex min-w-12 shrink-0 items-center justify-end gap-2">
+            {showStar && isFavorite && !trashMode && (
+              <Star
+                aria-hidden
+                size={14}
+                className="fill-current text-ink-accent transition-opacity group-hover:opacity-0 group-has-[:focus-visible]:opacity-0"
+              />
+            )}
+            <span className="text-xs tabular-nums text-ink-quiet transition-opacity group-hover:opacity-0 group-has-[:focus-visible]:opacity-0">
               {date}
             </span>
-            {trashMode ? (
-              <span className="absolute -right-0.5 -top-0.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                <button
-                  onClick={handleRestoreClick}
-                  className="p-0.5 rounded text-ink-text-faint hover:text-ink-accent-lighter transition-colors"
-                  title="Restore note"
-                >
-                  <RotateCcw size={13} />
-                </button>
-                <button
-                  onClick={handlePurgeClick}
-                  className="p-0.5 rounded text-ink-text-faint hover:text-ink-danger-light transition-colors"
-                  title="Delete forever"
-                >
-                  <Trash2 size={13} />
-                </button>
-              </span>
-            ) : (
-              <span className="absolute -right-0.5 -top-0.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                {onToggleFavorite && (
-                  <button
-                    onClick={handleFavoriteClick}
-                    onKeyDown={(e) => {
-                      // Keep Enter and Space from also selecting the row.
-                      // Arrow keys still reach the list's navigation.
-                      if (e.key === "Enter" || e.key === " ") e.stopPropagation();
-                    }}
-                    aria-pressed={isFavorite}
-                    aria-label={
-                      isFavorite ? "Remove from favorites" : "Add to favorites"
-                    }
-                    title={
-                      isFavorite ? "Remove from favorites" : "Add to favorites"
-                    }
-                    className="p-0.5 rounded text-ink-text-faint hover:text-ink-accent-lighter transition-colors"
-                  >
-                    <Star
-                      size={13}
-                      className={isFavorite ? "fill-current text-ink-accent-light" : ""}
-                    />
-                  </button>
-                )}
-                <button
-                  onClick={handleDeleteClick}
-                  className="p-0.5 rounded text-ink-text-faint hover:text-ink-danger-light transition-colors"
-                  title="Move to trash"
-                >
-                  <Trash2 size={13} />
-                </button>
-              </span>
-            )}
+            <span className="absolute -right-1 flex items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+              {trashMode ? (
+                <>
+                  <IconButton small label="Restore note" onClick={handleRestoreClick}>
+                    <RotateCcw size={14} />
+                  </IconButton>
+                  <IconButton small label="Delete forever" onClick={handlePurgeClick}>
+                    <Trash2 size={14} />
+                  </IconButton>
+                </>
+              ) : (
+                <>
+                  {onToggleFavorite && (
+                    <IconButton
+                      small
+                      label={isFavorite ? "Remove from favorites" : "Add to favorites"}
+                      onClick={handleFavoriteClick}
+                      onKeyDown={(e) => {
+                        // Keep Enter and Space from also selecting the row.
+                        // Arrow keys still reach the list's navigation.
+                        if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+                      }}
+                      aria-pressed={isFavorite}
+                    >
+                      <Star
+                        size={14}
+                        className={isFavorite ? "fill-current text-ink-accent" : ""}
+                      />
+                    </IconButton>
+                  )}
+                  <IconButton small label="Move to Trash" onClick={handleDeleteClick}>
+                    <Trash2 size={14} />
+                  </IconButton>
+                </>
+              )}
+            </span>
           </span>
         </div>
-        {preview && (
-          <p className="mt-px truncate text-xs text-ink-text-faint">{preview}</p>
-        )}
+        {preview && <p className="mt-0.5 truncate text-xs text-ink-quiet">{preview}</p>}
       </div>
       <ConfirmDialog
         open={showConfirm}
         title="Delete forever"
-        message={`Permanently delete "${note.title || "Untitled"}"? This cannot be undone.`}
+        message={`This deletes “${note.title || "Untitled"}” for good. You can’t undo it.`}
         confirmLabel="Delete forever"
         onConfirm={() => {
           setShowConfirm(false);

@@ -1,7 +1,8 @@
 import React, { useId, useState } from "react";
 import { Command } from "cmdk";
-import { ChevronDown, FileText, Search, Sparkles } from "lucide-react";
+import { ChevronDown, Search, Waypoints } from "lucide-react";
 import type { SearchResult } from "../../api/client";
+import { TextButton } from "../ui";
 
 interface SearchResultsProps {
   results: SearchResult[];
@@ -20,12 +21,12 @@ function renderHighlights(
     highlights[0];
 
   return (
-    <p className="text-xs text-ink-text-muted mt-1 wrap-anywhere">
+    <p className="mt-0.5 text-xs text-ink-quiet wrap-anywhere">
       {best.texts.map((t, i) =>
         t.type === "hit" ? (
           <mark
             key={i}
-            className="bg-ink-accent/30 text-ink-accent-lighter px-0.5 rounded"
+            className="rounded-sm bg-ink-mark px-0.5 text-ink-text"
           >
             {t.value}
           </mark>
@@ -45,15 +46,15 @@ function renderMatchedBy(
   if (!matchedBy || matchedBy.length === 0) return null;
 
   return (
-    <span className="flex items-center gap-1 text-ink-text-muted flex-shrink-0">
+    <span className="flex items-center gap-1 shrink-0 text-ink-quiet">
       {matchedBy.includes("text") && (
         <span title="Keyword match">
-          <Search size={10} />
+          <Search size={14} />
         </span>
       )}
       {matchedBy.includes("vector") && (
         <span title="Semantic match">
-          <Sparkles size={10} />
+          <Waypoints size={14} />
         </span>
       )}
     </span>
@@ -96,14 +97,14 @@ function Explanation({ result }: { result: SearchResult }) {
             className="flex flex-wrap justify-between gap-x-3"
           >
             <dt>
-              {pipeline === "text" ? "Keyword" : "Semantic"} · rank {rank}
+              {pipeline === "text" ? "Keyword" : "Semantic"}, rank {rank}
             </dt>
             <dd className="font-mono tabular-nums">
               {weight} ÷ ({rank} + 60) = {contribution.toFixed(6)}
             </dd>
           </div>
         ))}
-        <div className="flex justify-between gap-3 border-t border-ink-border-strong pt-1.5 font-medium text-ink-text-primary">
+        <div className="flex justify-between gap-3 border-t border-ink-line pt-1 font-semibold text-ink-text">
           <dt>Combined score</dt>
           <dd className="font-mono tabular-nums">{result.score.toFixed(6)}</dd>
         </div>
@@ -121,7 +122,7 @@ export default function SearchResults({
   if (results.length === 0) return null;
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-0.5">
       {results.map((r) => {
         const open = expanded === r._id;
         const id = prefix + r._id;
@@ -131,43 +132,33 @@ export default function SearchResults({
               <Command.Item
                 value={r._id}
                 onSelect={() => onSelect(r._id)}
-                className="min-w-0 flex-1 cursor-pointer text-left px-3 py-2 rounded-lg hover:bg-ink-bg-secondary/60 data-[selected=true]:bg-ink-bg-secondary transition-colors"
+                className="min-w-0 flex-1 cursor-pointer rounded-lg px-2 py-1 text-left transition-colors hover:bg-ink-raised data-[selected=true]:bg-ink-selected"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FileText
-                      size={12}
-                      className="text-ink-text-muted flex-shrink-0"
-                    />
-                    <span className="text-sm text-ink-text-secondary truncate">
-                      {r.title || "Untitled"}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    {renderMatchedBy(r.matchedBy)}
-                  </div>
+                  <span className="min-w-0 truncate text-row font-medium text-ink-text">
+                    {r.title || "Untitled"}
+                  </span>
+                  {renderMatchedBy(r.matchedBy)}
                 </div>
                 {renderHighlights(r.highlights)}
               </Command.Item>
               {r.explanation && (
-                <button
-                  type="button"
+                <TextButton
                   aria-label={`Why this result? ${r.title || "Untitled"}`}
                   aria-expanded={open}
                   aria-controls={open ? id : undefined}
                   onKeyDown={(event) => event.stopPropagation()}
                   onClick={() => setExpanded(open ? null : r._id)}
-                  className="flex shrink-0 items-center gap-0.5 rounded px-2 py-2 text-xs font-medium text-ink-accent-lighter hover:bg-ink-bg-secondary focus-visible:outline-ink-accent"
                 >
                   Why?{" "}
-                  <ChevronDown size={13} className={open ? "rotate-180" : ""} />
-                </button>
+                  <ChevronDown size={14} className={open ? "rotate-180" : ""} />
+                </TextButton>
               )}
             </div>
             {open && r.explanation && (
               <div
                 id={id}
-                className="mx-2 mb-2 rounded-lg border border-ink-border-strong px-3 py-2 text-xs leading-relaxed text-ink-text-tertiary"
+                className="mx-2 mb-2 mt-1 text-xs"
               >
                 <Explanation result={r} />
               </div>

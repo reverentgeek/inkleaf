@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { ImportMatchStatus } from "@inkleaf/library-archive";
 import { normalizeTitle } from "@inkleaf/note-links";
 import type { ImportCandidate, ImportChoice } from "../lib/libraryImport";
+import { TextButton } from "./ui";
 
 // An archive can hold 10,000 notes. Render a page at a time, as the Links
 // panel does.
@@ -39,8 +40,8 @@ export function PagedList<T>({
         {items.slice(0, shown).map(children)}
       </ul>
       {left > 0 && (
-        <button
-          className="mt-1 text-xs underline text-ink-text-tertiary"
+        <TextButton
+          className="mt-1"
           aria-label={`Show more (${left.toLocaleString()}): ${name}`}
           onClick={() => {
             focusAt.current = shown;
@@ -48,7 +49,7 @@ export function PagedList<T>({
           }}
         >
           Show more ({left.toLocaleString()})
-        </button>
+        </TextButton>
       )}
     </>
   );
@@ -70,7 +71,7 @@ export function PlainList<T extends { id: string }>({
     <PagedList
       items={items}
       name={name}
-      className={`${className} overflow-y-auto list-disc pl-5 text-xs text-ink-text-muted`}
+      className={`${className} overflow-y-auto list-disc pl-4 text-xs text-ink-quiet`}
     >
       {(item) => (
         <li key={item.id} tabIndex={-1}>
@@ -113,7 +114,7 @@ export function labelNotes(notes: ImportCandidate[]): Map<string, NoteLabel> {
   const described = notes.map((note) => {
     const title = note.title.trim() || "Untitled";
     const detail =
-      (note.deletedAt !== null ? "In Trash · " : "") + modified.format(new Date(note.updatedAt));
+      (note.deletedAt !== null ? "In Trash, " : "") + modified.format(new Date(note.updatedAt));
     const key = normalizeTitle(title);
     const group = `${key}\n${detail}`;
     titles.set(key, (titles.get(key) ?? 0) + 1);
@@ -133,7 +134,7 @@ export function labelNotes(notes: ImportCandidate[]): Map<string, NoteLabel> {
   return new Map(
     described.map(({ note, title, detail, key, group }) => {
       const length = suffix.get(group);
-      const full = length ? `${detail} · ID ${note.id.slice(-length)}` : detail;
+      const full = length ? `${detail}, ID ${note.id.slice(-length)}` : detail;
       return [note.id, { name: titles.get(key)! > 1 ? `${title}, ${full}` : title, detail: full }];
     }),
   );
@@ -156,17 +157,17 @@ const ChoiceRow = memo(function ChoiceRow({
   const title = note.title.trim() || "Untitled";
   const detailId = `import-note-${note.id}`;
   return (
-    <li className="flex items-center gap-3 text-ink-text-secondary">
+    <li className="flex items-center gap-3 pr-1">
       <span className="flex-1 truncate" title={title}>
         {title}
       </span>
-      <span id={detailId} className="shrink-0 text-xs text-ink-text-muted">
+      <span id={detailId} className="shrink-0 text-xs text-ink-quiet">
         {label.detail}
       </span>
       <select
         aria-label={`Choice for ${label.name}`}
         aria-describedby={label.name === title ? detailId : undefined}
-        className="shrink-0 rounded border border-ink-border-strong bg-ink-bg-secondary text-ink-text-secondary text-xs px-1 py-0.5"
+        className="h-6 shrink-0 rounded-sm border border-ink-edge bg-ink-bg px-1 text-xs text-ink-text"
         value={choice ?? ""}
         onChange={(e) => setChoice(note.id, e.target.value as ImportChoice)}
       >
@@ -222,16 +223,15 @@ export function ChoiceList({
 }) {
   return (
     <>
-      <div className="mt-1 flex gap-2 text-xs">
+      <div className="-ml-1 flex gap-2">
         {BULK[status].map(([choice, label]) => (
-          <button
+          <TextButton
             key={choice}
-            className="underline text-ink-text-tertiary"
             aria-label={`${label} ${name}`}
             onClick={() => setAll(notes.map((n) => n.id), choice)}
           >
             {label}
-          </button>
+          </TextButton>
         ))}
       </div>
       <PagedList items={notes} name={name} className="mt-2 max-h-40 overflow-y-auto space-y-1 text-sm">

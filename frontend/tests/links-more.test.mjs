@@ -8,6 +8,7 @@ import {
   editInEditor,
   editorText,
   linkTo,
+  nothingToFix,
   openApp,
   opened,
   repair,
@@ -116,7 +117,7 @@ test("corrupt or full preference storage never blocks Leave unresolved", async (
   });
   await repair(page, attention(page), "Leave unresolved");
   await page.getByText(/Couldn’t remember/).waitFor();
-  await panel(page).getByText("Nothing to fix.").waitFor();
+  await nothingToFix(page);
 });
 
 test("a version 1 record from before dismissals reads and upgrades in place", async (t) => {
@@ -140,7 +141,7 @@ test("a version 1 record from before dismissals reads and upgrades in place", as
     .waitFor();
   assert.equal(await page.getByText(/Couldn’t remember/).count(), 0);
   await repair(page, attention(page), "Leave unresolved");
-  await panel(page).getByText("Nothing to fix.").waitFor();
+  await nothingToFix(page);
   const stored = await prefs(page);
   assert.equal(stored.version, 1);
   assert.deepEqual(stored.favorites, [source._id]);
@@ -183,7 +184,7 @@ test("slow scans are timed from their start and superseded ones are dropped", as
     assert.equal(await panel(page).getByText("Too large to check links while editing.").count(), 0);
     await settle(250);
   }
-  await panel(page).getByText("Nothing to fix.").waitFor();
+  await nothingToFix(page);
   const jobs = await page.evaluate(() => window.__scanJobs);
   assert.ok(jobs >= 2 && jobs <= 3, `${jobs} scans ran`);
 });

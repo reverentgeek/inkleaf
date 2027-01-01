@@ -255,7 +255,7 @@ test("a reused note stays flagged on every later import that maps its target els
   await openList(dialog, "exact");
   await dialog.getByLabel("Choice for Target").selectOption("import");
   await dialog.locator("[data-import-reuse-warnings]").getByText("Source").waitFor();
-  await finishImport(dialog, "Imported 1 note · reused 1 existing note.");
+  await finishImport(dialog, "Imported 1 note, reused 1 existing note.");
   // Both are reused now, and Source still links to the first Target.
   dialog = await chooseArchive(page, archive);
   await dialog.locator("[data-import-summary]").waitFor();
@@ -291,7 +291,7 @@ test("an untouched copy is offered for reuse when the original was edited", asyn
   const choice = dialog.getByLabel("Choice for Plan");
   assert.equal(await choice.inputValue(), "reuse");
   assert.deepEqual(await choice.locator("option").allInnerTexts(), ["Reuse unchanged", "Import as copy", "Skip"]);
-  await finishImport(dialog, "No new notes imported · reused 1 existing note.");
+  await finishImport(dialog, "No new notes imported, reused 1 existing note.");
   assert.equal(rows().length, 2);
 });
 
@@ -317,7 +317,7 @@ test("choices survive a stale preview only while they still mean the same", asyn
   // Skip stays, although the note now matches one here.
   await openList(dialog, "exact");
   assert.equal(await dialog.getByLabel("Choice for Skipped").inputValue(), "skip");
-  await finishImport(dialog, "Imported 1 note · reused 1 existing note.");
+  await finishImport(dialog, "Imported 1 note, reused 1 existing note.");
   assert.deepEqual(titles(), ["Arrives", "Skipped", "Wanted"]);
 });
 
@@ -428,7 +428,7 @@ test("a repair promised in the preview is withdrawn if the ID is taken before co
   assert.equal(rows().length, 1);
   await dialog.locator("[data-import-reuse-broken]").getByText("Source").waitFor();
   await dialog.getByRole("button", { name: "Import 1 note" }).click();
-  await dialog.locator("[data-import-done]").getByText("Imported 1 note · reused 1 existing note.").waitFor();
+  await dialog.locator("[data-import-done]").getByText("Imported 1 note, reused 1 existing note.").waitFor();
   assert.equal(row(placeholder), undefined);
 });
 

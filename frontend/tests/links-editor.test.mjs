@@ -55,7 +55,7 @@ test("the [[ picker binds a chosen duplicate in one undoable step", async (t) =>
   const extras = await completion(page)
     .locator(".cm-note-candidate-extra")
     .allInnerTexts();
-  assert.deepEqual(extras.sort(), ["Apple rows by the gate · garden", "Old pear grove · archive"]);
+  assert.deepEqual(extras.sort(), ["Apple rows by the gate, garden", "Old pear grove, archive"]);
   assert.match(listed[2], /Create “orch”/);
 
   // Escape cancels: the typed text stays and nothing is bound.

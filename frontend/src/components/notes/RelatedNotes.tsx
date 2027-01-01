@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { FileText } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 import { api } from "../../api/client";
 import type { SemanticResult } from "../../api/client";
@@ -51,31 +50,28 @@ export default function RelatedNotes({ noteId, onSelect }: RelatedNotesProps) {
     <div className="h-full flex flex-col">
       <div className="flex-1 overflow-y-auto p-2">
         {loading && (
-          <div className="p-3 text-xs text-ink-text-faint">Finding related notes...</div>
+          <div className="px-2 py-1 text-xs text-ink-quiet">Finding related notes…</div>
         )}
         {!loading && related.length === 0 && (
-          <div className="p-3 text-xs text-ink-text-faint">
+          <div className="px-2 py-1 text-xs text-ink-quiet">
             {configured === false
               ? "Related notes need Atlas, which isn’t set up."
               : !online
                 ? "Related notes aren’t available while Atlas is offline."
                 : failed
                   ? "Couldn’t load related notes."
-                  : "No related notes found"}
+                  : "No related notes found."}
           </div>
         )}
         {related.map((r) => (
           <button
             key={r._id}
             onClick={() => onSelect(r._id)}
-            className="w-full text-left p-3 rounded-lg hover:bg-ink-bg-secondary/50 transition-colors"
+            className="flex h-7 w-full items-center rounded-lg px-2 text-left transition-colors hover:bg-ink-raised"
           >
-            <div className="flex items-center gap-2">
-              <FileText size={12} className="text-ink-text-faint" />
-              <span className="text-sm text-ink-text-tertiary truncate">
-                {r.title}
-              </span>
-            </div>
+            <span className="truncate text-row font-medium text-ink-text">
+              {r.title || "Untitled"}
+            </span>
           </button>
         ))}
       </div>

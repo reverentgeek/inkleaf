@@ -6,6 +6,7 @@ import {
   editInEditor,
   editorText,
   linkTo,
+  nothingToFix,
   openApp,
   pullRemote,
   repair,
@@ -70,7 +71,7 @@ test("Create and link works offline and a lost reply is replayed, not repeated",
   assert.equal(await editorText(page), linked);
   assert.equal((await notes("/notes/" + source._id)).markdown, linked);
   await panel(page).getByRole("button", { name: /^Open “Seedlings”/ }).waitFor();
-  await panel(page).getByText("Nothing to fix.").waitFor();
+  await nothingToFix(page);
   // The created note is in the sidebar and opens from the panel.
   await panel(page).getByRole("button", { name: /^Open “Seedlings”/ }).click();
   await page.waitForFunction(
@@ -420,7 +421,7 @@ test("malformed links are listed for repair with their source text", async (t) =
   });
   assert.equal(selected, malformed);
   await repair(page, item, "Leave unresolved");
-  await panel(page).getByText("Nothing to fix.").waitFor();
+  await nothingToFix(page);
   assert.equal((await notes("/notes/" + source._id)).markdown, source.markdown);
 });
 

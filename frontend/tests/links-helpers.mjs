@@ -299,3 +299,10 @@ export async function chooseCompletion(page, label) {
   await page.keyboard.press("Enter");
   await page.locator(".cm-tooltip-autocomplete").waitFor({ state: "detached" });
 }
+
+/** Wait until the Links panel has checked the note and lists no problems. */
+export const nothingToFix = (page) =>
+  page.waitForFunction(() => {
+    const panel = document.querySelector("[data-testid=links-panel]");
+    return panel?.dataset.scan === "ready" && !panel.querySelector("[data-testid=attention-item]");
+  });

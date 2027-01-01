@@ -25,7 +25,7 @@ Here's the editor, the tag sidebar, and the semantic "Related" panel, in both th
 ## Features
 
 - **Markdown Editor**: CodeMirror-powered editor with live preview, syntax highlighting, and auto-save
-- **Revision history** keeps earlier versions available offline and syncs them through Atlas for recovery on another device.
+- **Version history** keeps earlier versions available offline and syncs them through Atlas for recovery on another device.
 - **Linked notes**: type `[[` to link notes, see what links back, and repair broken links. It all works offline, and links survive a rename
 - **Portable library**: export every note as Markdown in one ZIP archive, and preview an import before anything is written
 - **Favorites and Split view**: star the notes you use most, and edit next to a live preview
@@ -202,7 +202,7 @@ The [search walkthrough](docs/hybrid-search.md) shows how Inkleaf checks the num
 
 **Saved locally** means the local server has written the note to SQLite. Cloud sync runs separately. After an interrupted save, open the same browser or desktop profile to recover your draft. Choose **Retry** to finish saving or **Save as copy** to keep a separate version if the original changed elsewhere. [How note saving works](docs/save-note.md) explains the recovery limits.
 
-Choose **Revision history** from the **⋯** menu to compare a previous version with the saved note. **Restore as copy** creates a new note. **Replace current note** requires confirmation and keeps the displaced version in history. Resolve any pending draft before replacing the saved note.
+Choose **Version history** from the **⋯** menu to compare a previous version with the saved note. **Restore as copy** creates a new note. **Replace current note** requires confirmation and keeps the displaced version in history. Resolve any pending draft before replacing the saved note.
 
 Inkleaf keeps up to 50 snapshots per note, grouping ordinary edits into five-minute intervals. History starts with edits made after upgrading. Atlas sync uploads recent snapshots first. Older versions can take several cycles to reach other devices. If revision uploads fail, note content can still sync while history stays queued on the original device. A lost device cannot supply edits that never synced. Permanent deletion removes history too, so keep a separate backup. See [revision history](docs/save-note.md#revision-history) for storage and upgrade details.
 
@@ -227,9 +227,9 @@ Your notes live in a local SQLite database (`backend/data/inkleaf.db`) and the a
 | `Cmd+Shift+T` | Toggle light/dark theme |
 | `Cmd+\` | Toggle sidebar |
 | `↑` / `↓` | Previous / next note in list |
-| `Cmd+Shift+F` | Format markdown |
-| `Cmd+O` | Import Markdown file |
-| `Cmd+S` | Export note as Markdown |
+| `Cmd+Shift+F` | Format |
+| `Cmd+O` | Import Markdown file (desktop app) |
+| `Cmd+S` | Export this note (desktop app) |
 | `Cmd+/` | Show keyboard shortcuts |
 | `Escape` | Close dialog / command palette |
 

@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { FileText, Plus, X } from "lucide-react";
+import { X } from "lucide-react";
+import { Button, IconButton, TextButton, field } from "../ui";
 import { normalizeTitle } from "@inkleaf/note-links";
 import { useAppStore } from "../../stores/appStore";
 import {
@@ -202,7 +203,7 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]">
-      <div className="fixed inset-0 bg-black/50" onClick={dismiss} aria-hidden />
+      <div className="fixed inset-0 bg-ink-scrim" onClick={dismiss} aria-hidden />
       <div
         ref={dialogRef}
         role="dialog"
@@ -210,91 +211,75 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
         aria-label={heading}
         aria-busy={busy}
         onKeyDown={onKeyDown}
-        className="relative w-full max-w-lg mx-4 rounded-xl border border-ink-border-strong bg-ink-bg-primary shadow-2xl"
+        className="relative w-full max-w-lg mx-4 rounded-xl border border-ink-line bg-ink-bg shadow-float"
       >
         <div className="flex items-start gap-2 px-4 pt-4">
           <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-semibold text-ink-text-primary">{heading}</h3>
+            <h3 className="text-lg font-semibold text-ink-text">{heading}</h3>
             {problem && (
-              <p className="mt-1 text-xs text-ink-text-muted">
+              <p className="mt-1 text-xs text-ink-body">
                 {problem === "trashed" && trashedTitle
                   ? `“${trashedTitle}” is in Trash. Restore it, or choose another note.`
                   : problemText[problem]}
               </p>
             )}
             {token.kind === "malformed" && (
-              <code className="mt-2 block truncate rounded bg-ink-bg-secondary px-2 py-1 text-[11px] text-ink-text-tertiary">
+              <code className="mt-2 block truncate rounded-sm bg-ink-raised px-2 py-1 text-xs">
                 {token.literal}
               </code>
             )}
             {(onShow || problem === "trashed") && (
-              <div className="mt-2 flex gap-4 text-xs text-ink-accent-light">
+              <div className="-ml-1 mt-1 flex gap-2">
                 {problem === "trashed" && token.targetId && (
-                  <button
+                  <TextButton
                     disabled={busy}
                     onClick={() => {
                       const state = useAppStore.getState();
                       state.setSidebarView("trash");
                       state.setActiveNoteId(token.targetId);
                     }}
-                    className="rounded hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
                   >
                     Open in Trash
-                  </button>
+                  </TextButton>
                 )}
                 {onShow && (
-                  <button
+                  <TextButton
                     disabled={busy}
                     onClick={onShow}
-                    className="rounded hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
                   >
                     Show in note
-                  </button>
+                  </TextButton>
                 )}
               </div>
             )}
           </div>
-          <button
-            onClick={dismiss}
-            disabled={busy}
-            aria-label="Cancel"
-            className="rounded p-1 text-ink-text-faint hover:bg-ink-bg-secondary outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
-          >
+          <IconButton small onClick={dismiss} disabled={busy} label="Cancel">
             <X size={14} />
-          </button>
+          </IconButton>
         </div>
 
         {duplicates ? (
-          <div className="px-4 py-4 text-sm text-ink-text-secondary" role="alert">
+          <div className="px-4 py-4 text-sm" role="alert">
             <p>
               {duplicates.length === 1
                 ? "A note with this title already exists."
                 : `${duplicates.length} notes with this title already exist.`}{" "}
               Link to one of them, or create another note?
             </p>
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="mt-4 flex flex-wrap gap-2">
               {duplicates.map((note) => (
-                <button
+                <Button
                   key={note._id}
                   onClick={() => void choose(note)}
-                  className="rounded border border-ink-border px-2 py-1 text-xs hover:bg-ink-bg-secondary"
+                  className="max-w-full"
                 >
                   Link “{note.title || "Untitled"}” ({dateFormat.format(new Date(note.updatedAt))})
-                </button>
+                </Button>
               ))}
-              <button
-                onClick={() => void create(true)}
-                disabled={busy}
-                className="rounded bg-ink-accent px-2 py-1 text-xs text-white hover:bg-ink-accent-hover"
-              >
+              <Button look="main" onClick={() => void create(true)} disabled={busy}>
                 Create another
-              </button>
-              <button
-                onClick={() => setDuplicates(null)}
-                className="rounded px-2 py-1 text-xs text-ink-text-muted hover:bg-ink-bg-secondary"
-              >
-                Back
-              </button>
+              </Button>
+              <Button onClick={() => setDuplicates(null)}>Back</Button>
             </div>
           </div>
         ) : (
@@ -319,16 +304,16 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
                   }
                 } : onInputKeyDown}
                 placeholder={creating ? "Title of the new note" : "Search note titles"}
-                className="w-full rounded-lg border border-ink-border bg-ink-bg-secondary px-3 py-2 text-sm text-ink-text-primary outline-none focus:border-ink-accent"
+                className={`${field} w-full`}
               />
             </div>
             {notice && (
-              <p role="status" className="px-4 pt-2 text-xs text-ink-text-muted">
+              <p role="status" className="px-4 pt-2 text-xs text-ink-quiet">
                 {notice}
               </p>
             )}
             {busy && (
-              <p role="status" className="px-4 pt-2 text-xs text-ink-text-muted">
+              <p role="status" className="px-4 pt-2 text-xs text-ink-quiet">
                 Creating “{query.trim()}”…
               </p>
             )}
@@ -340,7 +325,7 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
                 className="mx-2 mt-2 max-h-72 overflow-y-auto"
               >
                 {candidates.length === 0 && (
-                  <li className="px-2 py-3 text-xs text-ink-text-faint">
+                  <li className="px-2 py-2 text-xs text-ink-quiet">
                     No notes with a matching title.
                   </li>
                 )}
@@ -353,24 +338,23 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseMove={() => setActive(i)}
                     onClick={() => void choose(c.note)}
-                    className={`cursor-pointer rounded-lg px-2 py-1.5 ${
-                      i === active ? "bg-ink-bg-secondary" : ""
+                    className={`cursor-pointer rounded-lg px-2 py-1 ${
+                      i === active ? "bg-ink-selected" : ""
                     }`}
                   >
                     <div className="flex items-center gap-2">
-                      <FileText size={12} className="shrink-0 text-ink-text-faint" />
-                      <span className="truncate text-sm text-ink-text-secondary">
+                      <span className="truncate text-row font-medium text-ink-text">
                         {c.title}
                       </span>
-                      <span className="ml-auto shrink-0 text-[11px] text-ink-text-faint">
+                      <span className="ml-auto shrink-0 text-xs text-ink-quiet">
                         {dateFormat.format(new Date(c.note.updatedAt))}
                       </span>
                     </div>
                     {(c.duplicate || c.note.tags.length > 0) && (
-                      <div className="ml-5 truncate text-[11px] text-ink-text-muted">
+                      <div className="truncate text-xs text-ink-quiet">
                         {[c.duplicate ? c.excerpt || "Empty note" : "", c.note.tags.join(", ")]
                           .filter(Boolean)
-                          .join(" · ")}
+                          .join(", ")}
                       </div>
                     )}
                   </li>
@@ -378,7 +362,7 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
               </ul>
             )}
             {token.label && (
-              <label className="flex items-center gap-2 px-4 pt-2 text-xs text-ink-text-muted">
+              <label className="flex min-h-6 items-center gap-2 px-4 pt-2 text-xs">
                 <input
                   type="checkbox"
                   checked={useTitleLabel}
@@ -389,57 +373,49 @@ export default function NotePickerDialog({ request, onClose, onShow }: Props) {
                   : "Use the note’s title as the link text"}
               </label>
             )}
-            <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2 p-4">
               {creating ? (
                 <>
-                  <button
+                  <Button
+                    look="main"
                     onClick={() => void create(false)}
                     disabled={busy || !query.trim()}
-                    className="flex items-center gap-1 rounded bg-ink-accent px-3 py-1.5 text-xs text-white hover:bg-ink-accent-hover disabled:opacity-50"
                   >
-                    <Plus size={12} />
                     {busy ? "Creating…" : "Create and link"}
-                  </button>
-                  <button
-                    onClick={() => setCreating(false)}
-                    className="rounded px-2 py-1.5 text-xs text-ink-text-muted hover:bg-ink-bg-secondary"
-                  >
-                    Choose existing
-                  </button>
+                  </Button>
+                  <Button onClick={() => setCreating(false)}>Choose existing</Button>
                 </>
               ) : (
                 <>
-                  <button
+                  <Button
+                    look="main"
                     onClick={() => active >= 0 && candidates[active] && void choose(candidates[active].note)}
                     disabled={active < 0}
-                    className="rounded bg-ink-accent px-3 py-1.5 text-xs text-white hover:bg-ink-accent-hover disabled:opacity-50"
                   >
                     Link selected note
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     onClick={() => {
                       setCreating(true);
                       inputRef.current?.focus();
                       inputRef.current?.select();
                     }}
-                    className="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-ink-text-secondary hover:bg-ink-bg-secondary"
                   >
-                    <Plus size={12} />
                     Create and link…
-                  </button>
+                  </Button>
                 </>
               )}
               {dismissKey && (
-                <button
+                <Button
                   onClick={() => {
                     setLinkDismissed(dismissKey, !leftUnresolved);
                     onClose();
                   }}
                   disabled={busy}
-                  className="ml-auto rounded px-2 py-1.5 text-xs text-ink-text-muted hover:bg-ink-bg-secondary disabled:opacity-50"
+                  className="ml-auto"
                 >
                   {leftUnresolved ? "Mark as needing attention" : "Leave unresolved"}
-                </button>
+                </Button>
               )}
             </div>
           </>

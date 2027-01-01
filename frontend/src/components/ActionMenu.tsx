@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Ellipsis, type LucideIcon } from "lucide-react";
+import { IconButton } from "./ui";
 
 export interface MenuAction {
   label: string;
@@ -61,23 +62,22 @@ export default function ActionMenu({ items }: { items: Array<MenuAction | null> 
 
   return (
     <div ref={root} className="relative">
-      <button
+      <IconButton
         ref={trigger}
         onClick={() => setOpen((v) => !v)}
-        aria-label="More actions"
+        label="More actions"
         aria-haspopup="menu"
         aria-expanded={open}
-        title="More actions"
-        className={`block rounded p-1.5 text-ink-text-muted transition-colors hover:bg-ink-bg-secondary hover:text-ink-text-tertiary ${open ? "bg-ink-bg-secondary" : ""}`}
+        on={open}
       >
         <Ellipsis size={16} />
-      </button>
+      </IconButton>
       {open && (
         <div
           role="menu"
           aria-label="More actions"
           onKeyDown={onKeyDown}
-          className="absolute right-0 top-full mt-1 w-64 rounded-lg border border-ink-border-strong bg-ink-bg-primary p-1 shadow-2xl"
+          className="absolute right-0 top-full mt-1 w-64 rounded-lg border border-ink-line bg-ink-bg p-1 shadow-float"
         >
           {items.map((item, i) =>
             item ? (
@@ -90,16 +90,16 @@ export default function ActionMenu({ items }: { items: Array<MenuAction | null> 
                   close();
                   item.onSelect();
                 }}
-                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-ink-text-secondary outline-none hover:bg-ink-bg-secondary focus:bg-ink-bg-secondary disabled:opacity-40 disabled:hover:bg-transparent"
+                className="flex h-7 w-full items-center gap-2 rounded-sm px-2 text-left text-sm outline-none enabled:hover:bg-ink-selected enabled:hover:text-ink-text focus:bg-ink-selected focus:text-ink-text disabled:opacity-50"
               >
-                <item.icon size={14} className="shrink-0 text-ink-text-muted" />
+                <item.icon size={14} className="shrink-0 text-ink-quiet" />
                 {item.label}
                 {item.shortcut && (
-                  <kbd className="ml-auto text-xs text-ink-text-faint">{item.shortcut}</kbd>
+                  <kbd className="ml-auto font-sans text-xs text-ink-quiet">{item.shortcut}</kbd>
                 )}
               </button>
             ) : (
-              <div key={i} role="separator" className="my-1 border-t border-ink-border" />
+              <div key={i} role="separator" className="my-1 border-t border-ink-line" />
             ),
           )}
         </div>

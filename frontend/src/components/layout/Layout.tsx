@@ -28,6 +28,7 @@ import { useAppStore } from "../../stores/appStore";
 import { followLink, revealToken, targetInfo } from "../../lib/noteLinks";
 import type { LinkToken } from "../../lib/linkTypes";
 import {
+  CircleAlert,
   Eye,
   Edit3,
   Columns2,
@@ -41,6 +42,7 @@ import {
 } from "lucide-react";
 import InkleafLogo from "../InkleafLogo";
 import ConfirmDialog from "../ConfirmDialog";
+import { Button, IconButton, TextButton, segment } from "../ui";
 import RevisionHistory from "../notes/RevisionHistory";
 import type { ViewMode } from "../../lib/preferences";
 import { mod, shift } from "../../lib/shortcuts";
@@ -114,6 +116,8 @@ const viewModes: Array<{
   { mode: "split", label: "Split", icon: Columns2, title: "Editor and preview side by side" },
   { mode: "preview", label: "Preview", icon: Eye, title: `Preview (${mod}${shift}E)` },
 ];
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 export default function Layout() {
   const {
@@ -499,7 +503,7 @@ export default function Layout() {
   }, [emptyTrash, isTrashed, setActiveNoteId]);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-ink-bg-primary">
+    <div className="flex h-screen overflow-hidden bg-ink-bg">
       {/* Sidebar. Inert behind the modal drawer. */}
       {sidebarOpen && (
         <Sidebar
@@ -544,7 +548,7 @@ export default function Layout() {
                     onSelect: handleFormat,
                   },
                   {
-                    label: "Revision history",
+                    label: "Version history",
                     icon: Clock3,
                     disabled: !savedCurrentNote,
                     onSelect: () => setHistoryId(currentNote._id),
@@ -554,25 +558,23 @@ export default function Layout() {
           }
           panelToggle={
             editable && (
-              <button
+              <IconButton
                 ref={drawerToggleRef}
                 onClick={() =>
                   panelFits ? setSidePanelOpen(!sidePanelOpen) : setDrawerOpen(true)
                 }
-                aria-label="Links and related notes"
+                label="Links and related notes"
                 aria-expanded={panelInline || drawerVisible}
                 aria-haspopup={panelFits ? undefined : "dialog"}
-                title={
+                hint={
                   panelYieldedToSplit
                     ? "Links and related notes, moved to a drawer to make room for Split"
-                    : "Links and related notes"
+                    : undefined
                 }
-                className={`rounded p-1.5 text-ink-text-muted transition-colors hover:bg-ink-bg-secondary hover:text-ink-text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
-                  panelInline ? "bg-ink-bg-secondary" : ""
-                }`}
+                on={panelInline}
               >
                 <PanelRight size={16} />
-              </button>
+              </IconButton>
             )
           }
         >
@@ -581,7 +583,7 @@ export default function Layout() {
               <div
                 role="group"
                 aria-label="View mode"
-                className="flex shrink-0 rounded-lg bg-ink-bg-secondary/50 p-0.5"
+                className="flex shrink-0 gap-0.5"
               >
                 {viewModes.map(({ mode, label, icon: Icon, title }) => (
                   <button
@@ -594,18 +596,14 @@ export default function Layout() {
                         ? "Split needs a wider window. Showing the editor."
                         : title
                     }
-                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
-                      viewMode === mode
-                        ? "bg-ink-bg-elevated text-ink-text-secondary"
-                        : "text-ink-text-muted hover:text-ink-text-tertiary"
-                    }`}
+                    className={segment(viewMode === mode)}
                   >
                     <Icon size={14} />
                     <span className="hidden @min-[510px]:inline">{label}</span>
                   </button>
                 ))}
               </div>
-              <span role="status" className="min-w-0 truncate text-xs text-ink-text-muted">
+              <span role="status" className="min-w-0 truncate text-xs text-ink-quiet">
                 {!draft ? "Saved locally" : draft.state === "saving" ? "Saving…" : ""}
               </span>
             </>
@@ -614,49 +612,56 @@ export default function Layout() {
 
         {/* Only present when something needs saying. */}
         {(serverDown || saveProblem || (editable && splitCollapsed)) && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-ink-border px-6 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-ink-line px-6 py-1 text-xs">
             {serverDown && (
-              <span role="alert" className="text-ink-danger-light">
+              <span role="alert" className="flex items-center gap-1 text-ink-danger-text">
+                <CircleAlert size={14} aria-hidden />
                 Local server unavailable
               </span>
             )}
             {saveProblem && (
               <>
-                <span role="alert" title={saveProblem.error} className="text-ink-danger-light">
-                  {saveProblem.state === "conflict"
-                    ? "Note changed elsewhere"
-                    : saveProblem.state === "recovered"
-                      ? "Recovered draft"
-                      : saveProblem.tooLarge
-                        ? "Too large to save (8 MB limit)"
-                        : "Save failed"}
+                <span
+                  role="alert"
+                  title={saveProblem.error}
+                  className={`flex items-center gap-1 ${
+                    saveProblem.state === "recovered"
+                      ? "text-ink-warning-text"
+                      : "text-ink-danger-text"
+                  }`}
+                >
+                  <CircleAlert size={14} aria-hidden />
+                  <span>
+                    {saveProblem.state === "conflict"
+                      ? "Note changed elsewhere"
+                      : saveProblem.state === "recovered"
+                        ? "Recovered draft"
+                        : saveProblem.tooLarge
+                          ? "Too large to save (8 MB limit)"
+                          : "Save failed"}
+                  </span>
                 </span>
                 {saveProblem.state !== "conflict" && !saveProblem.tooLarge && (
-                  <button
-                    className="py-1 text-ink-accent-light hover:underline"
+                  <TextButton
                     onClick={() => void retrySave(saveProblem.note._id)}
                   >
                     Retry
-                  </button>
+                  </TextButton>
                 )}
                 {!saveProblem.tooLarge && (
-                  <button
-                    className="py-1 text-ink-accent-light hover:underline"
+                  <TextButton
                     onClick={() => void saveDraftAsCopy(saveProblem.note._id)}
                   >
                     Save as copy
-                  </button>
+                  </TextButton>
                 )}
-                <button
-                  className="py-1 text-ink-danger-light hover:underline"
-                  onClick={() => setDiscardTarget(saveProblem)}
-                >
+                <TextButton quiet onClick={() => setDiscardTarget(saveProblem)}>
                   Discard
-                </button>
+                </TextButton>
               </>
             )}
             {editable && splitCollapsed && (
-              <span data-testid="split-collapsed" className="text-ink-text-muted">
+              <span data-testid="split-collapsed" className="leading-6 text-ink-quiet">
                 Widen the window to see Split
               </span>
             )}
@@ -666,41 +671,35 @@ export default function Layout() {
         {currentNote && isTrashed ? (
           /* Trashed note: read-only preview with restore / delete-forever */
           <div className="flex-1 flex flex-col overflow-hidden">
-            <div className="flex items-center gap-3 px-6 py-2.5 border-b border-ink-border bg-ink-bg-secondary/40">
-              <Trash2 size={14} className="shrink-0 text-ink-text-faint" />
-              <span className="text-xs text-ink-text-muted">
-                In Trash
-                {currentNote.deletedAt &&
-                  ` — deleted ${new Date(currentNote.deletedAt).toLocaleString()}`}
+            <div className="flex items-center gap-2 border-b border-ink-line px-6 py-2">
+              <Trash2 size={14} className="shrink-0 text-ink-quiet" />
+              <span className="text-xs text-ink-quiet">
+                {currentNote.deletedAt
+                  ? `Deleted ${dateFormat.format(new Date(currentNote.deletedAt))}`
+                  : "In Trash"}
               </span>
               <div className="ml-auto flex items-center gap-2">
-                <button
-                  onClick={() => handleRestoreActive(currentNote._id)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-ink-text-secondary hover:bg-ink-bg-secondary transition-colors"
-                >
-                  <RotateCcw size={13} />
+                <Button onClick={() => handleRestoreActive(currentNote._id)}>
+                  <RotateCcw size={14} />
                   Restore
-                </button>
-                <button
-                  onClick={() => setShowPurgeConfirm(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs bg-ink-danger hover:bg-ink-danger-hover text-white transition-colors"
-                >
-                  <Trash2 size={13} />
+                </Button>
+                <Button look="danger" onClick={() => setShowPurgeConfirm(true)}>
+                  <Trash2 size={14} />
                   Delete forever
-                </button>
+                </Button>
               </div>
             </div>
-            <div className="px-6 pt-4 pb-2">
-              <h1 className="text-2xl font-bold text-ink-text-primary">
+            <div className="px-6 pb-1 pt-4">
+              <h1 className="text-2xl font-bold text-ink-text">
                 {currentNote.title || "Untitled"}
               </h1>
             </div>
             {currentNote.tags && currentNote.tags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 px-6 pb-3">
+              <div className="flex flex-wrap gap-1 px-6 pb-3">
                 {currentNote.tags.map((tag) => (
                   <span
                     key={tag}
-                    className="px-2 py-0.5 rounded-full bg-ink-bg-secondary text-[11px] text-ink-text-muted"
+                    className="inline-flex h-6 items-center rounded-full bg-ink-raised px-2 text-xs text-ink-quiet"
                   >
                     {tag}
                   </span>
@@ -725,7 +724,7 @@ export default function Layout() {
             {/* Editor area */}
             <div className="flex-1 flex flex-col min-w-0">
               {/* Title input */}
-              <div className="flex items-center gap-2 px-6 pt-4 pb-2">
+              <div className="flex items-center gap-2 px-6 pb-1 pt-4">
                 {/* One element per note: input that arrives after a switch,
                     such as a late autocorrect or IME commit, stays with the
                     note it was typed into instead of editing the next one. */}
@@ -736,21 +735,15 @@ export default function Layout() {
                   onChange={handleTitleChange}
                   data-note-id={currentNote._id}
                   placeholder="Note title"
-                  className="min-w-0 flex-1 bg-transparent text-2xl font-bold text-ink-text-primary outline-none placeholder:text-ink-text-placeholder"
+                  className="min-w-0 flex-1 bg-transparent text-2xl font-bold text-ink-text outline-none"
                 />
-                <button
+                <IconButton
                   onClick={() => toggleFavorite(currentNote._id)}
                   aria-pressed={isFavorite}
-                  aria-label={isFavorite ? "Remove from favorites" : "Add to favorites"}
-                  title={isFavorite ? "Remove from favorites" : "Add to favorites"}
-                  className={`shrink-0 rounded p-1.5 transition-colors hover:bg-ink-bg-secondary ${
-                    isFavorite
-                      ? "text-ink-accent-light"
-                      : "text-ink-text-faint hover:text-ink-text-tertiary"
-                  }`}
+                  label={isFavorite ? "Remove from favorites" : "Add to favorites"}
                 >
-                  <Star size={18} className={isFavorite ? "fill-current" : ""} />
-                </button>
+                  <Star size={16} className={isFavorite ? "fill-current text-ink-accent" : ""} />
+                </IconButton>
               </div>
 
               {/* Tags */}
@@ -794,7 +787,7 @@ export default function Layout() {
                   <div
                     data-pane="preview"
                     className={`min-w-0 flex-1 basis-0 ${
-                      layoutMode === "split" ? "border-l border-ink-border" : ""
+                      layoutMode === "split" ? "border-l border-ink-line" : ""
                     }`}
                   >
                     <DeferredMarkdownPreview
@@ -815,11 +808,9 @@ export default function Layout() {
                 ref={inlinePanelRef}
                 tabIndex={-1}
                 data-testid="side-panel"
-                className="flex w-64 shrink-0 flex-col border-l border-ink-border outline-none"
+                className="flex w-64 shrink-0 flex-col border-l border-ink-line outline-none"
               >
-                <div className="border-b border-ink-border">
-                  <SidePanelTabs tab={sidePanelTab} onChange={setSidePanelTab} />
-                </div>
+                <SidePanelTabs tab={sidePanelTab} onChange={setSidePanelTab} />
                 <div
                   role="tabpanel"
                   id={`side-panel-${sidePanelTab}`}
@@ -847,16 +838,13 @@ export default function Layout() {
               </div>
               {/* The sidebar already says when the library is empty. */}
               {notesLoaded && (notes.length > 0 || sidebarView === "trash") && (
-                <h2 className="text-lg font-medium text-ink-text-muted">
+                <h2 className="text-lg font-semibold text-ink-text">
                   No note selected
                 </h2>
               )}
-              <button
-                onClick={handleCreateNote}
-                className="mt-4 px-4 py-2 rounded-lg bg-ink-accent hover:bg-ink-accent-hover text-white text-sm transition-colors"
-              >
+              <Button look="main" className="mt-4" onClick={handleCreateNote}>
                 Create note
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -868,7 +856,7 @@ export default function Layout() {
         <div className="fixed inset-0 z-40">
           <div
             aria-hidden
-            className="absolute inset-0 bg-black/40"
+            className="absolute inset-0 bg-ink-scrim"
             onClick={closeDrawer}
           />
           <div
@@ -878,18 +866,13 @@ export default function Layout() {
             aria-modal="true"
             aria-label={sidePanelTab === "links" ? "Links" : "Related notes"}
             onKeyDown={handleDrawerKeyDown}
-            className="absolute right-0 top-0 flex h-full w-72 max-w-[85vw] flex-col border-l border-ink-border bg-ink-bg-primary shadow-2xl"
+            className="absolute right-0 top-0 flex h-full w-72 max-w-[85vw] flex-col border-l border-ink-line bg-ink-bg shadow-float outline-none"
           >
-            <div className="flex items-start justify-between border-b border-ink-border pr-2">
+            <div className="flex items-center justify-between pr-2">
               <SidePanelTabs tab={sidePanelTab} onChange={setSidePanelTab} />
-              <button
-                onClick={closeDrawer}
-                aria-label="Close panel"
-                title="Close (Esc)"
-                className="mt-1.5 rounded p-1 text-ink-text-faint hover:bg-ink-bg-secondary hover:text-ink-text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60"
-              >
+              <IconButton small onClick={closeDrawer} label="Close panel" hint="Close (Esc)">
                 <X size={14} />
-              </button>
+              </IconButton>
             </div>
             <div
               role="tabpanel"
@@ -957,7 +940,7 @@ export default function Layout() {
       <ConfirmDialog
         open={!!discardTarget}
         title="Discard draft?"
-        message="This removes your unsaved changes and the recovery copy. Any saved version stays intact. This cannot be undone."
+        message="This removes your unsaved changes and the recovery copy. Any saved version stays intact. You can’t undo it."
         confirmLabel="Discard draft"
         onConfirm={() => {
           if (discardTarget) discardDraft(discardTarget);
@@ -969,7 +952,7 @@ export default function Layout() {
       <ConfirmDialog
         open={showPurgeConfirm}
         title="Delete forever"
-        message={`Permanently delete "${currentNote?.title || "Untitled"}"? This cannot be undone.`}
+        message={`This deletes “${currentNote?.title || "Untitled"}” for good. You can’t undo it.`}
         confirmLabel="Delete forever"
         onConfirm={() => {
           setShowPurgeConfirm(false);
@@ -998,7 +981,7 @@ function SidePanelTabs({
     <div
       role="tablist"
       aria-label="Side panel"
-      className="flex gap-1 px-2 pt-2"
+      className="flex gap-0.5 p-2"
       onKeyDown={(e) => {
         if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
         e.preventDefault();
@@ -1016,11 +999,7 @@ function SidePanelTabs({
           aria-controls={`side-panel-${t.id}`}
           tabIndex={tab === t.id ? 0 : -1}
           onClick={() => onChange(t.id)}
-          className={`rounded-t px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ink-accent/60 ${
-            tab === t.id
-              ? "bg-ink-bg-secondary text-ink-text-secondary"
-              : "text-ink-text-faint hover:text-ink-text-tertiary"
-          }`}
+          className={segment(tab === t.id)}
         >
           {t.label}
         </button>

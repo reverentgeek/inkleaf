@@ -46,8 +46,8 @@ Stop the backend before changing `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL` or `EMB
 | Cmd+Shift+T | Toggle light/dark theme |
 | Cmd+\ | Toggle sidebar |
 | ↑ / ↓ | Previous / next note when the note list is focused |
-| Cmd+O | Import a Markdown file as a new note (desktop menu accelerator) |
-| Cmd+S | Export the active note as a Markdown file (desktop menu accelerator) |
+| Cmd+O | Import a Markdown file as a new note (desktop menu accelerator, so the app hides it in a browser) |
+| Cmd+S | Export the active note as a Markdown file (desktop menu accelerator, so the app hides it in a browser) |
 | Escape | Close command palette |
 
 On macOS, Cmd with Shift can still produce lowercase letters. Use `e.key.toLowerCase()` and check `e.shiftKey` separately, as described in [AGENTS.md](../../../AGENTS.md#implementation-conventions).
